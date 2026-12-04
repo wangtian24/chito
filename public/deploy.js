@@ -188,9 +188,13 @@ function liveStat() {
   const live = data.live;
   const note = el('span');
   if (live) note.append(t('deployed at {time}', { time: pacificTime(live.at) }));
-  if (data.run) note.append(el('br'), t('deploying since {time}', { time: pacificTime(data.run.createdAt) }), ' · ', ext(data.run.url, t('Watch the run')));
+  if (data.run) {
+    note.append(el('br'), t('deploying since {time}', { time: pacificTime(data.run.createdAt) }), ' · ', ext(data.run.url, t('Watch the run')));
+    if (!data.commits.some(c => c.sha === data.run.headSha)) note.append(' ', cancelButton(data.run));
+  }
   else if (data.next) note.append(el('br'), shipsNext() ? t('next deploy {time}: ships main', { time: clock(data.next) })
     : data.health?.state !== 'green' && data.waiting ? t('next check {time}: waits, main is red', { time: clock(data.next) })
+    : data.waiting && data.lastRun?.conclusion === 'cancelled' ? t('next check {time}: waits, the last deploy of main was cancelled', { time: clock(data.next) })
     : data.waiting ? t('next check {time}: waits, the last deploy of main failed', { time: clock(data.next) })
     : t('next check {time}: main is live', { time: clock(data.next) }));
   const lr = data.lastRun;
@@ -266,6 +270,44 @@ function commitRow(c, zone, marks) {
   body.append(meta);
   li.append(body);
   return li;
+}
+
+// Cancel on the row the running deploy ships: stops it before it ships (two clicks, like Deploy).
+// The confirm belongs to the run it was armed for; the toast waits for the run's own record.
+let cancelArmed = null, cancelArmedId = null, cancelArmedAt = 0, cancelling = null;
+function cancelButton(r) {
+  const shipping = /^(ship|record) /.test(r.step || '');
+  const armedHere = cancelArmed && cancelArmedId === r.databaseId, busy = cancelling === r.databaseId;
+  const b = el('button', 'btn dp-cancel' + (armedHere ? ' armed' : ''),
+    shipping ? t('Shipping…') : busy ? t('Cancelling…') : armedHere ? t('Confirm: cancel deploy') : t('Cancel'));
+  b.title = shipping ? t('The deploy is shipping to the droplet and can no longer be cancelled') : t('Stop this deploy before it ships; production stays as it is');
+  if (shipping || busy) { b.disabled = true; return b; }
+  b.addEventListener('click', async () => {
+    if (!armedHere) {
+      clearTimeout(cancelArmed); cancelArmedId = r.databaseId; cancelArmedAt = Date.now();
+      cancelArmed = setTimeout(() => { cancelArmed = cancelArmedId = null; renderDeploy(); }, 5000); renderDeploy(); return;
+    }
+    if (Date.now() - cancelArmedAt < 500) return;   // the second half of a double-click is not a confirm
+    clearTimeout(cancelArmed); cancelArmed = cancelArmedId = null;
+    cancelling = r.databaseId; renderDeploy();
+    try {
+      const res = await fetch('/api/deploy/cancel?id=' + encodeURIComponent(r.databaseId), { method: 'POST', headers: { 'x-chito': '1' } });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      let done = null;
+      for (let i = 0; i < 15 && !done; i++) {   // the script records its outcome as it stops
+        await new Promise(ok => setTimeout(ok, 1000));
+        await load(true);
+        if (data?.lastRun?.databaseId === r.databaseId) done = data.lastRun;
+      }
+      ctx.toast(done?.conclusion === 'cancelled' ? t('Deploy cancelled. Nothing shipped.')
+        : done ? t('The deploy ended as {result}.', { result: done.conclusion })
+        : t('Cancel sent; the deploy has not stopped yet. Watch the run.'));
+    } catch (e) { ctx.toast(t('Could not cancel the deploy: {err}', { err: e.message })); }
+    cancelling = null;
+    await load(true);
+  });
+  return b;
 }
 
 function pointer(cls, text, title) { const p = el('span', 'dp-ptr ' + cls, text); if (title) p.title = title; return p; }
@@ -347,8 +389,12 @@ function chain() {
     if (c.green) marks.push(pointer('ptr-green', t('Green'), t('The newest commit the full test run passed')));
     if (data.staging?.up && c.sha === data.staging.sha) marks.push(pointer('ptr-staging', t('Staging'), t('The commit staging runs at {url}', { url: data.staging.url })));
     if (c.sha === runSha) marks.push(pointer('ptr-run', t('Deploying'), t('The deploy running now ships up to here')));
-    else if (c.sha === failSha && i < (liveIdx < 0 ? Infinity : liveIdx)) marks.push(pointer('ptr-fail', t('Deploy failed'), t('The last deploy run stopped on this commit')));
-    ol.append(commitRow(c, zone + (c.sha === runSha ? ' is-deploying' : ''), marks));
+    else if (c.sha === failSha && i < (liveIdx < 0 ? Infinity : liveIdx)) marks.push(data.lastRun.conclusion === 'cancelled'
+      ? pointer('ptr-fail', t('Deploy cancelled'), t('The last deploy run was cancelled on this commit'))
+      : pointer('ptr-fail', t('Deploy failed'), t('The last deploy run stopped on this commit')));
+    const row = commitRow(c, zone + (c.sha === runSha ? ' is-deploying' : ''), marks);
+    if (c.sha === runSha) row.querySelector('.dp-title-row').append(cancelButton(data.run));
+    ol.append(row);
   }
   const frag = document.createDocumentFragment();
   frag.append(ol);
