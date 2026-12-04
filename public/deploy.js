@@ -159,6 +159,7 @@ function stats() {
       data.next ? (shipsNext() ? t('{in}, ships up to the last green', { in: fmtIn(data.next) }) : t('{in}, skipped unless a newer commit is green', { in: fmtIn(data.next) })) : null));
   }
   row.append(...healthStats());
+  row.append(stagingStat());
   const lr = data.lastRun;
   if (lr) {
     const ok = lr.conclusion === 'success';
@@ -192,6 +193,41 @@ function healthStats() {
   else { value = '—'; sub = null; }
   out.push(stat(t('Next full run'), value, sub, h.running ? 'is-running' : h.state === 'red' ? 'is-failed' : ''));
   return out;
+}
+
+// Staging (lib/staging.js): the latest main at localhost:4800, always on unless switched off to save resources.
+function stagingStat() {
+  const s = data.staging;
+  if (!s || s.error) return stat(t('Staging'), '—', s?.error || null, 'is-failed');
+  const value = el('span');
+  if (s.on && s.up) value.append(ext(s.url, s.url.replace(/^https?:\/\//, ''), 'dp-staging-link'));
+  else value.append(s.on ? t('Starting…') : t('Off'));
+  const note = el('span', 'dp-staging-note');
+  if (s.on && !s.up && s.note) { const why = el('span', 'dp-staging-why', s.note); why.title = t('Last line of ~/deploy/mapcouch-local/daemon.log'); note.append(why, el('br')); }
+  if (s.sha) {
+    const behind = data.commits.findIndex(c => c.sha === s.sha);
+    note.append(ext(`${ghBase()}/commit/${s.sha}`, short(s.sha), 'num'), ' · ',
+      behind === 0 ? t('latest main') : behind > 0 ? tp(behind, '{n} merge behind main', '{n} merges behind main') : t('older than main'), ' ');
+  }
+  note.append(stagingButton(s));
+  return stat(t('Staging'), value, note, s.on && s.up ? 'is-green' : '');
+}
+
+function stagingButton(s) {
+  const b = el('button', 'btn dp-staging-toggle', s.on ? t('Turn off') : t('Turn on'));
+  b.title = s.on ? t('Stop the staging server and its 30-minute update job to save resources') : t('Start staging on the latest main; it updates every 30 minutes');
+  b.addEventListener('click', async () => {
+    b.disabled = true; b.textContent = s.on ? t('Stopping…') : t('Starting…');
+    try {
+      const r = await fetch('/api/deploy/staging', { method: 'POST', headers: { 'x-chito': '1', 'content-type': 'application/json' }, body: JSON.stringify({ on: !s.on }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      ctx.toast(s.on ? t('Staging is off.') : t('Staging is starting on the latest main.'));
+    } catch (e) { ctx.toast(t('Could not switch staging: {err}', { err: e.message })); }
+    await load();
+    if (!s.on) setTimeout(() => load(), 15000);   // the server takes a few seconds to come up
+  });
+  return b;
 }
 
 function ticketChip(tk) {
@@ -300,6 +336,7 @@ function chain() {
     const marks = [];
     if (i === 0) marks.push(pointer('ptr-head', 'HEAD', t('Newest merge on main')));
     if (c.green) marks.push(pointer('ptr-green', t('Green'), t('The newest commit the full test run passed; deploys ship up to here')));
+    if (data.staging?.up && c.sha === data.staging.sha) marks.push(pointer('ptr-staging', t('Staging'), t('The commit staging runs at {url}', { url: data.staging.url })));
     if (c.sha === runSha) marks.push(pointer('ptr-run', t('Deploying'), t('The deploy running now ships up to here')));
     else if (c.sha === failSha && i < (liveIdx < 0 ? Infinity : liveIdx)) marks.push(pointer('ptr-fail', t('Deploy failed'), t('The last deploy run stopped on this commit')));
     ol.append(commitRow(c, zone + (c.sha === runSha ? ' is-deploying' : ''), marks));

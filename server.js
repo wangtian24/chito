@@ -11,6 +11,7 @@ import { backlogSummary, backlogTicket, showcaseFile, sessionTickets, sessionMes
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
+import { setStaging } from './lib/staging.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -355,6 +356,12 @@ const server = http.createServer(async (req, res) => {
       let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
       if (typeof body?.paused !== 'boolean') return send(res, 400, { error: 'paused must be true or false' });
       try { return send(res, 200, { ok: true, ...setSchedulePaused(body.paused) }); } catch (e) { return send(res, 500, { error: e.message }); }
+    }
+    if (p === '/api/deploy/staging') {
+      if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+      let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
+      if (typeof body?.on !== 'boolean') return send(res, 400, { error: 'on must be true or false' });
+      try { return send(res, 200, { ok: true, staging: await setStaging(body.on) }); } catch (e) { return send(res, 500, { error: e.message }); }
     }
     if (p === '/api/deploy/run') {
       if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
