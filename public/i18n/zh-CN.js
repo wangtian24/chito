@@ -523,6 +523,8 @@ export default {
   "Back to todo with attempts reset": "退回待开始，并重置尝试次数",
   "Mark done": "标记完成",
   "Close this human ticket as done (bl resolve)": "把这个人工工单标记为完成（bl resolve）",
+  "The session is still acting on your answers. Mark done anyway?": "会话还在处理你的回答，仍要标记完成吗？",
+  "Your answers are kept in the history; if the session ends without acting, the ticket comes back to you": "你的回答会保留在历史里；如果会话没处理就结束，工单会回到你这里",
   "Approve": "批准",
   "Move to todo": "移到待开始",
   "Move to backlog": "移回待办池",
