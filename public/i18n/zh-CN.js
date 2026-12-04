@@ -988,4 +988,5 @@ export default {
   "Staging is starting on the latest main.": "预发布正在最新 main 上启动。",
   "Could not switch staging: {err}": "无法切换预发布：{err}",
   "The commit staging runs at {url}": "预发布在 {url} 运行的提交",
+  "Last line of ~/deploy/mapcouch-local/daemon.log": "~/deploy/mapcouch-local/daemon.log 的最后一行",
 };

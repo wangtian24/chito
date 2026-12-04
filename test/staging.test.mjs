@@ -30,5 +30,5 @@ test('turning staging on installs the job; off uninstalls it and stops the serve
   assert.equal((await setStaging(true)).on, true);
   assert.equal((await setStaging(false)).on, false);
   assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['install', 'uninstall', 'stop']);
-  assert.ok(fs.existsSync(path.join(state, 'local-main.sh')), 'runs a copy, not the worktree file');
+  assert.ok(fs.existsSync(path.join(state, 'chito-local-main.sh')), 'runs a copy, not the worktree file');
 });

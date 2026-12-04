@@ -203,6 +203,7 @@ function stagingStat() {
   if (s.on && s.up) value.append(ext(s.url, s.url.replace(/^https?:\/\//, ''), 'dp-staging-link'));
   else value.append(s.on ? t('Starting…') : t('Off'));
   const note = el('span', 'dp-staging-note');
+  if (s.on && !s.up && s.note) { const why = el('span', 'dp-staging-why', s.note); why.title = t('Last line of ~/deploy/mapcouch-local/daemon.log'); note.append(why, el('br')); }
   if (s.sha) {
     const behind = data.commits.findIndex(c => c.sha === s.sha);
     note.append(ext(`${ghBase()}/commit/${s.sha}`, short(s.sha), 'num'), ' · ',
