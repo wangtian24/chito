@@ -34,3 +34,10 @@ test('the default schedule is every hour, Pacific', () => {
   assert.deepEqual(SCHEDULE, { crons: ['0 * * * *'], tz: 'America/Los_Angeles' });
   assert.equal(prevScheduled(SCHEDULE, new Date('2026-11-16T05:40:00Z')), slot);
 });
+
+test('schedule: a cancelled run holds its commit, with its own reason', () => {
+  const slot = '2026-12-03T10:00:00.000Z';
+  const runs = [{ status: 'completed', conclusion: 'cancelled', headSha: 'b', createdAt: '2026-12-03T09:10:00Z' }];
+  assert.deepEqual(scheduleDecision({ slot, runs, tipSha: 'b', prodSha: 'a' }), { act: false, why: 'the last run of this commit was cancelled' });
+  assert.equal(scheduleDecision({ slot, runs, tipSha: 'c', prodSha: 'a' }).act, true);
+});

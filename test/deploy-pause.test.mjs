@@ -23,3 +23,13 @@ test('schedule pause: a corrupt state file reads as not paused', () => {
   fs.writeFileSync(process.env.CHITO_DEPLOY_PAUSE_FILE, '{nope');
   assert.deepEqual(schedulePause(), { paused: false });
 });
+
+test('cancel: only a running deploy that has not started shipping', async () => {
+  const { cancellable } = await import('../lib/deploy.js');
+  assert.equal(cancellable({ status: 'completed', pid: 1 }).ok, false);
+  assert.equal(cancellable({ status: 'in_progress', step: 'test abc1234 (unit + browser suites, ~10 min)', pid: 1 }).ok, true);
+  assert.equal(cancellable({ status: 'queued', pid: 1 }).ok, true);
+  assert.equal(cancellable({ status: 'in_progress', step: 'ship abc1234 (droplet: db copy, rollback image, rebuild, verify)', pid: 1 }).ok, false);
+  assert.equal(cancellable({ status: 'in_progress', step: 'record prod/2026-12-03.1', pid: 1 }).ok, false);
+  assert.equal(cancellable({ status: 'in_progress', step: 'resolve main' }).ok, false);
+});
