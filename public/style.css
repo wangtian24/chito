@@ -1430,6 +1430,10 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .dp-stat.is-running .dp-stat-value { color: var(--bl-in_progress); }
 .dp-stat.is-failed .dp-stat-value { color: var(--bl-failed); }
 .dp-stat.is-green .dp-stat-value { color: var(--bl-done); }
+.dp-pipeline { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dp-pipeline .dp-stat { position: relative; }
+.dp-pipeline .dp-stat + .dp-stat::before { content: '›'; position: absolute; left: -7px; top: 50%; transform: translateY(-50%); width: 13px; height: 22px; display: grid; place-items: center; background: var(--color-sheet); color: var(--color-muted); font: 600 15px/1 var(--font-display); z-index: 1; }
+@media (max-width: 900px) { .dp-pipeline { grid-template-columns: 1fr 1fr; } .dp-pipeline .dp-stat + .dp-stat::before { display: none; } }
 .btn.primary.armed { background: var(--bl-failed); }
 .btn.primary:disabled { opacity: .55; cursor: default; background: var(--color-muted); }
 
