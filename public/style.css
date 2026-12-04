@@ -1429,6 +1429,7 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .dp-stat.is-waiting .dp-stat-value { color: var(--color-accent-text); }
 .dp-stat.is-running .dp-stat-value { color: var(--bl-in_progress); }
 .dp-stat.is-failed .dp-stat-value { color: var(--bl-failed); }
+.dp-stat.is-green .dp-stat-value { color: var(--bl-done); }
 .btn.primary.armed { background: var(--bl-failed); }
 .btn.primary:disabled { opacity: .55; cursor: default; background: var(--color-muted); }
 
@@ -1468,6 +1469,7 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .dp-ptr { flex-shrink: 0; align-self: center; padding: 1px 6px; border-radius: 999px; font: 700 10.5px/1.45 var(--font-display); letter-spacing: .02em; white-space: nowrap; }
 .dp-ptr.ptr-head { background: var(--color-accent-wash); color: var(--color-accent-text); }
 .dp-ptr.ptr-run { background: var(--bl-in_progress-wash); color: var(--bl-in_progress); }
+.dp-ptr.ptr-green { background: var(--bl-done-wash); color: var(--bl-done); }
 .dp-ptr.ptr-fail { background: var(--bl-failed-wash); color: var(--bl-failed); }
 
 /* A release: a ring knot on the rail with its tag, when it shipped, and how many merges it carried. */
