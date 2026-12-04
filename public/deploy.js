@@ -72,13 +72,14 @@ function deployButton() {
   b.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
   const label = el('span');
   b.append(label);
-  const n = data.waiting;
+  // Deploy main ships the last green commit (MC-QUALITY-1), so count what it covers, not main's tip.
+  const n = data.health?.green ? data.health.ready : data.waiting;
   if (data.run) { b.disabled = true; label.textContent = t('Deploy running…'); }
   else if (n === 0) { b.disabled = true; label.textContent = t('Nothing to deploy'); }
   else if (armed && n == null) { label.textContent = t('Confirm: deploy main'); b.classList.add('armed'); }
   else if (armed) { label.textContent = tp(n, 'Confirm: ship {n} merge', 'Confirm: ship {n} merges'); b.classList.add('armed'); }
   else label.textContent = t('Deploy main');
-  b.title = t('Deploys main from this laptop: tests, ship, verify, release note to Slack');
+  b.title = t('Deploys the newest commit the full test run passed, from this laptop: tests, ship, verify, release note to Slack');
   b.addEventListener('click', async () => {
     if (!armed) { armedAt = Date.now(); armed = setTimeout(() => { armed = null; renderDeploy(); }, 5000); renderDeploy(); return; }
     if (Date.now() - armedAt < 500) return;   // the second half of a double-click is not a confirm
@@ -124,8 +125,8 @@ function head() {
   const p = el('p');
   p.append(ext('https://mapcouch.com', 'mapcouch.com'), ' · ', ext(ghBase(), data.repo), ' · ',
     data.auto?.paused ? t('the schedule is paused; deploys run when you press Deploy')
-      : data.schedule?.text === 'every hour' ? t('checks every hour and deploys only when main has something new; or press Deploy')
-      : data.schedule?.text ? t('checks on a schedule ({when}) and deploys only when main has something new; or press Deploy', { when: data.schedule.text })
+      : data.schedule?.text === 'every hour' ? t('checks every hour and deploys the newest commit the full test run passed; or press Deploy')
+      : data.schedule?.text ? t('checks on a schedule ({when}) and deploys the newest commit the full test run passed; or press Deploy', { when: data.schedule.text })
       : t('deploys when you press Deploy'));
   left.append(p);
   const right = el('div', 'bl-head-right');
@@ -155,8 +156,9 @@ function stats() {
       ext(data.run.url, t('Watch the run')), 'is-running'));
   } else if (data.next) {
     row.append(stat(t('Next deploy'), data.next ? clock(data.next) : '—',
-      data.next ? (data.waiting ? t('{in}, ships what is waiting', { in: fmtIn(data.next) }) : t('{in}, skipped if nothing new', { in: fmtIn(data.next) })) : null));
+      data.next ? (shipsNext() ? t('{in}, ships up to the last green', { in: fmtIn(data.next) }) : t('{in}, skipped unless a newer commit is green', { in: fmtIn(data.next) })) : null));
   }
+  row.append(...healthStats());
   const lr = data.lastRun;
   if (lr) {
     const ok = lr.conclusion === 'success';
@@ -166,6 +168,30 @@ function stats() {
     row.append(stat(t('Last run'), word, note, ok ? '' : 'is-failed'));
   }
   return row;
+}
+
+// The schedule's rule (lib/deploy.js scheduleDecision): the last green is newer than Live and its last deploy didn't fail.
+function shipsNext() {
+  const g = data.health?.green?.sha, lr = data.lastRun;
+  return !!(data.health?.ready && g && !(lr && lr.conclusion !== 'success' && lr.headSha === g));
+}
+
+// Mapcouch's local CI (MC-QUALITY-1): the last commit the scheduled full test run passed, and when it runs next.
+function healthStats() {
+  const h = data.health;
+  if (!h?.available) return [stat(t('Last green'), '—', t('main-health has not recorded a full run yet'), 'is-failed')];
+  const g = h.green;
+  const note = g ? [t('passed at {time}', { time: pacificTime(g.at) })] : [t('no full run has passed yet')];
+  if (h.untested) note.push(tp(h.untested, '{n} newer merge not green yet', '{n} newer merges not green yet'));
+  const out = [stat(t('Last green'), g ? short(g.sha) : '—', note.join(' · '), g ? 'is-green' : 'is-failed')];
+  let value, sub;
+  if (h.running) { value = t('Running now'); sub = t('on {sha} since {time}', { sha: short(h.running.sha), time: pacificTime(h.running.since) }); }
+  else if (h.state === 'red') { value = t('When main moves'); sub = t('main is red: {suites}', { suites: h.red?.suites || '?' }); }
+  else if (h.nextRun && !isNaN(Date.parse(h.nextRun))) { value = clock(h.nextRun); sub = t('{in}, if main moved', { in: fmtIn(h.nextRun) }); }
+  else if (h.nextRun) { value = t('When main moves'); sub = h.tested ? t('{sha} is tested; the next merge starts a run', { sha: short(h.tested.sha) }) : null; }
+  else { value = '—'; sub = null; }
+  out.push(stat(t('Next full run'), value, sub, h.running ? 'is-running' : h.state === 'red' ? 'is-failed' : ''));
+  return out;
 }
 
 function ticketChip(tk) {
@@ -224,7 +250,7 @@ function scheduleLine() {
       ' ', t('chito skips its checks ({when}) until you press Resume schedule; Deploy main still works.', { when: data.schedule.text }));
     return p;
   }
-  p.append(t('Schedule: chito checks {when} ({tz}); if main has something new and nothing is running, it deploys main. A commit whose deploy failed waits for the next merge.', { when: data.schedule.text, tz: data.schedule.tz }));
+  p.append(t('Schedule: chito checks {when} ({tz}); if a commit newer than Live passed the full test run (main-health, every few hours) and nothing is running, it deploys that last green commit, never main\'s untested tip. A commit whose deploy failed waits for a newer green.', { when: data.schedule.text, tz: data.schedule.tz }));
   if (b.lastAt) {
     const last = el('span', 'dp-backup-last');
     last.append(' ', b.lastAction === 'started' ? t('Last check at {time}: started one.', { time: pacificTime(b.lastAt) }) : t('Last check at {time}: nothing to do ({why}).', { time: pacificTime(b.lastAt), why: String(b.lastAction || '').replace(/^skipped: /, '') }));
@@ -243,10 +269,10 @@ function chain() {
   const failSha = data.lastRun && data.lastRun.conclusion !== 'success' ? data.lastRun.headSha : null;
 
   // The schedule's next stop sits above HEAD while there is something to ship.
-  if (data.waiting && !data.run && data.next) {
+  if (shipsNext() && !data.run && data.next) {
     const li = el('li', 'dp-next');
     li.append(el('span', 'dp-clock'));
-    li.append(el('div', 'dp-next-body', t('Next scheduled deploy at {time} ({in}) ships everything below down to Live', { time: clock(data.next), in: fmtIn(data.next) })));
+    li.append(el('div', 'dp-next-body', t('Next scheduled deploy at {time} ({in}) ships from Green down to Live', { time: clock(data.next), in: fmtIn(data.next) })));
     ol.append(li);
   }
 
@@ -273,6 +299,7 @@ function chain() {
     if (c.release) ol.append(releaseKnot(c.release, carried.get(i) ?? null, i === liveIdx));
     const marks = [];
     if (i === 0) marks.push(pointer('ptr-head', 'HEAD', t('Newest merge on main')));
+    if (c.green) marks.push(pointer('ptr-green', t('Green'), t('The newest commit the full test run passed; deploys ship up to here')));
     if (c.sha === runSha) marks.push(pointer('ptr-run', t('Deploying'), t('The deploy running now ships up to here')));
     else if (c.sha === failSha && i < (liveIdx < 0 ? Infinity : liveIdx)) marks.push(pointer('ptr-fail', t('Deploy failed'), t('The last deploy run stopped on this commit')));
     ol.append(commitRow(c, zone + (c.sha === runSha ? ' is-deploying' : ''), marks));
