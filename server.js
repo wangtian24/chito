@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { scan, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { backlogSummary, backlogTicket, showcaseFile, sessionTickets, sessionMessages, searchTickets } from './lib/backlog.js';
+import { backlogSummary, backlogTicket, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
@@ -122,25 +122,37 @@ const BG_BIN = { claude: process.env.CHITO_CLAUDE_BIN || 'claude', codex: proces
 const bgRuns = new Map(); // session id -> { pid, startedAt, log, harness }
 
 // A headless turn can't answer permission prompts, so it runs in the mode the session itself last used
-// (recorded on each user entry of a Claude transcript). CHITO_BG_PERMISSION_MODE overrides it.
+// (recorded on each user entry of a Claude transcript). CHITO_BG_PERMISSION_MODE overrides it. A long transcript may
+// record its mode only near the top (a daemon's `claude -p --permission-mode bypassPermissions`), so read both ends.
 function lastPermissionMode(file) {
   if (process.env.CHITO_BG_PERMISSION_MODE) return process.env.CHITO_BG_PERMISSION_MODE;
   try {
     const fd = fs.openSync(file, 'r');
-    const size = fs.fstatSync(fd).size, len = Math.min(size, 512 * 1024), buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
+    const size = fs.fstatSync(fd).size;
+    const chunk = (pos, len) => { const b = Buffer.alloc(len); fs.readSync(fd, b, 0, len, pos); return b.toString('utf8'); };
+    const tailLen = Math.min(size, 512 * 1024), headLen = Math.min(size - tailLen, 256 * 1024);
+    const tail = chunk(size - tailLen, tailLen), head = headLen > 0 ? chunk(0, headLen) : '';
     fs.closeSync(fd);
-    const all = [...buf.toString('utf8').matchAll(/"permissionMode":"([A-Za-z]+)"/g)];
-    return all.length ? all[all.length - 1][1] : null;
+    const last = t => { const all = [...t.matchAll(/"permissionMode":"([A-Za-z]+)"/g)]; return all.length ? all[all.length - 1][1] : null; };
+    return last(tail) || last(head);
   } catch { return null; }
 }
+
+// Whatever the mode, a background turn may always run the backlog CLI and read git/gh state: a handoff session answers
+// by filing tickets and closing its own, and with nobody to approve a prompt it would otherwise do nothing (CHITO-14).
+const BG_ALLOWED_TOOLS = process.env.CHITO_BG_ALLOWED_TOOLS ?? [
+  'Bash(bl:*)', 'Bash(git status:*)', 'Bash(git log:*)', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git branch:*)',
+  'Bash(git fetch:*)', 'Bash(git rev-parse:*)', 'Bash(gh pr view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr diff:*)',
+  'Bash(gh pr checks:*)', 'Bash(gh issue view:*)', 'Bash(gh issue list:*)',
+].join(',');
 
 function backgroundArgs(meta, prompt) {
   if (meta.source === 'pi') return [BG_BIN.pi, ['--session', meta.file, '-p', prompt]];
   if (meta.source === 'codex') return [BG_BIN.codex, ['exec', 'resume', meta.id, prompt]];
   const mode = lastPermissionMode(meta.file);
   const flags = CLAUDE_FLAGS ? CLAUDE_FLAGS.split(/\s+/).filter(Boolean) : [];
-  return [BG_BIN.claude, ['--resume', meta.id, ...flags, ...(mode ? ['--permission-mode', mode] : []), '-p', prompt]];
+  return [BG_BIN.claude, ['--resume', meta.id, ...flags, ...(mode ? ['--permission-mode', mode] : []),
+    ...(BG_ALLOWED_TOOLS ? ['--allowedTools', BG_ALLOWED_TOOLS] : []), '-p', prompt]];
 }
 
 function bgInfo(id) {
@@ -155,7 +167,7 @@ function bgEnv() {
   return env;
 }
 
-function startBackground(meta, prompt) {
+function startBackground(meta, prompt, onExit) {
   const dir = meta.cwd && fs.existsSync(meta.cwd) ? meta.cwd : HOME;
   const [bin, args] = backgroundArgs(meta, prompt);
   fs.mkdirSync(BG_LOG_DIR, { recursive: true });
@@ -174,8 +186,45 @@ function startBackground(meta, prompt) {
     child.once('exit', code => {
       bgRuns.delete(meta.id);
       try { fs.appendFileSync(log, `\n# exited ${code}\n`); } catch { }
+      if (onExit) Promise.resolve().then(() => onExit(code, log)).catch(e => console.error('chito: after background run:', e.message));
     });
   });
+}
+
+// Handoff answers sent from the board (CHITO-14). They go into the ticket's history first, so they survive whatever the
+// session or the human does next. A background run that ends without doing anything (no event on the ticket by anyone but
+// chito, none anywhere by the session), or whose last words say bl was refused, brings the ticket back to the human as
+// waiting, with that message, reopening it if they marked it done meanwhile. A chito restart mid-run skips the check.
+const BLOCKED_RE = /requires approval|approve `?bl\b|\bbl\b[^\n]{0,60}\b(declined|denied|refused)|permission (was )?denied/i;
+
+async function recordHandoffAnswers(key, sessionId, text, how) {
+  await blRun(['comment', key, `Answers sent to session ${sessionId.slice(0, 8)} (${how}):\n${text}`]).catch(e => console.error('chito: comment', key, e.message));
+}
+
+// The final message of a headless run: its log after chito's header, minus CLI warnings and the exit line.
+function bgReply(log) {
+  try {
+    const body = fs.readFileSync(log, 'utf8').split('\n').filter(l => !/^# /.test(l) && !/^Warning: /.test(l)).join('\n').trim();
+    return body.length > 1500 ? '…' + body.slice(-1500) : body;
+  } catch { return ''; }
+}
+
+async function afterHandoffRun(key, sessionId, since, code, log, harness) {
+  if (since == null) return;   // no baseline: can't tell, so don't guess
+  const act = await handoffActivity(key, sessionId, since);
+  if (!act) return;
+  const t = JSON.parse(await blRun(['show', key, '--json'], null, 60000));
+  if (t.state === 'canceled') return;
+  const reply = bgReply(log);
+  // Codex and pi print the whole turn, not just the last message, so only Claude's reply is read for a block.
+  const blocked = harness === 'claude' && BLOCKED_RE.test(reply) && t.state !== 'done';
+  if (act.acted && !blocked) return;
+  const why = act.acted ? 'reported that bl was refused' : `ended without acting on your answers (exit ${code})`;
+  const step = (args, label) => blRun(args, null, 60000).catch(e => console.error(`chito: ${label}`, key, e.message));
+  await step(['comment', key, `The background session ${sessionId.slice(0, 8)} ${why}, so this is back with you. Its last message:\n${reply || '(none)'}`], 'comment');
+  if (t.state === 'done') await step(['move', key, 'todo'], 'reopen');
+  await step(['handoff', key, '--phase', 'awaiting', '--force'], 'handoff');
+  await step(['tldr', key, '--by', 'chito', `Your answers did not get through: the session ${act.acted ? 'was refused bl' : 'stopped without acting'}. Send them again or answer in the terminal; its message is in the history.`], 'tldr');
 }
 
 function readBody(req, limit = 200_000) {
@@ -206,9 +255,9 @@ function liveSessions() {
 }
 
 // bl as chito (not as whatever session started chito), text on stdin.
-function blRun(args, input) {
+function blRun(args, input, timeout = 20000) {
   return new Promise((resolve, reject) => {
-    const child = execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout: 20000 },
+    const child = execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout },
       (err, stdout, stderr) => err ? reject(new Error((stderr || err.message).trim().replace(/^bl: /, ''))) : resolve(stdout.trim()));
     child.stdin.on('error', () => { });   // bl exited before reading: the callback reports it
     if (input != null) child.stdin.end(input);
@@ -396,7 +445,7 @@ const server = http.createServer(async (req, res) => {
       let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
       const args = blArgs(body);
       if (!args) return send(res, 400, { error: 'action not allowed' });
-      return execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout: 20000 }, (err, stdout, stderr) =>
+      return execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout }, (err, stdout, stderr) =>
         err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }));
     }
     let bm = p.match(/^\/api\/backlog\/ticket\/([A-Za-z0-9_.-]{1,80})$/);
@@ -423,8 +472,11 @@ const server = http.createServer(async (req, res) => {
       if (m[2] === '/send') {
         if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
         let text = '';
-        let background = false;
-        try { const b = JSON.parse(await readBody(req)); text = String(b.text || '').trim(); background = b.background === true; } catch { return send(res, 400, { error: 'bad body' }); }
+        let background = false, ticket = null;
+        try {
+          const b = JSON.parse(await readBody(req)); text = String(b.text || '').trim(); background = b.background === true;
+          ticket = typeof b.ticket === 'string' && KEY_RE.test(b.ticket) ? b.ticket : null;   // a handoff answer for this ticket
+        } catch { return send(res, 400, { error: 'bad body' }); }
         if (!text) return send(res, 400, { error: 'empty message' });
         if (bgRuns.has(id)) return send(res, 409, { error: `A background send is still running (pid ${bgRuns.get(id).pid}); wait for it to finish` });
         // A live Claude session gets the message headlessly: its hooks hand it over on the next tool call and it answers
@@ -435,17 +487,30 @@ const server = http.createServer(async (req, res) => {
           const tk = tickets.find(x => x.role === 'worker')?.key;
           try {
             const outp = await blRun(['msg', 'send', id, '-', ...(tk ? ['--ticket', tk] : []), '--json'], text);
+            if (ticket) await recordHandoffAnswers(ticket, id, text, 'queued to the running session');
             return send(res, 200, { ok: true, action: 'queued', id: JSON.parse(outp).id });
           } catch (e) { return send(res, 500, { error: e.message }); }
         }
         // A typed newline would submit early in the live TUI, so flatten for that path.
         const existing = meta.source ? null : await focusExisting(id, text.replace(/\s*\n\s*/g, ' '));
-        if (existing?.state === 'focused') return send(res, 200, { ok: true, action: 'typed', terminal: TERMINAL, ...existing });
+        if (existing?.state === 'focused') {
+          if (ticket) await recordHandoffAnswers(ticket, id, text, 'typed into its terminal');
+          return send(res, 200, { ok: true, action: 'typed', terminal: TERMINAL, ...existing });
+        }
         if (existing?.state === 'running-elsewhere') return send(res, 409, { error: `It is running in the background (pid ${existing.pid}) with no terminal to type into; open it to get a forked copy, or wait for it to finish` });
         if (background) {
-          const bg = await startBackground(meta, text);
+          bgRuns.set(id, { pid: null, startedAt: new Date().toISOString(), log: null, harness: meta.source || 'claude' });   // holds the slot while bl runs
+          let since = null, bg;
+          try {
+            if (ticket) {
+              since = (await handoffActivity(ticket, id).catch(() => null))?.maxId ?? null;
+              await recordHandoffAnswers(ticket, id, text, 'background');
+            }
+            bg = await startBackground(meta, text, ticket ? (code, log) => afterHandoffRun(ticket, id, since, code, log, meta.source || 'claude') : null);
+          } catch (e) { bgRuns.delete(id); throw e; }
           return send(res, 200, { ok: true, action: 'background', bg });
         }
+        if (ticket) await recordHandoffAnswers(ticket, id, text, 'resumed in a terminal');
         await openInTerminal(resumeCommand(meta, text));
         return send(res, 200, { ok: true, action: 'resumed', terminal: TERMINAL });
       }

@@ -59,7 +59,8 @@ test('background send resumes headless in the session cwd, blocks a second send,
 
   assert.ok(await waitFor(() => fs.existsSync(ARGS_OUT)), 'fake claude ran');
   const { argv, cwd } = JSON.parse(fs.readFileSync(ARGS_OUT, 'utf8'));
-  assert.deepEqual(argv, ['--resume', ID, '--allow-dangerously-skip-permissions', '--permission-mode', 'acceptEdits', '-p', 'do the thing']);
+  assert.deepEqual(argv, ['--resume', ID, '--allow-dangerously-skip-permissions', '--permission-mode', 'acceptEdits', '--allowedTools', argv[6], '-p', 'do the thing']);
+  assert.ok(argv[6].split(',').includes('Bash(bl:*)'), 'bl is pre-approved');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(CWD));
 
   const meta = (await (await fetch(`${BASE}/api/sessions/${ID}`)).json()).meta;

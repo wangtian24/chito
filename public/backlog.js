@@ -2573,7 +2573,13 @@ function approveNotesForm(t) {
 function ticketActions(t) {
   const box = el('div', 'bl-d-actions');
   if (['failed', 'canceled', 'done'].includes(t.state)) box.append(actBtn(tr('Reopen'), 'ticket-reopen', t.key, null, { primary: t.state === 'failed', title: tr('Back to todo with attempts reset') }));
-  if (t.assignee === 'human' && !FINAL.has(t.state)) box.append(actBtn(tr('Mark done'), 'ticket-resolve', t.key, null, { primary: true, title: tr('Close this human ticket as done (bl resolve)') }));
+  if (t.assignee === 'human' && !FINAL.has(t.state)) {
+    // Answers sent and the session still acting on them: closing now would hide it if the session gets stuck (CHITO-14).
+    const pending = t.meta?.handoff?.phase === 'discussing';
+    box.append(actBtn(tr('Mark done'), 'ticket-resolve', t.key, null, pending
+      ? { primary: true, confirm: true, confirmText: tr('The session is still acting on your answers. Mark done anyway?'), title: tr('Your answers are kept in the history; if the session ends without acting, the ticket comes back to you') }
+      : { primary: true, title: tr('Close this human ticket as done (bl resolve)') }));
+  }
   if (t.state === 'in_review' && approvedRecently(t)) {
     const s = el('span', 'bl-approved', tr('Approved {ago}: the agent is merging', { ago: ctx.fmtRelAgo(t.meta.approved.at) }));
     s.title = t.meta.approved.notes ? tr('Your notes: {notes}', { notes: t.meta.approved.notes }) : tr('Approved without notes');
@@ -2738,7 +2744,7 @@ function handoffView(t) {
       const text = [...picked, free].filter(Boolean).join('\n'); if (!text) return;
       send.disabled = true;
       try {
-        const r = await fetch(`/api/sessions/${sess.id}/send`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ text: `[${t.key} handoff feedback] ${text}`, background: true }) });   // headless: no terminal window
+        const r = await fetch(`/api/sessions/${sess.id}/send`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ text: `[${t.key} handoff feedback] ${text}`, background: true, ticket: t.key }) });   // headless: no terminal window; chito keeps the answers in the ticket's history
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || r.statusText);
         ta.value = ''; for (const a of answers) { a.v = ''; a.raw = ''; } delete ui.hoDraft[t.key];
