@@ -37,7 +37,7 @@ const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(path.join(TMP, 
 `, { mode: 0o755 });
   srv = spawn(process.execPath, ['server.js'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, CHITO_PORT: String(PORT), CHITO_PROJECTS_DIR: path.join(TMP, 'projects'), CHITO_CLAUDE_BIN: fake, CHITO_BG_LOG_DIR: path.join(TMP, 'logs'), CHITO_CLAUDE_FLAGS: '--allow-dangerously-skip-permissions' },
+    env: { ...process.env, CHITO_PORT: String(PORT), CHITO_PROJECTS_DIR: path.join(TMP, 'projects'), CHITO_CACHE_DIR: path.join(TMP, 'cache'), CHITO_CLAUDE_BIN: fake, CHITO_BG_LOG_DIR: path.join(TMP, 'logs'), CHITO_CLAUDE_FLAGS: '--allow-dangerously-skip-permissions' },
   });
   await new Promise((ok, fail) => {
     const t = setTimeout(() => fail(new Error('server did not start')), 15000);
