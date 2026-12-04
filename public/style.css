@@ -1470,6 +1470,8 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .dp-ptr.ptr-head { background: var(--color-accent-wash); color: var(--color-accent-text); }
 .dp-ptr.ptr-run { background: var(--bl-in_progress-wash); color: var(--bl-in_progress); }
 .dp-ptr.ptr-green { background: var(--bl-done-wash); color: var(--bl-done); }
+.dp-ptr.ptr-staging { background: var(--color-accent-wash); color: var(--color-accent-text); outline: 1px dashed var(--color-accent-text); }
+.dp-staging-toggle { border: 1px solid var(--color-rule); height: 24px; padding: 0 8px; margin-left: 4px; font-size: 12px; }
 .dp-ptr.ptr-fail { background: var(--bl-failed-wash); color: var(--bl-failed); }
 
 /* A release: a ring knot on the rail with its tag, when it shipped, and how many merges it carried. */
