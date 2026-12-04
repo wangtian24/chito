@@ -23,6 +23,7 @@ async function someTicket() {
 
 export async function scratchEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chito-srv-'));
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
   const sub = n => { const p = path.join(dir, n); fs.mkdirSync(p, { recursive: true }); return p; };
   const env = {
     CHITO_PROJECTS_DIR: sub('projects'),
