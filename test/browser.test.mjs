@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn, execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { scratchEnv } from './scratch-env.mjs';
 import path from 'node:path';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -17,7 +18,7 @@ let srv, browser, page;
 
 before(async () => {
   if (!chromium) return;
-  srv = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, CHITO_PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
+  srv = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, ...(await scratchEnv()), CHITO_PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((ok, fail) => {
     const t = setTimeout(() => fail(new Error('server did not start')), 10000);
     srv.stdout.on('data', d => { if (String(d).includes(`:${PORT}`)) { clearTimeout(t); ok(); } });
