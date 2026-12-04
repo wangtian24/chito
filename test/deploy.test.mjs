@@ -18,11 +18,13 @@ test('no schedule: no next run', () => {
 
 const slot = '2026-11-16T05:00:00.000Z';
 test('schedule: deploys the last green commit at the slot only when it is new and nothing ran since', () => {
-  const d = o => scheduleDecision({ slot, runs: [], greenSha: 'b', prodSha: 'a', ...o }).act;
+  const d = o => scheduleDecision({ slot, runs: [], tipSha: 'b', prodSha: 'a', ...o }).act;
   assert.equal(d({}), true);
-  assert.equal(d({ greenSha: 'a' }), false);   // the last green is live
-  assert.equal(d({ greenSha: '' }), false);   // nothing has passed the full run
-  assert.equal(d({ greenInLive: true }), false);   // live is newer than the last green: never deploy backwards
+  assert.equal(d({ tipSha: 'a' }), false);   // main is live
+  assert.equal(d({ tipSha: '' }), false);   // main unknown
+  assert.equal(d({ tipInLive: true }), false);   // live is newer than main's tip: never deploy backwards
+  assert.equal(d({ red: true }), false);   // the brake: the full test run has main red
+  assert.equal(d({ runs: [{ status: 'completed', conclusion: 'failure', headSha: 'b', summary: 'blocked: main-health has main red', createdAt: '2026-11-16T04:10:00Z' }] }), true);   // a brake refusal isn't a failed deploy
   assert.equal(d({ runs: [{ status: 'completed', conclusion: 'success', createdAt: '2026-11-16T05:12:00Z' }] }), false);   // ran since
   assert.equal(d({ runs: [{ status: 'in_progress', createdAt: '2026-11-16T04:50:00Z' }] }), false);   // running
   assert.equal(d({ runs: [{ status: 'completed', conclusion: 'failure', headSha: 'b', createdAt: '2026-11-16T04:10:00Z' }] }), false);   // failed on this commit

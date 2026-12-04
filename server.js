@@ -365,7 +365,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/deploy/run') {
       if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
-      try { return send(res, 200, { ok: true, ...(await triggerDeploy({ target: url.searchParams.get('target') || 'main' })) }); } catch (e) { return send(res, 409, { error: e.message }); }
+      try { return send(res, 200, { ok: true, ...(await triggerDeploy({ target: url.searchParams.get('target') || 'main', full: url.searchParams.get('full') === '1' })) }); } catch (e) { return send(res, 409, { error: e.message }); }
     }
     if (p === '/api/work-orders' && req.method === 'GET') return send(res, 200, workOrdersStatus());
     if (p === '/api/work-orders/settings' || p === '/api/work-orders/run') {
