@@ -582,9 +582,14 @@ code { font-size: .86em; }
 .msg-head .dur { color: var(--color-sys); }
 
 /* ---------- Settings ---------- */
-.settings { width: 680px; padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: calc(100vh - 64px); }
-.settings-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-lg) var(--space-lg) 0 var(--space-xl); }
-.settings-head h2 { margin: 0; }
+/* Pinned to a fixed top and a fixed height, so switching tabs never moves the card: a long tab scrolls inside it. */
+#settings, #keys-help { place-items: start center; padding-top: min(10vh, 96px); }
+.settings { width: 680px; padding: 0; overflow: hidden; display: flex; flex-direction: column; height: min(720px, calc(100vh - min(10vh, 96px) - 32px)); }
+.settings .tabpanel { flex: 1; min-height: 0; }
+.settings-head { display: flex; align-items: center; gap: var(--space-2xs); padding: var(--space-lg) var(--space-lg) 0 var(--space-xl); }
+.settings-head h2 { margin: 0; margin-right: auto; }
+.keys-card { width: 620px; padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: calc(100vh - min(10vh, 96px) - 32px); }
+.keys-body { padding: var(--space-md) var(--space-xl) var(--space-xl); overflow-y: auto; }
 .tabs { display: flex; gap: var(--space-xs); padding: var(--space-md) var(--space-xl) 0; border-bottom: var(--rule-hair) solid var(--color-rule-sheet); }
 .tab {
   border: 0; background: none; cursor: pointer; padding: var(--space-sm) var(--space-sm) 10px; margin-bottom: -1px;
@@ -603,6 +608,9 @@ code { font-size: .86em; }
 }
 .preset:hover { border-color: var(--color-rule-2); }
 .preset[aria-checked="true"] { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
+/* The selected ring is the card's own edge; a focus outline 2px outside it drew a second rounded edge with a gap. */
+.preset:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--color-focus); }
+.preset[aria-checked="true"]:focus-visible { box-shadow: 0 0 0 1px var(--color-accent), 0 0 0 3px var(--color-focus); }
 .preset .pv { display: grid; grid-template-columns: 34% 1fr; height: 92px; background: var(--color-sheet); }
 .preset .pv-side { background: var(--color-paper); padding: 10px 7px; display: flex; flex-direction: column; gap: 6px; }
 .preset .pv-side i { display: block; height: 5px; border-radius: 3px; background: var(--color-paper-3); }
@@ -1890,3 +1898,21 @@ body.fx-full .fx-chart { height: 220px; }
 .wo-chip.st-done span { color: var(--color-accent-text); }
 .wo-chip.st-failed span, .wo-chip.st-needs_you span { color: var(--color-danger, #c0392b); }
 .wo-none { font: italic 400 12px/1.5 var(--font-body); color: var(--color-muted); }
+
+/* Font choice (Settings → Appearance): overrides the preset's font on the page; preview cards keep their own. */
+html[data-font="inter"][data-theme] { --font-display: "Inter", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display); }
+html[data-font="plex"][data-theme] { --font-display: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display); }
+html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display); }
+
+/* Settings → Daemon: the tickets the daemon's workers are on, under its status. */
+.dm-work { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; }
+.dm-work .wo-chip { border-radius: var(--radius-ctl); min-width: 0; }
+.dm-work .wo-chip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seg button:disabled { cursor: default; opacity: .6; }
+
+/* A cog by daemon facts on Projects, opening Settings → Daemon. */
+.bl-cog { display: inline-flex; align-items: center; color: var(--color-muted); padding: 2px; border-radius: var(--radius-ctl); vertical-align: middle; }
+.bl-cog:hover { color: var(--color-ink); background: var(--color-well); }
+.bl-cog svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.dm-work .wo-chip b { white-space: nowrap; flex-shrink: 0; }
+.settings .opt-row { grid-template-columns: 220px 1fr; }

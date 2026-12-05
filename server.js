@@ -12,6 +12,7 @@ import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
 import { setStaging } from './lib/staging.js';
+import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -116,6 +117,7 @@ const STATIC = {
   '/schedules.js': ['public/schedules.js', 'text/javascript'],
   '/schedules.css': ['public/schedules.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
+  '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],
   '/stats.js': ['public/stats.js', 'text/javascript'],
   '/stats-model.js': ['public/stats-model.js', 'text/javascript'],
   '/stats-insights.js': ['public/stats-insights.js', 'text/javascript'],
@@ -288,6 +290,14 @@ function blRun(args, input, timeout = 20000) {
   });
 }
 
+async function daemonSettings() {
+  const [status, config] = await Promise.all([
+    blRun(['daemon', 'status', '--json']).then(JSON.parse).catch(e => ({ error: e.message })),
+    blRun(['config', 'global', '--json']).then(JSON.parse),
+  ]);
+  return { status, effective: config.effective, set: Object.keys(config.set || {}), options: DAEMON_SETTINGS };
+}
+
 // The terminal a live session runs in, or null when it has none (a daemon's `claude -p`).
 async function liveTty(pid) {
   const tty = await run('ps', ['-o', 'tty=', '-p', String(pid)]).catch(() => '');
@@ -386,6 +396,12 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(301, { location: '/projects' + p.slice('/backlog'.length) + url.search });
       return res.end();
     }
+    // Settings permalinks: /settings and /settings/<tab> open the settings panel over Projects.
+    if (p === '/settings' || p.startsWith('/settings/')) {
+      const tab = p.slice('/settings/'.length).replace(/[^a-z-]/g, '');
+      res.writeHead(302, { location: '/projects?settings=' + (tab || 'appearance') });
+      return res.end();
+    }
     if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/')) {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');
     }
@@ -450,6 +466,16 @@ const server = http.createServer(async (req, res) => {
       if (p.endsWith('/run')) { checkWorkOrders(); return send(res, 202, { ok: true, ...workOrdersStatus(), running: true }); }
       let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
       try { saveWorkOrders(body || {}); return send(res, 200, { ok: true, ...workOrdersStatus() }); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/daemon' && req.method === 'GET') {
+      try { return send(res, 200, await daemonSettings()); } catch (e) { return send(res, 500, { error: e.message }); }
+    }
+    if (p === '/api/daemon/setting') {
+      if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+      let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
+      const args = daemonSettingArgs(body);
+      if (!args) return send(res, 400, { error: 'setting not allowed' });
+      try { await blRun(args); return send(res, 200, { ok: true, ...(await daemonSettings()) }); } catch (e) { return send(res, 400, { error: e.message }); }
     }
     if (p === '/api/stats' && req.method === 'GET') return send(res, 200, await statsSummary({ refresh: url.searchParams.get('refresh') === '1' }));
     if (p === '/api/backlog' && req.method === 'GET') return send(res, 200, { ...(await backlogSummary()), artiBase: ARTI_BASE });

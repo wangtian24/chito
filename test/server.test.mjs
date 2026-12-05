@@ -93,3 +93,10 @@ test('/deploy serves the app and the nav lists Deployment', async () => {
   assert.equal(r.status, 200);
   assert.match(await r.text(), /<a class="view-tab" href="\/deploy" data-view="deploy">/);
 });
+
+test('/settings/<tab> is a permalink to that settings tab', async () => {
+  const r = await get('/settings/daemon');
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get('location'), '/projects?settings=daemon');
+  assert.equal((await get('/settings')).headers.get('location'), '/projects?settings=appearance');
+});

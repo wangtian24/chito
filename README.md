@@ -1,9 +1,14 @@
 # chito
 
-**A local home for your coding agents.** chito reads every Claude Code, Codex and Pi session on your Mac and shows
-them as clean conversations you can search, link to and pick up again. It also ships **backlog**: tickets, a
-dependency graph and a background daemon, so a fleet of agents can work through long projects while you look on
-from a board, answer what only you can, and accept their demos.
+**Project management for a team of AI coding agents.** You plan the work as projects and tickets; chito runs
+Claude Code, Codex and Pi agents through them in dependency order, in parallel, each in its own git worktree, and
+brings back only what needs a person: decisions, handoffs and demos to accept.
+
+- **Plan**: projects with milestones, tickets with specs, and a dependency graph, so agents only pick up what's ready.
+- **Run**: a background daemon starts a worker per ready ticket, within the caps you set, and retries or hands off
+  what gets stuck.
+- **Watch and steer**: a board of what's running, what's waiting on you, and what shipped, with cost and every
+  agent session readable as a conversation you can link to, message or reopen.
 
 Everything runs on your machine. It reads the transcripts already on disk and serves http://localhost:8791.
 
