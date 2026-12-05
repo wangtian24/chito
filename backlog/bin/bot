@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""bot: the bot CLI (CHITO-BOTS). `bot X ...` is `bl bot X ...`; the code lives in bots.py."""
+import os
+import sys
+from pathlib import Path
+
+BL = str(Path(__file__).resolve().parent / "bl")
+os.execv(sys.executable, [sys.executable, BL, "bot", *sys.argv[1:]])

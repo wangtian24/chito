@@ -21,6 +21,9 @@ mkdir -p "$HOME/.local/bin" "$HOME/.claude/skills" "$BL_HOME"
 rm -f "$HOME/.local/bin/bl"
 printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$PY" "$DIR/bin/bl" > "$HOME/.local/bin/bl"
 chmod +x "$HOME/.local/bin/bl"
+rm -f "$HOME/.local/bin/bot"   # bot X ... = bl bot X ... (bots.py)
+printf '#!/bin/sh\nexec "%s" "%s" bot "$@"\n' "$PY" "$DIR/bin/bl" > "$HOME/.local/bin/bot"
+chmod +x "$HOME/.local/bin/bot"
 for s in backlog backlog-run backlog-worker; do
   target="$HOME/.claude/skills/$s"
   # move a real (non-symlink) copy aside, outside the skills dir so it isn't loaded twice

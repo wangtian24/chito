@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import teams  # noqa: E402  teams.py: bl team, projects.team/desk, team memo (CHITO-BOTS)
 import moves  # noqa: E402  moves.py: bl move-project, ticket_aliases (old keys keep working)
+import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOTS)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
 DB = Path(os.environ.get("BL_DB", HOME / "backlog.db"))
@@ -159,6 +160,7 @@ def connect():
     migrate(c, "tickets", {"milestone": "TEXT"})
     teams.migrate(c)
     moves.migrate(c)
+    bots.migrate(c)
     if c.execute("SELECT 1 FROM projects WHERE status='active' LIMIT 1").fetchone():
         try:
             c.execute("UPDATE projects SET status='executing' WHERE status='active'")
@@ -2482,8 +2484,9 @@ def human_ready(c):
 # without killing running workers (a plain restart terminates its children).
 SELF = Path(__file__).resolve()
 def _mtime():
-    """bl and the modules it imports (teams.py, moves.py); a missing file is skipped so a rollback still triggers a reload."""
-    m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve()) if f.exists())
+    """bl and the modules it imports (teams.py, moves.py, bots.py); a missing file is skipped so a rollback still triggers a reload."""
+    m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
+                                   Path(bots.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -3689,6 +3692,7 @@ def main():
     P("status", cmd_status)
     teams.add_parser(P)
     moves.add_parser(P)
+    bots.add_parser(P)
     p = P("log", cmd_log); p.add_argument("project", nargs="?"); p.add_argument("-n", type=int, default=30)
     p = P("export", cmd_export); p.add_argument("project")
     p = P("run", cmd_run); p.add_argument("project"); p.add_argument("--parallel", type=int)
@@ -3745,6 +3749,7 @@ def main():
 
 teams.bind(globals())
 moves.bind(globals())
+bots.bind(globals())
 
 if __name__ == "__main__":
     main()

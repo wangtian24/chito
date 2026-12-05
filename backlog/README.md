@@ -13,12 +13,15 @@ bl status                     # or open http://localhost:8791/projects
 bl team add OPS "Ops" --desk Q --numbers "5xx rate"   # teams own projects; Q becomes the evergreen desk
 bl project set OTHER team=OPS; bl team status OPS     # live snapshot: projects, milestones, in flight, failed, human, done 24 h
 bl move-project Q-7 OTHER     # new key OTHER-n, same history and deps; Q-7 still resolves (refused while claimed)
+bot add ops --role head --team OPS; bot seed ops    # a bot: identity + rolling session; home ~/.backlog/bots/ops
+bot open ops                  # claude --resume <its current session> in its home (starts one first); bot start = fresh session
 ```
 
 | Path | What |
 |---|---|
 | `bin/bl` | CLI, `bl run` orchestrator, `bl daemon` (stdlib Python 3.11+, SQLite 3.35+) |
 | `bin/teams.py` | Teams: `bl team …`, project team/desk, team memo in worker prompts |
+| `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/handoff` (= `bl bot …`), tables `bots`, `bot_sessions` |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |
