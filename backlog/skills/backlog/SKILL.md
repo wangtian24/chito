@@ -36,6 +36,7 @@ Work out which kind of request this is, then act. `bl` is the only thing that wr
 | "plan X", "break X into tickets", a big multi-step goal | **Plan** | §4 |
 | "start / pause / resume / archive the project", "make it evergreen", "let the daemon run it", SO / DSO / DQ | **Lifecycle** | §5 |
 | "add a milestone", "roadmap", "showcase", "demo", "accept M1" | **Milestones** | §5b |
+| "every day at 8", "run X on a schedule", "recurring report", "cron", "pause the schedule" | **Schedules** | §5c |
 | "groom", "reprioritize", "split / merge tickets", "fix the deps" | **Groom** | §6 |
 | "run", "execute", "drain", "keep going until done", "stop the run" | **Run** | load **backlog-run** |
 | "work on KEY", "do the next ticket yourself" | **Work one** | `bl claim PROJ KEY`, then load **backlog-worker** |
@@ -98,6 +99,12 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
 - The showcase ticket is created for you. It waits on the milestone's work or the deploy gate, and its worker records the showcase with `bl milestone showcase M --file|--url|--note`.
 - `bl milestone ls PROJ`, `bl milestone show M`. When a milestone is showcased, tell the user and point at chito's roadmap. They answer with `bl milestone accept M` or `bl milestone reopen M --note "…"`.
 - Every one of these is also a button in chito (`/backlog`, and each project page).
+
+## 5c. Schedules (recurring jobs)
+- A schedule is a cron line plus a spec. `bl schedule add KEY "Name" --cron "0 8,20 * * *" [--tz America/Los_Angeles] -f spec.md [--model M] [--repo PATH] [--overlap skip|queue]` makes it and its own evergreen queue project (same KEY). Each firing adds one run ticket (KEY-1, KEY-2, …) that the daemon runs like any ticket, review self.
+- The run's worker records its output with `bl output RUN --md report.md [--url URL] [--file PNG --caption "…"]`; the next run's prompt gets the previous report to compare with. chito shows it all on the **Schedules** tab (`/schedules`, `g s`).
+- `bl schedule ls|show KEY|set KEY field=value|pause|resume|run KEY|rm KEY`. Missed slots (laptop asleep) collapse into one late run, or are skipped after `schedule_catchup_hours` (6). `overlap skip` (default) skips a firing while the last run is still open.
+- Write the spec once, for every run: where the data is, what to compare, what the report says (TL;DR first), where to publish it.
 
 ## 6. Groom
 - Reprioritize with `bl set KEY priority=N` (0 is urgent, 4 is none). Promote with `bl move KEY todo`, demote with `bl move KEY backlog`.

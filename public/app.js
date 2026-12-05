@@ -3,6 +3,7 @@ import DOMPurify from '/vendor/purify.js';
 import { makeChords } from '/keys.js';
 import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
+import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath } from '/schedules.js';
 import { load as loadWorkOrders } from '/work-orders.js';
 import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel } from '/backlog.js';
 
@@ -1299,11 +1300,14 @@ function setView(view) {
   document.body.classList.toggle('view-artifacts', view === 'artifacts');
   document.body.classList.toggle('view-backlog', view === 'backlog');
   document.body.classList.toggle('view-deploy', view === 'deploy');
+  document.body.classList.toggle('view-schedules', view === 'schedules');
   $('#board').hidden = view !== 'artifacts';
   $('#backlog').hidden = view !== 'backlog';
   // A ticket's side panel belongs to the board (and opens over Deployment); leaving them, say through one of its session links, closes it.
-  if (view !== 'backlog' && view !== 'deploy') $('#bl-drawer').hidden = true;
+  if (view !== 'backlog' && view !== 'deploy' && view !== 'schedules') $('#bl-drawer').hidden = true;
   $('#deploy').hidden = view !== 'deploy';
+  $('#schedules').hidden = view !== 'schedules';
+  if (view === 'schedules') { renderSchedules(); startSchedulesPolling(); } else stopSchedulesPolling();
   if (view === 'backlog') { renderBacklog(); startBacklogPolling(); } else stopBacklogPolling();
   if (view === 'deploy') { document.title = `${t('Deployment')} · chito`; renderDeploy(); startDeployPolling(); syncTicketPanel(); } else stopDeployPolling();
   document.querySelectorAll('.views .view-tab').forEach(t => {
@@ -1319,7 +1323,7 @@ $('#board-refresh').addEventListener('click', async () => { toast(t('Refreshing 
 document.querySelectorAll('.views .view-tab').forEach(t => t.addEventListener('click', e => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   e.preventDefault();
-  const path = { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy' }[t.dataset.view] || '/catchup';
+  const path = { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
   if (location.pathname !== path) history.pushState({}, '', path);
   route();
 }));
@@ -1403,13 +1407,14 @@ function closeSettings() { $('#settings').hidden = true; }
 const chord = makeChords({
   'g p': () => { if (location.pathname !== '/projects') history.pushState({}, '', '/projects'); route(); },
   'g d': () => { if (location.pathname !== '/deploy') history.pushState({}, '', '/deploy'); route(); },
+  'g s': () => { if (!isSchedulesPath(location.pathname)) history.pushState({}, '', '/schedules'); route(); },
 });
 document.addEventListener('keydown', e => {
   const inSearch = document.activeElement === $('#q');
   const settingsOpen = !$('#settings').hidden;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
   if (e.key === 'Escape') {
-    if ((state.view === 'backlog' || state.view === 'deploy') && !settingsOpen && closeDrawer()) return;
+    if ((state.view === 'backlog' || state.view === 'deploy' || state.view === 'schedules') && !settingsOpen && closeDrawer()) return;
     if (document.querySelector('.lightbox')) { document.querySelector('.lightbox').remove(); return; }
     if (settingsOpen) { closeSettings(); return; }
     if (state.infoOpen) { toggleInfo(false); return; }
@@ -1547,6 +1552,7 @@ updateWorkButton();
 $('#b-open').addEventListener('click', reopen);
 $('#b-pin').addEventListener('click', () => togglePin());
 initDeploy({ toast, fmtRelAgo, fmtDateTime, navigate: p => { history.pushState({}, '', p); route(); } });
+initSchedules({ toast, navigate: p => { history.pushState({}, '', p); route(); } });
 initBacklog({ navigate: p => { history.pushState({}, '', p); route(); }, openSession: id => openSession(id), toast, fmtRel: fmtRelShow, fmtRelAgo, fmtDateTime, getPr: url => state.prMap.get(url)?.gh || null });
 $('#b-copy').addEventListener('click', () => state.active && copy(state.active.meta.resumeCommand, t('resume command')));
 $('#b-link').addEventListener('click', () => copy(`${location.origin}/s/${state.activeId}`, t('permalink')));
@@ -1561,7 +1567,8 @@ function route() {
   const artifacts = location.pathname === '/artifacts';
   const backlog = !!parseBacklogPath(location.pathname);
   const deploy = location.pathname === '/deploy';
-  setView(artifacts ? 'artifacts' : backlog ? 'backlog' : deploy ? 'deploy' : 'sessions');
+  const schedules = isSchedulesPath(location.pathname);
+  setView(artifacts ? 'artifacts' : backlog ? 'backlog' : deploy ? 'deploy' : schedules ? 'schedules' : 'sessions');
   if (m) {
     if (m[1] !== state.activeId) openSession(m[1], { push: false });
     else if (location.hash) { const t = document.getElementById(location.hash.slice(1)); if (t) scrollWithin($('#convo'), t); }
@@ -1571,7 +1578,7 @@ function route() {
     document.body.classList.remove('has-session');
     $('#thread').textContent = '';
     setHeader(null);
-    if (!artifacts && !backlog && !deploy) { document.title = 'chito'; renderLanding(); }
+    if (!artifacts && !backlog && !deploy && !schedules) { document.title = 'chito'; renderLanding(); }
   }
 }
 window.addEventListener('popstate', route);
