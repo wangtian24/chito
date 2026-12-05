@@ -85,7 +85,12 @@ export function cronText(cron) {
   const f = (ALIASES[(cron || '').trim()] || (cron || '').trim()).split(/\s+/);
   if (f.length !== 5) return cron || '';
   const [mi, h, dom, mon, dow] = f;
-  if (mon !== '*') return cron;
+  if (mon !== '*') {
+    const [mm, hh, dd, mo] = [mi, h, dom, mon].map(Number);
+    if (dow !== '*' || ![mm, hh, dd, mo].every(Number.isInteger)) return cron;
+    const date = new Date(2000, mo - 1, dd).toLocaleDateString(LOCALE || 'en-US', { month: 'short', day: 'numeric' });
+    return t('{date} at {times}', { date, times: clock(hh, mm) });
+  }
   const mins = field(mi, 0, 59), hours = field(h, 0, 23), days = field(dow, 0, 7);
   if (!mins || !hours || !days) return cron;
   if (dom === '*' && dow === '*' && h === '*' && /^\*\/\d+$/.test(mi)) return t('Every {n} minutes', { n: mi.slice(2) });
@@ -191,28 +196,39 @@ function header() {
   return h;
 }
 
-// /schedules: every schedule in one list; a row opens its page.
+// /schedules: every schedule in one list; a row opens its page. Three columns: what and when, next run, last run.
+function shortWhen(iso, tz) {
+  if (!iso) return '—';
+  const d = new Date(iso), soon = Math.abs(d - Date.now()) < 6 * 86400e3;
+  return d.toLocaleString(LOCALE || 'en-US', { timeZone: tz || undefined, weekday: 'short', ...(soon ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
+}
 function overview(ss) {
   const tb = el('table', 'sc-runs sc-overview');
   const hr = el('tr');
-  for (const h of [t('Schedule'), t('When'), t('Next run'), t('Last run'), t('Runs')]) hr.append(el('th', null, h));
+  for (const h of [t('Schedule'), t('Next run'), t('Last run')]) hr.append(el('th', null, h));
   tb.append(hr);
   for (const s of ss) {
     const runs = runsOf(s.key), last = runs[0];
     const path = `/schedules/${encodeURIComponent(s.key)}`;
     const tr = el('tr', s.enabled ? null : 'off');
     const c1 = el('td', 'sc-ov-name');
-    c1.append(link('sc-run-link', s.name, path), el('span', 'sc-key num', s.key));
-    tr.append(c1, el('td', null, cronText(s.cron)));
-    tr.append(el('td', s.meta?.error ? 'sc-ov-err' : 'num', s.meta?.error ? t('Off: {err}', { err: s.meta.error }) : s.enabled ? `${when(s.next_at, s.tz)} (${inTime(s.next_at)})` : t('Paused')));
-    const c4 = el('td', 'sc-ov-last');
+    c1.append(link('sc-run-link', s.name, path));
+    const sub = el('div', 'sc-ov-sub');
+    sub.append(el('span', null, cronText(s.cron)), el('span', 'sc-key', s.key));
+    c1.append(sub);
+    const c2 = el('td', 'sc-ov-next');
+    if (s.meta?.error) c2.append(el('span', 'sc-ov-err', t('Off: {err}', { err: s.meta.error })));
+    else if (!s.enabled) c2.append(el('span', 'sc-muted', t('Paused')));
+    else c2.append(el('div', 'sc-ov-big', inTime(s.next_at)), el('div', 'sc-ov-sub', shortWhen(s.next_at, s.tz)));
+    const c3 = el('td', 'sc-ov-last');
     if (last) {
-      const top = el('div', 'sc-ov-last-top'); top.append(stateIcon(last.state), el('span', 'num', when(runAt(last), s.tz)));
-      c4.append(top);
-      const res = (last.meta?.tldr?.text || last.result || '').replace(/\s+/g, ' ');
-      if (res) c4.append(el('div', 'sc-res', res.slice(0, 140)));
-    } else c4.append(el('span', 'sc-muted', t('No runs yet')));
-    tr.append(c4, el('td', 'num', String(runs.length)));
+      const top = el('div', 'sc-ov-last-top');
+      top.append(stateIcon(last.state), el('span', null, shortWhen(runAt(last), s.tz)), el('span', 'sc-ov-count', tp(runs.length, '{n} run', '{n} runs')));
+      c3.append(top);
+      const res = (last.meta?.tldr?.text || last.result || '').replace(/^[\s\-*•]+/, '').replace(/\s+/g, ' ');
+      if (res) c3.append(el('div', 'sc-res sc-ov-res', res.slice(0, 200)));
+    } else c3.append(el('span', 'sc-muted', t('No runs yet')));
+    tr.append(c1, c2, c3);
     tr.addEventListener('click', e => { if (!e.target.closest('a')) go(path); });
     tb.append(tr);
   }
