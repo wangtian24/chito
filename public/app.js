@@ -32,6 +32,7 @@ const state = {
   activeId: null,
   active: null, // { meta, items }
   showAgents: store.get('showAgents', false),
+  mineOnly: store.get('mineOnly', false),
   source: ['all', 'claude', 'pi', 'codex'].includes(store.get('source', 'all')) ? store.get('source', 'all') : 'all',
   toolMode: ['none', 'count', 'full'].includes(store.get('toolMode')) ? store.get('toolMode') : 'none',
   workMode: store.get('workMode', 'hide') === 'show' ? 'show' : 'hide',
@@ -195,11 +196,14 @@ function ticketHitsSection(terms) {
   return box;
 }
 
+// "Mine" hides automated sessions: `claude -p` runs from workers, schedules and scripts.
+const kindMatch = s => !state.mineOnly || !s.auto;
+
 function applyFilter(resetCursor = true, follow = true) {
   const q = $('#q').value;
   const { terms, proj } = parseQuery(q);
   searchTicketsSoon(terms.length ? q : '');
-  let list = state.sessions.filter(s => (state.source === 'all' || (s.source || 'claude') === state.source) && (state.showAgents || !s.agent || s.id === state.activeId));
+  let list = state.sessions.filter(s => (state.source === 'all' || (s.source || 'claude') === state.source) && kindMatch(s) && (state.showAgents || !s.agent || s.id === state.activeId));
   if (proj) list = list.filter(s => (s.project || '').toLowerCase().includes(proj));
   if (terms.length) {
     const scored = [];
@@ -333,7 +337,7 @@ function renderList(searching, follow = true) {
   const list = $('#list');
   const { terms } = parseQuery($('#q').value);
   list.textContent = '';
-  const shown = state.sessions.filter(s => (state.source === 'all' || (s.source || 'claude') === state.source) && (state.showAgents || !s.agent)).length;
+  const shown = state.sessions.filter(s => (state.source === 'all' || (s.source || 'claude') === state.source) && kindMatch(s) && (state.showAgents || !s.agent)).length;
   $('#count').textContent = searching ? `${state.filtered.length} / ${shown}` : `${shown}`;
   if (!searching) list.append(pinZone());
   if (searching && state.ticketHits?.length) list.append(ticketHitsSection(terms));
@@ -449,6 +453,9 @@ async function openSession(id, { push = true, hash = '' } = {}) {
   const listMeta = state.sessions.find(s => s.id === id);
   if (listMeta && state.source !== 'all' && (listMeta.source || 'claude') !== state.source) {
     state.source = 'all'; store.set('source', 'all'); $('#f-source').value = 'all'; applyFilter(false, false);
+  }
+  if (listMeta && !kindMatch(listMeta)) {
+    setMineOnly(false); applyFilter(false, false);
   }
   document.querySelectorAll('#list .item').forEach(n => n.classList.toggle('active', state.filtered[n.dataset.idx]?.id === id));
   const thread = $('#thread');
@@ -1541,6 +1548,9 @@ $('#q').addEventListener('input', () => {
   if (q) url.searchParams.set('q', q); else url.searchParams.delete('q');
   history.replaceState({}, '', url);
 });
+function setMineOnly(on) { state.mineOnly = on; store.set('mineOnly', on); $('#f-kind').setAttribute('aria-pressed', String(on)); }
+setMineOnly(state.mineOnly);
+$('#f-kind').addEventListener('click', () => { setMineOnly(!state.mineOnly); applyFilter(); });
 $('#f-source').value = state.source;
 $('#f-source').addEventListener('change', e => { state.source = e.target.value; store.set('source', state.source); applyFilter(); });
 $('#help-btn').addEventListener('click', () => openKeys());

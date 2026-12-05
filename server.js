@@ -406,7 +406,7 @@ function listItem(m) {
   return {
     id: m.id, source: m.source || 'claude', title: m.title, customTitle: m.customTitle, aiTitle: m.aiTitle, project: m.project, cwd: m.cwd,
     gitBranch: m.gitBranch, startTime: m.startTime, lastTime: m.lastTime, userTurns: m.userTurns,
-    firstPrompt: m.firstPrompt ? m.firstPrompt.slice(0, 200) : null, agent: m.agent, prCount: m.prLinks.length,
+    firstPrompt: m.firstPrompt ? m.firstPrompt.slice(0, 200) : null, agent: m.agent, auto: !!m.auto, prCount: m.prLinks.length,
     subagents: m.subagents, size: m.size,
   };
 }
