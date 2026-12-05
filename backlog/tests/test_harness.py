@@ -339,7 +339,45 @@ class TldrAndRepoScopeTest(HarnessTest):
         self.assertTrue(meta()["wrapup"]["hidden"])
         self.bl["cmd_report"](args(unhide=True))
         self.assertNotIn("hidden", meta().get("wrapup") or {})
+        self.c.execute("UPDATE tickets SET state='done', finished='2026-12-01T00:00:00Z' WHERE key='A-1'")
+        store = lambda: self.bl["store_report"](self.c, "A", "## TL;DR\nnew", "test")
+        store()
         self.bl["cmd_report"](args(hide=True))
-        with self.bl["tx"](self.c):
-            self.bl["store_report"](self.c, "A", "## TL;DR\nnew", "test")
-        self.assertNotIn("hidden", meta().get("wrapup") or {})   # a new report shows again
+        store()   # a Regenerate of the same finish stays hidden
+        self.assertTrue(meta()["wrapup"]["hidden"])
+        self.bl["set_wrapup"](self.c, "A", hidden="2026-12-01T12:00:00Z")   # hidden before the next wave finished
+        self.c.execute("INSERT INTO tickets(key,project,title,state,finished,created,updated) VALUES('A-2','A','wave 2','done','2026-12-02T00:00:00Z','x','x')")
+        store()   # a report for a new finish shows again
+        self.assertNotIn("hidden", meta().get("wrapup") or {})
+        self.c.execute("INSERT INTO tickets(key,project,title,state,finished,created,updated) VALUES('A-3','A','wave 3','done','2026-12-03T00:00:00Z','x','x')")
+        self.bl["cmd_report"](args(hide=True))   # × on the "Writing…" row of this new finish
+        store()
+        self.assertTrue(meta()["wrapup"]["hidden"])
+
+    def test_report_seen_until_a_new_finish(self):
+        from types import SimpleNamespace
+        meta = lambda: json.loads(self.c.execute("SELECT meta FROM projects WHERE key='A'").fetchone()[0] or "{}")
+        args = lambda **kw: SimpleNamespace(**{"key": "A", "prompt": False, "set": None, "request": False, "hide": False, "unhide": False,
+                                               "seen": False, "generate": False, "json": False, "by": "test", **kw})
+        self.c.execute("UPDATE tickets SET state='done', finished='2026-12-01T00:00:00Z' WHERE key='A-1'")
+        store = lambda: self.bl["store_report"](self.c, "A", "## TL;DR\nr", "test")
+        store()
+        self.assertNotIn("seen_at", meta()["report"])
+        self.bl["cmd_report"](args(seen=True))
+        seen = meta()["report"]["seen_at"]
+        self.assertTrue(seen)
+        store()   # Regenerate, same finish: still seen
+        self.assertEqual(meta()["report"]["seen_at"], seen)
+        self.c.execute("INSERT INTO tickets(key,project,title,state,finished,created,updated) VALUES('A-2','A','wave 2','done','2026-12-02T00:00:00Z','x','x')")
+        store()   # new tickets done since: unseen again
+        self.assertNotIn("seen_at", meta()["report"])
+
+    def test_evergreen_gets_no_automatic_wrapup(self):
+        self.c.execute("UPDATE projects SET status='done' WHERE key='A'")
+        self.c.execute("UPDATE tickets SET state='done', finished=? WHERE key='A-1'", (self.bl["now"](),))
+        due = lambda: [p["key"] for p in self.bl["wrapup_due"](self.c)]
+        self.assertIn("A", due())
+        self.c.execute("UPDATE projects SET evergreen=1 WHERE key='A'")
+        self.assertNotIn("A", due())
+        self.bl["set_wrapup"](self.c, "A", requested=self.bl["now"]())
+        self.assertIn("A", due())   # Write report on request still works

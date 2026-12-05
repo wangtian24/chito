@@ -1847,6 +1847,7 @@ body.fx-full .fx-chart { height: 220px; }
 .bl-compact-run > .bl-compact-row > .bl-summary-ic { display: block; width: 14px; height: 14px; min-width: 14px; color: var(--bl-done); }
 .bl-compact-summary .bl-summary-ic .ic { display: block; width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .bl-compact-summary .bl-compact-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 12.5px var(--font-body); color: var(--color-muted); }
+.bl-compact-summary .bl-new-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--color-accent, #d97706); vertical-align: 1px; }
 .bl-compact-run.bl-lane-summary { margin: 4px 0 0; grid-template-columns: 18px 0 minmax(0, 1fr) max-content max-content; }
 .bl-lane-summary .bl-compact-why, .bl-lane-summary .bl-compact-exec { display: none; }
 .bl-modal-card.bl-report-modal { width: min(820px, 94vw); height: auto; max-height: 88vh; }

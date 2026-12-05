@@ -989,8 +989,19 @@ function projFinish(p, tks = bl.data.tickets.filter(t => t.project === p.key)) {
   return tks.filter(t => FINAL.has(t.state)).map(t => t.finished || t.updated || '').sort().pop() || null;
 }
 const reportOf = p => p.meta?.report || null;
-// Hidden with × (bl project report --hide) until shown again or a new report is written (bl drops the flag then).
+// Hidden with × (bl project report --hide) until shown again or a report for a new finish is written (bl drops the flag then).
 const reportHidden = p => !!p.meta?.wrapup?.hidden;
+// Opened once (the modal, or the project page at #report): seen, so its Execution Summary row goes away until a report
+// for a new finish comes (bl keeps seen_at across a Regenerate of the same finish).
+const reportSeen = p => !!p.meta?.report?.seen_at;
+function markSeen(p, { render = true } = {}) {
+  const r = reportOf(p);
+  if (!r || r.seen_at) return;
+  r.seen_at = new Date().toISOString();   // locally right away; the board reloads with bl's copy
+  fetch('/api/backlog/action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ action: 'project-report-seen', key: p.key }) })
+    .then(res => { if (!res.ok) throw new Error(res.statusText); if (render) return loadBacklog({ fresh: true }).then(() => renderBacklog()); })
+    .catch(e => { delete r.seen_at; ctx.toast(tr('Failed: {error}', { error: e.message })); });
+}
 function hideBtn(p, cls = 'bl-report-x') {
   const b = el('button', cls, '×'); b.type = 'button';
   b.title = tr('Hide the wrap-up report'); b.setAttribute('aria-label', tr('Hide the wrap-up report'));
@@ -1027,6 +1038,7 @@ function reportBox(p) {
     show.addEventListener('click', () => { show.disabled = true; act('project-report-hide', p.key, false); });
     return show;
   }
+  if (location.hash === '#report') markSeen(p, { render: false });
   const box = el('details', 'bl-sec bl-report'); box.id = 'report'; box.open = store.get('reportOpen', true);
   box.addEventListener('toggle', () => store.set('reportOpen', box.open));
   const sum = el('summary'); sum.append(el('h2', 'bl-h2', tr('Wrap-up report')));
@@ -1042,7 +1054,8 @@ function reportBox(p) {
 }
 // A finished project's wrap-up report as one ticket-like row, "Execution Summary", with when the report was written;
 // a click pops the report up in a modal (cmd/ctrl-click still opens the project page at #report).
-const hasSummary = p => !reportHidden(p) && !!(reportOf(p) || wrapupBusy(p) || projFinish(p));
+// Not for evergreen projects (they never finish), nor once the report is hidden or seen.
+const hasSummary = p => !p.evergreen && !reportHidden(p) && !reportSeen(p) && !!(reportOf(p) || wrapupBusy(p) || projFinish(p));
 const SUMMARY_IC = '<svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>';
 function summaryRow(p) {
   const r = reportOf(p);
@@ -1051,7 +1064,9 @@ function summaryRow(p) {
   const ic = el('span', 'bl-summary-ic'); ic.innerHTML = SUMMARY_IC;
   const at = r?.at;
   const ago = el('span', 'num bl-compact-since', at ? ctx.fmtRel(at) : ''); ago.title = at ? tr('Written {when}', { when: ctx.fmtDateTime(at) }) : '';
-  row.append(ic, el('span', 'num', ''), el('span', 'bl-compact-title', tr('Execution Summary')),
+  const title = el('span', 'bl-compact-title', tr('Execution Summary'));
+  if (r) { const dot = el('span', 'bl-new-dot'); dot.title = tr('New: not opened yet'); dot.setAttribute('aria-label', tr('new')); title.append(dot); }
+  row.append(ic, el('span', 'num', ''), title,
     el('span', 'bl-compact-why', r ? '' : reportStatus(p)), el('span', 'bl-compact-exec', wrapupBusy(p) ? tr('Writing…') : ''), ago, hideBtn(p));
   return row;
 }
@@ -1073,12 +1088,14 @@ function openReportModal(p) {
   if (r?.md) body.append(reportMd(r.md));
   card.append(head, body);
   m.append(card);
-  const done = () => { m.remove(); document.removeEventListener('keydown', esc, true); };
+  // closing re-renders the board, so the row of the report just seen goes away
+  const done = () => { m.remove(); document.removeEventListener('keydown', esc, true); renderBacklog(); };
   const esc = e => { if (e.key === 'Escape') { e.stopPropagation(); done(); } };
   close.addEventListener('click', done);
   m.addEventListener('click', e => { if (e.target === m) done(); });
   document.addEventListener('keydown', esc, true);
   document.body.append(m);
+  markSeen(p, { render: false });
 }
 // When a project is actually done (marked done, or every ticket closed), or null. Projects with open work, even
 // tickets only a human can pick up, don't count.
