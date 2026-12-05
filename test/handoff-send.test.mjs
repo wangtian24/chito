@@ -124,3 +124,10 @@ test('a session that commented but says bl was refused brings it back', async ()
   assert.equal(show(key).meta.handoff.phase, 'awaiting');
   assert.match(comments(key).join('\n'), /reported that bl was refused/);
 });
+
+test('board actions run bl (Accept / approve does not throw "timeout is not defined")', async () => {
+  const key = humanTicket('accept me');
+  const r = await fetch(`${BASE}/api/backlog/action`, { method: 'POST', headers: { 'x-chito': '1', 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ticket-comment', key, value: 'accepted from the board' }) });
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.match(comments(key).join('\n'), /accepted from the board/);
+});
