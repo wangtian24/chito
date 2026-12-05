@@ -746,7 +746,7 @@ def cmd_init(a):
 def cmd_project(a):
     if a.action == "report":
         if not a.key:
-            die("usage: bl project report KEY [--set FILE|-|--generate|--request|--prompt|--json]")
+            die("usage: bl project report KEY [--set FILE|-|--generate|--request|--hide|--unhide|--prompt|--json]")
         return cmd_report(a)
     c = connect()
     if a.action == "add":
@@ -2918,6 +2918,10 @@ def cmd_report(a):
             set_wrapup(c, p["key"], requested=now(), tries=0, error=None)
             event(c, "report", project=p["key"], body="wrap-up report requested", actor=a.by or agent_id())
         print("requested: the daemon writes the report on its next pass"); return
+    if a.hide or a.unhide:   # chito's Hide / Show: hidden until shown again or a new report is stored (store_report drops it)
+        with tx(c):
+            set_wrapup(c, p["key"], hidden=now() if a.hide else None)
+        print("hidden" if a.hide else "shown"); return
     if a.generate:
         md = generate_report(c, p["key"], a.by or agent_id())
         print(md); return
@@ -3219,6 +3223,8 @@ def main():
     p.add_argument("--set", help="report: store this Markdown file (- for stdin) as the report")
     p.add_argument("--generate", action="store_true", help="report: run the wrap-up session now and store its report")
     p.add_argument("--request", action="store_true", help="report: ask the daemon to (re)write the report on its next pass")
+    p.add_argument("--hide", action="store_true", help="report: hide the wrap-up report on the board until a new one is written")
+    p.add_argument("--unhide", action="store_true", help="report: show a hidden wrap-up report again")
     p.add_argument("--prompt", action="store_true", help="report: print the wrap-up prompt (the collected inputs) instead")
     p.add_argument("--no-gh", dest="no_gh", action="store_true", help="report --prompt: skip GitHub and git lookups")
     p.add_argument("--by", help="report: who wrote it (default: this agent)")

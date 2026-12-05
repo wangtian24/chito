@@ -934,6 +934,14 @@ function projFinish(p, tks = bl.data.tickets.filter(t => t.project === p.key)) {
   return tks.filter(t => FINAL.has(t.state)).map(t => t.finished || t.updated || '').sort().pop() || null;
 }
 const reportOf = p => p.meta?.report || null;
+// Hidden with × (bl project report --hide) until shown again or a new report is written (bl drops the flag then).
+const reportHidden = p => !!p.meta?.wrapup?.hidden;
+function hideBtn(p, cls = 'bl-report-x') {
+  const b = el('button', cls, '×'); b.type = 'button';
+  b.title = tr('Hide the wrap-up report'); b.setAttribute('aria-label', tr('Hide the wrap-up report'));
+  b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); b.disabled = true; act('project-report-hide', p.key, true); });
+  return b;
+}
 // Running or requested in the last 15 minutes (a crashed session's pid would otherwise read as busy forever).
 const wrapupBusy = p => { const w = p.meta?.wrapup; const at = w?.pid ? w.started : w?.requested; return !!at && Date.now() - Date.parse(at) < 15 * 6e4; };
 function regenBtn(p) {
@@ -959,6 +967,11 @@ function reportStatus(p) {
 function reportBox(p) {
   const r = reportOf(p);
   if (!r && !projFinish(p) && !wrapupBusy(p)) return null;
+  if (reportHidden(p)) {
+    const show = el('button', 'bl-report-show', tr('Show wrap-up report')); show.type = 'button'; show.id = 'report';
+    show.addEventListener('click', () => { show.disabled = true; act('project-report-hide', p.key, false); });
+    return show;
+  }
   const box = el('details', 'bl-sec bl-report'); box.id = 'report'; box.open = store.get('reportOpen', true);
   box.addEventListener('toggle', () => store.set('reportOpen', box.open));
   const sum = el('summary'); sum.append(el('h2', 'bl-h2', tr('Wrap-up report')));
@@ -966,7 +979,7 @@ function reportBox(p) {
   if (r?.at) { const t = el('span', null, tr('written {ago}', { ago: ctx.fmtRelAgo(r.at) })); t.title = `${ctx.fmtDateTime(r.at)}${r.model ? ' · ' + r.model : ''}${r.by ? ' · ' + r.by : ''}`; meta.append(t); }
   const fin = projFinish(p);
   if (r?.sig && fin && r.finished_at && r.finished_at < fin) meta.append(el('span', 'bad', tr('older than the last finish')));
-  sum.append(meta, regenBtn(p));
+  sum.append(meta, regenBtn(p), hideBtn(p));
   box.append(sum);
   const st = reportStatus(p); if (st) box.append(el('div', 'bl-report-status', st));
   if (r?.md) box.append(reportMd(r.md));
@@ -974,17 +987,17 @@ function reportBox(p) {
 }
 // A finished project's wrap-up report as one ticket-like row, "Execution Summary", with when the report was written;
 // a click pops the report up in a modal (cmd/ctrl-click still opens the project page at #report).
-const hasSummary = p => !!(reportOf(p) || wrapupBusy(p) || projFinish(p));
+const hasSummary = p => !reportHidden(p) && !!(reportOf(p) || wrapupBusy(p) || projFinish(p));
 const SUMMARY_IC = '<svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>';
 function summaryRow(p) {
   const r = reportOf(p);
   const row = linkTo(el('a', 'bl-compact-row bl-compact-summary'), projPath(p.key) + '#report');
-  row.addEventListener('click', e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); e.stopPropagation(); openReportModal(p); }, true);
+  row.addEventListener('click', e => { if (e.target.closest('button')) return; if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); e.stopPropagation(); openReportModal(p); }, true);
   const ic = el('span', 'bl-summary-ic'); ic.innerHTML = SUMMARY_IC;
   const at = r?.at;
   const ago = el('span', 'num bl-compact-since', at ? ctx.fmtRel(at) : ''); ago.title = at ? tr('Written {when}', { when: ctx.fmtDateTime(at) }) : '';
   row.append(ic, el('span', 'num', ''), el('span', 'bl-compact-title', tr('Execution Summary')),
-    el('span', 'bl-compact-why', r ? '' : reportStatus(p)), el('span', 'bl-compact-exec', wrapupBusy(p) ? tr('Writing…') : ''), ago, el('span'));
+    el('span', 'bl-compact-why', r ? '' : reportStatus(p)), el('span', 'bl-compact-exec', wrapupBusy(p) ? tr('Writing…') : ''), ago, hideBtn(p));
   return row;
 }
 function openReportModal(p) {
@@ -997,7 +1010,9 @@ function openReportModal(p) {
   const regen = regenBtn(p); regen.classList.add('bl-report-regen');
   const close = el('button', 'btn icon'); close.title = tr('Close (Esc)');
   close.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-  head.append(regen, close);
+  const hide = el('button', 'btn bl-act', tr('Hide')); hide.type = 'button'; hide.title = tr('Hide the wrap-up report');
+  hide.addEventListener('click', () => { done(); act('project-report-hide', p.key, true); });
+  head.append(regen, hide, close);
   const body = el('div', 'bl-report-body');
   const st = reportStatus(p); if (st) body.append(el('div', 'bl-report-status', st));
   if (r?.md) body.append(reportMd(r.md));
@@ -1048,7 +1063,7 @@ function recentlyFinished(projects, all) {
 // The roadmap's default last card: a finished project with no end showcase ends with its report.
 function finishedCard(p) {
   const at = projFinish(p), r = reportOf(p);
-  if (!at && !r) return null;
+  if ((!at && !r) || reportHidden(p)) return null;
   const ms = (bl.data.milestones || []).filter(m => m.project === p.key && m.status !== 'canceled').sort((a, b) => a.seq - b.seq);
   const last = ms[ms.length - 1];
   if (last && last.showcases?.length && ['showcased', 'accepted'].includes(last.status)) return null;
@@ -1056,6 +1071,7 @@ function finishedCard(p) {
   card.addEventListener('click', e => { e.preventDefault(); const b = document.getElementById('report'); if (b) { b.open = true; b.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
   const top = el('div', 'bl-ms-top'); top.append(el('span', 'bl-ms-state ms-showcased', tr('Finished')));
   if (at) { const d = el('span', 'bl-ms-due', ctx.fmtRelAgo(at)); d.title = ctx.fmtDateTime(at); top.append(d); }
+  top.append(hideBtn(p, 'bl-ms-x'));
   card.append(top, el('div', 'bl-ms-title', tr('Wrap-up report')));
   card.append(el('div', 'bl-show-note', r?.tldr || reportStatus(p)));
   return card;
