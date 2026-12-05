@@ -286,7 +286,7 @@ function renderTeam(root, key) {
     const ta = el('textarea', 'tm-memo-in'); ta.rows = 2; ta.placeholder = tr('A fact or decision for the whole team');
     ta.addEventListener('keydown', e => e.stopPropagation());
     const add = el('button', 'btn primary', tr('Add to memo')); add.type = 'button';
-    add.addEventListener('click', () => { if (!ta.value.trim()) return; add.disabled = true; refreshTeams(); K.act('project-memo', t.desk, ta.value); });
+    add.addEventListener('click', () => { if (!ta.value.trim()) return; add.disabled = true; K.act('project-memo', t.desk, ta.value); });
     const row = el('div', 'bl-instr-row'); row.append(add);
     mm.append(ta, row);
   }

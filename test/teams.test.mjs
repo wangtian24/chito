@@ -26,6 +26,7 @@ test('readPulse: null for a missing or broken file, the stamp and teams otherwis
   assert.equal(readPulse(pulseAt('bad.json', '{not json')), null);
   const p = readPulse(pulseAt('ok.json', { at: '2026-12-05T16:00:00Z', pulse_url: 'https://arti.example/s/pulse', teams: { GROWTH: [] } }));
   assert.deepEqual(p, { at: '2026-12-05T16:00:00Z', url: 'https://arti.example/s/pulse', teams: { GROWTH: [] } });
+  assert.equal(readPulse(pulseAt('js.json', { at: 'x', pulse_url: 'javascript:alert(1)' })).url, null);   // only http(s) links
 });
 
 test('tilesFor: pulse entries in order, numbers the team names but the pulse lacks are n/a', () => {

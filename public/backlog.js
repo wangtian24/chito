@@ -6,7 +6,7 @@ import DOMPurify from '/vendor/purify.js';
 import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
 import { WORKER_MODELS } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
-import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav } from '/teams.js';
+import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav, refreshTeams } from '/teams.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -521,6 +521,7 @@ async function act(action, key, value) {
     if (!r.ok) throw new Error(j.error || r.statusText);
     ctx.toast(j.out ? `${key ? key + ': ' : ''}${j.out.split('\n')[0]}` : tr('Done'));
   } catch (e) { ctx.toast(tr('Failed: {error}', { error: e.message })); }
+  refreshTeams();   // memo, ownership: the team data may have changed too
   await loadBacklog({ fresh: true });
   if (bl.ticketKey) bl.ticket = null;
   renderBacklog();
@@ -2617,7 +2618,7 @@ export function initBacklog(c) {
 // True while the person is in a field or form the auto-refresh would rebuild under them.
 function midEdit() {
   const a = document.activeElement;
-  return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply');
+  return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply, .tm-memo-in');
 }
 export function startBacklogPolling() {
   stopBacklogPolling();
