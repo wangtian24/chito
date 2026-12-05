@@ -47,10 +47,13 @@ const isRecent = s => s.lastTime && Date.now() - new Date(s.lastTime).getTime() 
 // ---------- formatting ----------
 const pad = n => String(n).padStart(2, '0');
 const DATE_SEP = lang === 'zh' ? ' ' : ', ';   // between a date and its time
+// toLocale*String builds a new formatter on every call; the list formats thousands of dates, so keep two.
+const DATE_FMT = new Intl.DateTimeFormat(LOCALE, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+const TIME_FMT = new Intl.DateTimeFormat(LOCALE, { hour: 'numeric', minute: '2-digit' });
 function fmtDateTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
-  return `${d.toLocaleDateString(LOCALE, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}${DATE_SEP}${d.toLocaleTimeString(LOCALE, { hour: 'numeric', minute: '2-digit' })}`;
+  return `${DATE_FMT.format(d)}${DATE_SEP}${TIME_FMT.format(d)}`;
 }
 function fmtShort(iso) {
   if (!iso) return '';
@@ -110,9 +113,14 @@ async function copy(text, label) {
 }
 
 // ---------- list ----------
+let listEtag = null;
 async function loadList() {
   try {
-    const r = await fetch('/api/sessions');
+    // A 304 (nothing changed since the last answer) keeps the list we have; it still re-renders for the relative times.
+    const r = await fetch('/api/sessions', { cache: 'no-store', headers: listEtag && state.sessions?.length ? { 'if-none-match': listEtag } : {} });
+    if (r.status === 304) { const l = $('#list'), y = l.scrollTop; applyFilter(false, false); l.scrollTop = y; if (state.view === 'sessions') renderLanding(); return; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    listEtag = r.headers.get('etag');
     const j = await r.json();
     state.sessions = j.sessions;
     state.terminal = j.terminal;
@@ -121,7 +129,7 @@ async function loadList() {
     if (state.activeId && state.active) { const cur = j.sessions.find(x => x.id === state.activeId); if (cur) markRead(cur.id, cur.lastTime); }
     applyFilter(false, false);
     listEl.scrollTop = top;
-    renderLanding();
+    if (state.view === 'sessions') renderLanding();   // Catch up only; route() draws it when you go there
   } catch (e) { console.error(e); }
 }
 
@@ -1154,9 +1162,13 @@ function prPill(st) {
   return span;
 }
 
+let prsEtag = null;
 async function loadPrs(force = false) {
   try {
-    const r = await fetch(`/api/prs${force ? '?refresh=1' : ''}`);
+    const r = await fetch(`/api/prs${force ? '?refresh=1' : ''}`, { cache: 'no-store', headers: prsEtag && state.prs && !force ? { 'if-none-match': prsEtag } : {} });
+    if (r.status === 304) return;   // nothing changed
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    prsEtag = r.headers.get('etag');
     const j = await r.json();
     state.prs = j.prs;
     state.github = j.github;
@@ -1634,8 +1646,13 @@ window.addEventListener('popstate', route);
 
 const initialQ = new URL(location.href).searchParams.get('q');
 if (initialQ) $('#q').value = initialQ;
-await loadList();
-route();
+// The Projects (also /), Deployment and Schedules pages load their own data, so they render without waiting for the
+// session list; the session pages and Catch up need the list first.
+const ownData = location.pathname === '/' || !!parseBacklogPath(location.pathname) || location.pathname === '/deploy' || isSchedulesPath(location.pathname);   // / lands on Projects
+const listLoaded = loadList();
+if (ownData) route();
+await listLoaded;
+if (!ownData) route();
 { const st = new URL(location.href).searchParams.get('settings'); if (st) openSettings(st); }
 if (state.activeId) {
   const i = state.filtered.findIndex(s => s.id === state.activeId);

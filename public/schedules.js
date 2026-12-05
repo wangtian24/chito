@@ -7,7 +7,7 @@
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
 import { t, tp, LOCALE } from '/i18n.js';
-import { statePill, stateIcon, syncTicketPanel } from '/backlog.js';
+import { statePill, stateIcon, syncTicketPanel, loadBacklog, backlogData, backlogError } from '/backlog.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -39,10 +39,10 @@ export function stopSchedulesPolling() { clearInterval(timer); timer = null; }
 export const isSchedulesPath = p => /^\/schedules(\/[^/]+)?\/?$/.test(p);
 
 async function load() {
-  try {
-    const d = await (await fetch('/api/backlog')).json();
-    if (d.error) { error = d.error; data = null; } else { error = null; data = d; }
-  } catch (e) { error = e.message; }
+  // The board's loader: one shared request (and a 304 when nothing changed), not a second copy of the backlog.
+  await loadBacklog();
+  const d = backlogData();
+  if (backlogError()) { error = backlogError(); } else if (d?.error) { error = d.error; data = null; } else { error = null; data = d; }
   const n = $('#sc-count');
   if (n) n.textContent = data?.schedules?.length ? String(data.schedules.filter(s => s.enabled).length) : '';
   if (!$('#schedules').hidden && !editing) renderSchedules();
