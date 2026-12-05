@@ -23,7 +23,8 @@ A lightweight, Linear-like backlog in one SQLite file. Many Claude Code sessions
 
 | Table | Holds |
 |---|---|
-| `projects` | `key`, name, repo, `doc_slug`, **`status`** (planning, executing, paused, done, archived), **`executor`** (session or daemon), **`owner`** and `owner_heartbeat`, **`evergreen`**, `next_seq`, `meta` |
+| `projects` | `key`, name, repo, `doc_slug`, **`status`** (planning, executing, paused, done, archived), **`executor`** (session or daemon), **`owner`** and `owner_heartbeat`, **`evergreen`**, **`team`** (null = unowned), **`desk`** (1 = the team's desk), `next_seq`, `meta` |
+| `teams` | `key`, name, charter, `numbers` (the team's numbers in words), `desk` (its home project), repo, `meta`. See §5c4 |
 | `tickets` | `key` (PROJ-12), title, body (the spec), state, priority 0–4, estimate, labels, assignee (null or `human`), `doc_slug`, parent, `locks`, attempts / max_attempts, `claimed_by`, `lease_until`, `result` (the summary for downstream tickets), `meta` (review, size, model, executor, …), timestamps |
 | `deps` | `(ticket, blocker)` edges, checked for cycles on insert with a recursive CTE; edges may cross projects |
 | `events` | Append-only log: created, state, comment, claim, spawn, dep, edit, project, run, daemon. Each records an actor and **the Claude Code session id that wrote it**, which chito uses to link tickets to sessions |
@@ -158,6 +159,15 @@ A **schedule** (`bl schedule add KEY "Name" --cron "0 8,20 * * *" --tz America/L
 - **Prompt:** a *Scheduled run* section says which run this is, gives the previous run's result, link and report (to compare with), and asks for output.
 - **Output:** `bl output RUN --md report.md [--url URL] [--file PATH --caption "…"]` stores `tickets.meta.output = {md, url, files, note, at, by}`; files are copied under `~/.backlog/showcase/output/<RUN>/` and served like showcases. `/api/backlog` carries only the first 600 characters of the report; the full text comes with `/api/backlog/ticket/KEY`.
 - **chito:** the **Schedules** tab (`/schedules/KEY`, `?run=RUN`, `g s`): the schedules with their cron in words, next run and last state; the chosen schedule's Run now / Pause / Edit, a strip of its last 40 runs, the chosen run's output (report, link, pictures) and a runs table. A run's ticket panel opens over the page. Create and edit go through `/api/schedules/save` (`bl schedule add|set`).
+
+## 5c4. Teams (the level above projects)
+A **team** (`bl team add GROWTH "Growth" --desk MC-GROWTH [--repo R] [--charter -] [--numbers "sign-ups per week"]`) owns projects; design doc `chito-teams-and-bots-design` §1, §2, §8. Code: `bin/teams.py`, imported by `bl` (which calls `teams.bind(globals())`).
+- **Ownership:** `projects.team` (`bl project add P --team KEY`, `bl project set P team=KEY`, `team=` clears; unknown keys are refused). `bl team ls` lists teams and the unowned projects.
+- **Desk:** every team has one: its evergreen home project for loose tickets (`projects.desk=1`, `evergreen=1`). `--desk PROJ` creates it (executing, executor daemon) or adopts an existing project. A desk can't be marked done or archived, made non-evergreen, or moved out of its team (`bl project done|archive`, `set status=`, `set evergreen=0`, `set team=` are refused). `bl team set KEY desk=OTHER` moves the desk; the old one stays in the team and evergreen, and can then be archived.
+- **Team memo** = the `bl memo` notes on the desk. `bl prompt` of every project in the team adds a `## Team KEY` block (charter + memo) right after the project area; the desk's own prompt shows the charter only, since its memo is already its project area.
+- **`bl team status KEY [--json]`:** the live snapshot bots and people read: numbers, every project with status and ticket counts (desk first), open milestones, in-flight (in_progress/in_review) and failed tickets, unblocked human tickets, and tickets done in the last 24 h. Live state is always queried, never stored.
+- **`bl team show|set`:** charter, numbers, projects and memo; `set` takes name, charter (`-` = stdin), numbers, repo, desk.
+- **`bl status`** groups projects by team (`== Team KEY: Name ==`, desk first; unowned last under `== No team ==`); with no teams it prints as before. `--json` adds `teams` and each project's `team`/`desk`.
 
 ## 5d. Cost and usage
 chito computes per-ticket turns, tokens and nominal cost from the worker transcripts, including subagent transcripts. Only sessions dedicated to one ticket count toward that ticket. Shared sessions (planners, DSO orchestrators) count toward the project's "orchestration and shared" total. Prices are list prices per model (`lib/pricing.js`, which `prices` in `~/.config/chito/config.json` can override); on a subscription nothing is billed per token.
