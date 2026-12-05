@@ -1529,6 +1529,7 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .filters .help-btn:hover { color: var(--color-ink); }
 .bl-needs-row.sel { background: color-mix(in oklch, var(--bl-failed) 10%, var(--color-sheet)); box-shadow: inset 3px 0 0 var(--bl-failed); }
 .bl-proj-sort { display: flex; align-items: center; gap: var(--space-sm); }
+.bl-open-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); }
 .bl-proj-sort .bl-cap { margin-left: 0; }
 .bl-proj-sort select { height: 28px; padding: 0 6px; border: 1px solid var(--color-rule-sheet); border-radius: var(--radius-ctl); background: var(--color-sheet); color: var(--color-ink); font: 500 12.5px var(--font-display); cursor: pointer; }
 .bl-proj-sort select:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }

@@ -703,6 +703,7 @@ export default {
   "Keyboard shortcuts": "键盘快捷键",
   "Projects: step through Waiting on you (or the ticket table) in the side panel": "项目页：在侧边面板中逐个查看「等你处理」（或工单表）",
   "Latest update": "最近更新",
+  "In progress first": "进行中优先",
   "Sort": "排序",
   "Sort projects": "项目排序",
   "Put it back in Waiting on you": "放回「等你处理」",

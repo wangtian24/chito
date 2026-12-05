@@ -49,15 +49,18 @@ const RECENT_HOURS = [0, 1, 2, 3, 6, 12, 24];
 ui.recentHours = RECENT_HOURS.includes(store.get('blRecentHours', 6)) ? store.get('blRecentHours', 6) : 6;
 function setClosed(v) { if (!VIEW_KEYS[ui.page]) return; ui.closedBy[ui.page] = v; store.set(VIEW_KEYS[ui.page][0], v); }
 const saveCollapsed = () => store.set('blLanesCollapsed', [...ui.collapsed]);
-// How the Projects tab orders its lanes; latest activity first unless picked otherwise (remembered per browser).
-const PROJ_SORTS = [['latest', tr('Latest update')], ['waiting', tr('Waiting on you')], ['active', tr('In progress')], ['name', tr('Name')]];
-ui.projSort = PROJ_SORTS.some(([k]) => k === store.get('blLaneSort')) ? store.get('blLaneSort') : 'latest';
+// How the Projects tab and Overview's Open projects order their projects; in progress first unless picked otherwise
+// (each remembered per browser on its own).
+const PROJ_SORTS = [['active', tr('In progress first')], ['latest', tr('Latest update')], ['waiting', tr('Waiting on you')], ['name', tr('Name')]];
+const savedProjSort = k => (PROJ_SORTS.some(([v]) => v === store.get(k)) ? store.get(k) : 'active');
+ui.projSort = savedProjSort('blLaneSort');
+ui.openSort = savedProjSort('blOpenSort');
 function lastActivity(p, tks) {
   let m = p.updated || p.created || '';
   for (const t of tks) if ((t.updated || '') > m) m = t.updated;
   return m;
 }
-function sortProjects(projects, all) {
+function sortProjects(projects, all, how = ui.projSort) {
   const by = new Map(projects.map(p => [p.key, all.filter(t => t.project === p.key)]));
   const latest = p => lastActivity(p, by.get(p.key));
   const count = (p, f) => by.get(p.key).filter(f).length;
@@ -66,15 +69,15 @@ function sortProjects(projects, all) {
     waiting: (a, b) => count(b, needsYou) - count(a, needsYou) || latest(b).localeCompare(latest(a)),
     active: (a, b) => count(b, t => t.state === 'in_progress') - count(a, t => t.state === 'in_progress') || latest(b).localeCompare(latest(a)),
     name: (a, b) => (a.name || a.key).localeCompare(b.name || b.key),
-  }[ui.projSort] || (() => 0);
+  }[how] || (() => 0);
   return [...projects].sort(cmp);
 }
-function projSortControl() {
+function projSortControl(field = 'projSort', key = 'blLaneSort') {
   const wrap = el('label', 'bl-proj-sort');
   wrap.append(el('span', 'bl-cap', tr('Sort')));
   const s = el('select'); s.setAttribute('aria-label', tr('Sort projects'));
-  for (const [k, label] of PROJ_SORTS) { const o = el('option', null, label); o.value = k; if (ui.projSort === k) o.selected = true; s.append(o); }
-  s.addEventListener('change', () => { ui.projSort = s.value; store.set('blLaneSort', s.value); renderBacklog(); });
+  for (const [k, label] of PROJ_SORTS) { const o = el('option', null, label); o.value = k; if (ui[field] === k) o.selected = true; s.append(o); }
+  s.addEventListener('change', () => { ui[field] = s.value; store.set(key, s.value); renderBacklog(); });
   wrap.append(s);
   return wrap;
 }
@@ -1463,7 +1466,8 @@ function renderLanes(root) {
   if (tab === 'overview') {
     const q = daemonQuota(); if (q) root.append(q);
     const ny = needsYouPanel(all); if (ny) root.append(ny);
-    root.append(el('h2', 'bl-h2', tr('Open projects')), openProjects(projects, all));
+    const oh = el('div', 'bl-open-head'); oh.append(el('h2', 'bl-h2', tr('Open projects')), projSortControl('openSort', 'blOpenSort'));
+    root.append(oh, openProjects(sortProjects(projects, all, ui.openSort), all));
     const rf = recentlyFinished(projects, all); if (rf) root.append(rf);
     return;
   }
