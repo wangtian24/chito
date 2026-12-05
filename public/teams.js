@@ -3,22 +3,25 @@
 // polling and actions are the board's own. Team data comes from /api/teams (lib/teams.js, bl team ... --json);
 // tickets, milestones and memo notes come from the board's /api/backlog. backlog.js hands over its helpers with setTeamsKit.
 import { t as tr, tp as trp } from '/i18n.js';
+import { parseOrgPath, renderOrg, headSection, headOf, refreshBots } from '/org.js';
 
 let K = null;   // the board's helpers (see setTeamsKit in backlog.js)
 export function setTeamsKit(kit) { K = kit; }
 // Projects and Teams share the board's view; the nav marks whichever the path is on.
+// Projects, Teams and Org share the board's view; the nav marks whichever the path is on (a tab's data-path is its prefix).
 export function syncTeamsNav() {
   if (document.getElementById('backlog')?.hidden) return;
-  const onTeams = !!parseTeamsPath(location.pathname);
-  document.querySelectorAll('.views .view-tab[data-view="backlog"]').forEach(a => {
-    if (!!a.dataset.path === onTeams) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  });
+  const tabs = [...document.querySelectorAll('.views .view-tab[data-view="backlog"]')];
+  const on = tabs.find(a => a.dataset.path && (location.pathname === a.dataset.path || location.pathname.startsWith(a.dataset.path + '/'))) || tabs.find(a => !a.dataset.path);
+  tabs.forEach(a => { if (a === on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const teamPath = key => `/teams/${encodeURIComponent(key)}`;
 export const isTeamsPath = p => /^\/teams(\/[^/]+)?\/?$/.test(p);
 export function parseTeamsPath(p) {
+  const org = parseOrgPath(p);   // /org and /org/NAME (public/org.js) render here too
+  if (org) return org;
   const m = p.match(/^\/teams(?:\/([^/]+))?\/?$/);
   return m ? { team: m[1] ? decodeURIComponent(m[1]).toUpperCase() : null } : null;
 }
@@ -36,7 +39,7 @@ export function teamsData() {
   }
   return tm.list;
 }
-export function refreshTeams() { tm.listAt = 0; tm.detail.clear(); }
+export function refreshTeams() { tm.listAt = 0; tm.detail.clear(); refreshBots(); }
 function teamDetail(key) {
   let d = tm.detail.get(key);
   if (!d) { d = { at: 0, text: '', value: undefined, loading: null }; tm.detail.set(key, d); }
@@ -68,7 +71,7 @@ function tile(x, small = false) {
   }
   return b;
 }
-function tiles(list, small = false) {
+export function tiles(list, small = false) {
   const w = el('div', `tm-tiles${small ? ' small' : ''}`);
   for (const x of list || []) w.append(tile(x, small));
   return w;
@@ -117,10 +120,12 @@ export function groupHead(g) {
 
 // ---- /teams and /teams/KEY ----
 export function renderTeamsRoute(root, route) {
+  if (route.org) return renderOrg(root, route, { ...K, tiles });
   if (route.team) return renderTeam(root, route.team);
   document.title = `${tr('Teams')} · chito`;
   const d = teamsData();
-  root.append(K.head(tr('Teams'), [el('span', null, tr('Each team owns projects, with a desk for loose tickets. The Org page comes later (M2).'))]));
+  const org = K.linkTo(el('a', null, tr('Org page: talk to the bots →')), '/org');
+  root.append(K.head(tr('Teams'), [el('span', null, tr('Each team owns projects, with a desk for loose tickets.')), org]));
   if (!d) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
   if (!d.teams.length) { root.append(el('div', 'prs-empty', tr('No teams yet. Create one with bl team add KEY "Name" --desk PROJ.'))); return; }
   const grid = el('div', 'tm-cards');
@@ -170,7 +175,9 @@ function renderTeam(root, key) {
   // 1. header: name, charter, desk, head slot, tiles
   const sub = [];
   if (t.desk) { const a = K.linkTo(el('a', null, tr('desk {key}', { key: t.desk })), `/projects/${encodeURIComponent(t.desk)}`); sub.push(a); }
-  sub.push(el('span', 'tm-head-slot', tr('Head: — (M3)')));
+  const head = headOf(K, key);
+  if (head) sub.push(K.linkTo(el('a', 'tm-head-slot', tr('Head: {name}', { name: head })), `/org/${encodeURIComponent(head)}`));
+  else sub.push(el('span', 'tm-head-slot', head === null ? tr('Head: none yet') : tr('Head: …')));
   root.append(K.head(t.name, sub));
   const charter = (det?.charter ?? t.charter ?? '').trim();
   if (charter) {
@@ -292,4 +299,6 @@ function renderTeam(root, key) {
   }
   grid.append(ps, rs, ws, mm);
   root.append(grid);
+  // 7. the head: its chat pane and session chain (public/org.js), once the bots have loaded
+  if (head !== undefined) root.append(headSection(K, key, head));
 }

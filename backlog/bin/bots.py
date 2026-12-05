@@ -60,7 +60,7 @@ ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "lo
                                               "milestone show")] + \
                 ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(git status:*)",
                  "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
-DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)",
+DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)",
                     "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
                     "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
 START_TIMEOUT = 900
@@ -252,7 +252,7 @@ def unclaim(c, bot):
         c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=? AND status='thinking'", (B.now(), bot["name"]))
 
 
-def start(c, bot, quiet=False, claimed=False):
+def start(c, bot, quiet=False, claimed=False, keep=False):
     """A fresh headless session seeded with `bot seed`. The previous session ends; the new one becomes current."""
     if not claimed and not claim(c, bot):
         B.die(f"bot {bot['name']} is already thinking (one headless run per bot at a time)")
@@ -265,7 +265,7 @@ def start(c, bot, quiet=False, claimed=False):
             r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as e:
             B.die(f"bot {bot['name']}: could not start {cmd[0]}: {e}")
-        sid = _record(c, bot, cmd, r, sid, quiet)
+        sid = _record(c, bot, cmd, r, sid, quiet, keep)
         done = True
     finally:
         if not done:   # failure, Ctrl-C or kill: the bot is as it was
@@ -273,7 +273,7 @@ def start(c, bot, quiet=False, claimed=False):
     return sid
 
 
-def _record(c, bot, cmd, r, sid, quiet=False):
+def _record(c, bot, cmd, r, sid, quiet=False, keep=False):
     out = {}
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
@@ -287,12 +287,50 @@ def _record(c, bot, cmd, r, sid, quiet=False):
         c.execute("UPDATE bot_sessions SET ended=? WHERE bot=? AND ended IS NULL", (t, bot["name"]))
         # tokens stays empty here: the usage of a -p run is summed over its API calls, not the context size (rolling reads the transcript)
         c.execute("INSERT INTO bot_sessions(bot,session_id,started) VALUES(?,?,?)", (bot["name"], sid, t))
-        c.execute("UPDATE bots SET current_session=?, status='asleep', updated=? WHERE name=?", (sid, t, bot["name"]))
+        # keep: the caller goes on with another turn under the same claim (bot chat), so the bot stays thinking
+        c.execute("UPDATE bots SET current_session=?, status=?, updated=? WHERE name=?", (sid, "thinking" if keep else "asleep", t, bot["name"]))
         B.event(c, "bot", body=f"bot {bot['name']}: new session {sid[:8]}" + (f" (after {bot['current_session'][:8]})" if bot["current_session"] else ""))
     print(sid, file=sys.stderr if quiet else sys.stdout)
     if out.get("result"):
         print(out["result"].strip(), file=sys.stderr if quiet else sys.stdout)
     return sid
+
+
+def chat(c, bot, text):
+    """One headless turn in the bot's current session (chito's chat pane): claims the bot for the run, starts a seeded
+    session first if it has none, resumes with the bot's own flags in its home, and prints the reply. Refuses while a
+    run or a roll holds the bot, or while a process (a terminal) holds the session: chito queues to those instead."""
+    name = bot["name"]
+    if busy_claim(bot):
+        B.die(f"bot {name} is thinking (a headless run or a roll is in flight); try again in a minute")
+    pids = live_pids(bot["current_session"])
+    if pids:
+        B.die(f"bot {name}: session {bot['current_session'][:8]} is open in another process (pid {pids[0]}); send it there")
+    if not claim(c, bot):
+        B.die(f"bot {name} is already thinking (one headless run per bot at a time)")
+    try:
+        if not bot["current_session"]:
+            print(f"bot {name}: no session yet, starting one (a minute or two)...", file=sys.stderr, flush=True)
+            start(c, bot, quiet=True, claimed=True, keep=True)   # the claim carries over to the turn
+            touch_claim(c, bot)
+        bot = bot_row(c, name)
+        home = write_home(c, bot)
+        cmd = [claude_bin(), "--resume", bot["current_session"], *session_flags(bot), "--output-format", "json", "-p", text]
+        try:
+            r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            B.die(f"bot {name}: could not run {cmd[0]}: {e}")
+        out = {}
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        except (ValueError, IndexError):
+            pass
+        if r.returncode or out.get("is_error"):
+            B.die(f"bot {name}: {cmd[0]} exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}")
+        print((out.get("result") or "").strip())
+        return out
+    finally:
+        unclaim(c, bot)
 
 
 def open_cmd(bot):
@@ -497,7 +535,7 @@ def _ls(c):
 def cmd_bot(a):
     c = B.connect()
     act, name = a.action, (a.name or "").lower()
-    if act in ("add", "seed", "start", "open", "show", "set") and not name:
+    if act in ("add", "seed", "start", "open", "show", "set", "chat") and not name:
         B.die(f"usage: bot {act} NAME ...")
     if act == "add":
         if not NAME_RE.match(name):
@@ -596,6 +634,12 @@ def cmd_bot(a):
         if not name:
             B.die("usage: bot roll NAME [--force] | bot roll --due | bot roll --check")
         roll(c, bot_row(c, name), why="bot roll " + name, force=a.force)
+    elif act == "chat":
+        b = bot_row(c, name)
+        text = sys.stdin.read() if a.message in (None, "-") else a.message
+        if not (text or "").strip():
+            B.die("usage: bot chat NAME -m \"...\" (or - and the message on stdin)")
+        chat(c, b, text.strip())
     elif act == "handoff":
         if name == "-":   # bot handoff - <<'EOF'
             name, a.message = "", "-"
@@ -618,11 +662,11 @@ def cmd_bot(a):
 
 def add_parser(P):
     p = P("bot", cmd_bot, help="bots: the CoS and team heads, each an identity with a rolling session (also: the `bot` command)")
-    p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "handoff", "roll"])
+    p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "chat", "handoff", "roll"])
     p.add_argument("name", nargs="?", help="bot name (handoff: optional inside a bot session)")
     p.add_argument("fields", nargs="*", help="set: field=value")
     p.add_argument("--role", choices=ROLES); p.add_argument("--team"); p.add_argument("--model", help="add: default sonnet")
-    p.add_argument("-m", "--message", help="handoff: the note, or - for stdin (the default)")
+    p.add_argument("-m", "--message", help="handoff: the note; chat: the message (- or none: stdin)")
     p.add_argument("--due", action="store_true", help="roll: every bot over roll_tokens/roll_days and idle (what the daemon runs)")
     p.add_argument("--check", action="store_true", help="roll: show each bot's size, age and whether it is due; roll nothing")
     p.add_argument("--force", action="store_true", help="roll NAME: even if its transcript was written in the last few minutes")

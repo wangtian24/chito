@@ -128,6 +128,8 @@ For Pi or Codex projects in Auto mode, the daemon starts a `bl run` coordinator 
 
 **Bots: someone to talk to.** A bot is an identity with a rolling session: the Chief of Staff (`cos`) and, later, one head per team. `bot open cos` resumes its current Claude session (Sonnet) in its home `~/.backlog/bots/cos`; `bot start cos` starts a fresh one seeded with its rules, the teams' charters, numbers, memos, live status and its last handoff notes (`bot seed cos` prints that seed). Bots plan and file tickets; they never build, deploy, spend or post. Sessions roll on their own: once the current one passes 120k tokens or 7 days (`bot set cos roll_tokens=…`) and nobody is talking to it, the daemon asks the bot for a handoff note (`bot handoff`) and continues in a fresh seeded session; the old one stays in the chain (`bot show cos`). `bot roll cos` rolls now; `bot roll --check` shows who is due.
 
+**Org: talk to the bots in chito.** **Org** (`/org`, or `g o`) shows You → Chief of Staff → team heads as cards: status (asleep, thinking, in a terminal), the team's numbers, what waits on you, unread inbox, and spend today. **Chat** opens the bot's chat pane: its current conversation, a send box and its session chain with handoff notes. A message goes into the terminal holding the bot if there is one; otherwise chito runs it in the background (`bot chat cos -m "…"`, which starts a session first if needed) and the reply appears in the pane. **Open in terminal** focuses that terminal or opens `bot open NAME` in a new one. A team's page has the same pane for its head.
+
 **Other features:**
 - **Lifecycle:** projects start in `planning`, and nothing runs until `bl project start`.
 - **Milestones:** each has a showcase (screenshots, a demo, localhost, a link) that you accept.
@@ -214,6 +216,7 @@ Each turn's final run of text is the answer; everything before it (interim notes
 | `g` `G`, `space` | top / bottom, page |
 | `a` | show / hide agent sessions |
 | `[` | collapse sidebar |
+| `g o` | Org: the bots (Chief of Staff, team heads) |
 | `P` | Artifacts (pull requests) or back to sessions |
 | `B` | Backlog or back to sessions |
 | `f` | Pin or unpin this session |
