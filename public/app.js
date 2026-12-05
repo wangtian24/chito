@@ -1559,18 +1559,20 @@ $('#catchup-link').addEventListener('click', e => {
 });
 $('#settings-close').addEventListener('click', closeSettings);
 $('#settings-link').addEventListener('click', () => {
-  const tab = new URL(location.href).searchParams.get('settings') || 'appearance';
+  const tab = $('#settings .tab[aria-selected="true"]')?.dataset.tab || 'appearance';
   copy(`${location.origin}/settings/${tab}`, t('settings link'));
 });
 $('#keys-close').addEventListener('click', closeKeys);
 $('#keys-help').addEventListener('click', e => { if (e.target.id === 'keys-help') closeKeys(); });
 document.querySelectorAll('#font-switch button').forEach(b => b.addEventListener('click', () => setFont(b.dataset.font)));
-// Links elsewhere in the app (the cog by the daemon on Projects) open a tab with data-settings="daemon".
-document.addEventListener('click', e => {
-  const a = e.target.closest('[data-settings]');
-  if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
-  e.preventDefault();
-  openSettings(a.dataset.settings);
+// Links elsewhere in the app (the cog by the daemon on Projects) ask for a tab with a chito:settings event.
+document.addEventListener('chito:settings', e => openSettings(e.detail));
+// Back/forward replaces the URL; while the panel is open, put its tab back so the address stays a permalink.
+window.addEventListener('popstate', () => {
+  if ($('#settings').hidden) return;
+  const tab = $('#settings .tab[aria-selected="true"]')?.dataset.tab;
+  const url = new URL(location.href);
+  if (tab && url.searchParams.get('settings') !== tab) { url.searchParams.set('settings', tab); history.replaceState(history.state, '', url); }
 });
 $('#settings').addEventListener('click', e => { if (e.target.id === 'settings') closeSettings(); });
 document.querySelectorAll('#settings .tab').forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
