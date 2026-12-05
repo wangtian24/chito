@@ -123,6 +123,8 @@ For Pi or Codex projects in Auto mode, the daemon starts a `bl run` coordinator 
 
 **Schedules: recurring jobs.** The **Schedules** tab (`/schedules`, `g s`) runs an agent on a timetable, like a daily report. A schedule is a cron line plus a spec (`bl schedule add KEY "Name" --cron "0 8,20 * * *" -f spec.md`); every firing adds a run ticket that the daemon runs like any other, and the worker records its output (`bl output`: a Markdown report, a link, pictures). The tab shows each schedule's next run, a strip of its recent runs, and every run's report; the next run gets the previous report to compare with. Missed slots while the Mac sleeps collapse into one late run.
 
+**Teams: the company view.** Projects can belong to a team (`bl team add GROWTH "Growth" --desk MC-GROWTH`, `bl project set P team=GROWTH`). The board then groups projects by team, desk first, with the team's number tiles and what waits on you in each header; a project with no team in a team's repo shows under **Unowned**. **Teams** (`/teams`) has a card per team, and `/teams/KEY` is the team page: charter, numbers, what waits on you, projects, roadmap, this week's shipped and failed tickets, and the team memo. Number tiles come from the pulse's `~/.backlog/scheduled/mapcouch-pulse/latest-teams.json` and show `n/a` without it.
+
 **Other features:**
 - **Lifecycle:** projects start in `planning`, and nothing runs until `bl project start`.
 - **Milestones:** each has a showcase (screenshots, a demo, localhost, a link) that you accept.

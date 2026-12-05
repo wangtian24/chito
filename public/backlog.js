@@ -6,6 +6,7 @@ import DOMPurify from '/vendor/purify.js';
 import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
 import { WORKER_MODELS } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
+import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav } from '/teams.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -212,7 +213,7 @@ const liveRun = project => (bl.data.runs || []).find(r => r.project === project 
 export function parseBacklogPath(pathname) {
   // /projects is the board's home; /backlog is the old name, still accepted (the server redirects it too).
   const m = pathname.match(/^\/(?:projects|backlog)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/);
-  if (!m) return null;
+  if (!m) { const tp = parseTeamsPath(pathname); return tp ? { project: null, ticket: null, teams: tp } : null; }   // /teams, /teams/KEY
   return { project: m[1] ? decodeURIComponent(m[1]) : null, ticket: m[2] ? decodeURIComponent(m[2]) : null };
 }
 
@@ -280,6 +281,7 @@ function renderBacklogInner(root) {
   bl.rowOrder = []; bl.needsOrder = [];   // what ← → step through; the lists rendered below fill them
   const route = parseBacklogPath(location.pathname) || {};
   root.textContent = '';
+  syncTeamsNav();
   if (bl.error) { root.append(el('div', 'board-status', tr('Could not load the backlog: {error}', { error: bl.error }))); return; }
   if (!bl.data) {
     root.append(el('div', 'prs-empty', tr('Loading…')));
@@ -292,6 +294,12 @@ function renderBacklogInner(root) {
     const s = el('div', 'board-status');
     s.append(tr('No backlog database found at '), el('code', null, bl.data.db), tr('. Create one with '), el('code', null, 'bl init'), tr(', or set '), el('code', null, 'CHITO_BACKLOG_DB'), tr('.'));
     root.append(head(tr('Projects'), ''), s);
+    return;
+  }
+  if (route.teams) {   // /teams and /teams/KEY (public/teams.js)
+    ui.page = 'teams';
+    renderTeamsRoute(root, route.teams);
+    renderDrawer(queryTicket() ? queryTicket().toUpperCase() : null);
     return;
   }
   const project = route.project && bl.data.projects.find(p => p.key === route.project.toUpperCase());
@@ -1540,7 +1548,12 @@ function renderLanes(root) {
   }
   if (!(visible.length && visible.every(k => ui.collapsed.has(k)))) grid.append(hdr); else grid.classList.add('all-collapsed');
   if (!projects.length) grid.append(el('div', 'prs-empty', tr('No projects yet. Create one with bl project add.')));
-  for (const p of projects) {
+  // Grouped by team when there are teams (public/teams.js): a group's header goes in before its first lane shown.
+  const groups = pf ? null : teamGroups(projects);
+  let pendingHead = null;
+  const put = x => { if (pendingHead) { grid.append(pendingHead); pendingHead = null; } grid.append(x); };
+  for (const p of groups ? groups.flatMap(g => [g, ...g.projects]) : projects) {
+    if (p.kind) { pendingHead = groupHead(p); continue; }
     const tks = all.filter(t => t.project === p.key);
     const shown = visibleTickets(tks).filter(matches);
     if (ui.q.trim() && !shown.length) continue;
@@ -1558,7 +1571,7 @@ function renderLanes(root) {
     const name = linkTo(el('a', 'bl-lane-name'), projPath(p.key));
     name.append(el('span', 'bl-lane-key num', p.key), el('span', 'bl-lane-title', p.name));
     const nameRow = el('div', 'bl-lane-namerow'); nameRow.append(chev, name);
-    if (collapsed) { grid.append(compactLane(p, tks, shown, nameRow, true)); continue; }
+    if (collapsed) { put(compactLane(p, tks, shown, nameRow, true)); continue; }
     const badges = el('div', 'bl-lane-badges'); badges.append(...laneBadges(p));
     side.append(nameRow, badges, progress(tks));
     const nm = nextMilestone(p);
@@ -1585,7 +1598,7 @@ function renderLanes(root) {
       if (list.length > cap) col.append(linkTo(el('a', 'bl-more', tr('{n} more', { n: list.length - cap })), projPath(p.key)));
       lane.append(col);
     }
-    grid.append(lane);
+    put(lane);
   }
   root.append(grid);
 }
@@ -1690,11 +1703,14 @@ function flightRow(t, p, inPlace = false) {
 function openProjects(projects, all) {
   const wrap = el('div', 'bl-lanes bl-open-projects');
   wrap.style.setProperty('--cols', '1');
-  let n = 0;
-  for (const p of projects) {
+  let n = 0, pendingHead = null;
+  const groups = teamGroups(projects);   // grouped by team when there are teams
+  for (const p of groups ? groups.flatMap(g => [g, ...g.projects]) : projects) {
+    if (p.kind) { pendingHead = groupHead(p); continue; }
     const tks = all.filter(t => t.project === p.key);
     const open = tks.filter(t => !FINAL.has(t.state));
     if (tks.length && !open.length) continue;
+    if (pendingHead) { wrap.append(pendingHead); pendingHead = null; }
     const name = linkTo(el('a', 'bl-lane-name'), projPath(p.key));
     name.append(el('span', 'bl-lane-key num', p.key), el('span', 'bl-lane-title', p.name));
     const nameRow = el('div', 'bl-lane-namerow'); nameRow.append(name);
@@ -2558,6 +2574,8 @@ function drawDrawer(box, t) {
 // ---------- lifecycle ----------
 export function initBacklog(c) {
   ctx = c;
+  setTeamsKit({ ctx, data: () => bl.data, rerender: () => { if (!$('#backlog')?.hidden && !midEdit()) renderBacklog(); }, head, md, linkTo, openPath, progress,
+    needRow, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
   // With a ticket open, Left / Right step through the tickets in the table's order.
   document.addEventListener('keydown', e => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
