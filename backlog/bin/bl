@@ -38,9 +38,9 @@ DEFAULTS = {
     "tldr_backfill": True,
     "wrapup_reports": True,     # a finished project gets a wrap-up report written by a small model (bl project report)
     "wrapup_model": "sonnet",
-    "wrapup_window_days": 7,
+    "wrapup_window_days": 7,    # only finishes this recent get one automatically (and show under Recently finished)
     "bot_rolls": True,          # the daemon rolls a bot's session (handoff + fresh seeded session) once it is over roll_tokens/roll_days and idle
-    "bot_roll_check_minutes": 5,    # only finishes this recent get one automatically (and show under Recently finished)
+    "bot_roll_check_minutes": 5,
     "notify_human_cmd": "",     # how to tell the human a handoff is ready; empty = a macOS notification ($BL_MSG, $BL_TICKET, $BL_URL)
     "board_url": "http://localhost:8791/projects",
     "quota_backoff_minutes": 30, # when a worker hits a usage limit and no reset time is given

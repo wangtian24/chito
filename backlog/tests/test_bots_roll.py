@@ -135,6 +135,10 @@ class RollTest(unittest.TestCase):
         self.assertFalse(self.check()["due"])
         self.bot("roll", "--due")
         self.assertEqual(self.show()["current_session"], self.sid)
+        self.assertIn("thinking", self.bot("open", "growth", "--dry-run", ok=False).stderr)   # no terminal on a session mid-run
+        # a claim left by a killed run expires: the bot is idle again
+        self.sql("UPDATE bots SET updated='2020-01-01T00:00:00Z' WHERE name='growth'")
+        self.assertTrue(self.check()["due"])
         self.sql("UPDATE bots SET status='asleep' WHERE name='growth'")
         # a live process on the session (a terminal `claude --resume <sid>`)
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--resume", self.sid])

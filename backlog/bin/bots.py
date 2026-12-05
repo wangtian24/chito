@@ -230,6 +230,16 @@ def bot_env(bot):
     return env
 
 
+def busy_claim(bot):
+    """A live claim: thinking, and not older than a run can last (a killed run's claim expires the same way claim() sees it)."""
+    return bot["status"] == "thinking" and (bot["updated"] or "") > B.later(-START_TIMEOUT // 60 - 1)
+
+
+def touch_claim(c, bot):
+    with B.tx(c):
+        c.execute("UPDATE bots SET updated=? WHERE name=? AND status='thinking'", (B.now(), bot["name"]))
+
+
 def claim(c, bot):
     """Atomically mark the bot thinking: one headless run per bot at a time (a stale claim expires). False if taken."""
     with B.tx(c):
@@ -311,7 +321,7 @@ def transcript_tokens(path):
         with open(path, "rb") as f:
             f.seek(0, 2)
             size = f.tell()
-            f.seek(max(0, size - 2_000_000))
+            f.seek(max(0, size - 8_000_000))
             lines = f.read().splitlines()
     except OSError:
         return None
@@ -357,7 +367,7 @@ def roll_state(c, bot):
     tokens = transcript_tokens(path)
     age = _age_days(row["started"]) if row else None
     busy = []
-    if bot["status"] in ("thinking", "terminal"):
+    if busy_claim(bot) or bot["status"] == "terminal":
         busy.append(bot["status"])
     pids = live_pids(sid)
     if pids:
@@ -421,6 +431,10 @@ def roll(c, bot, why="forced", force=False):
             if old:
                 c.execute("UPDATE bot_sessions SET tokens=? WHERE id=?", (transcript_tokens(transcript(sid)) or st["tokens"], old["id"]))
             B.event(c, "bot", body=f"bot {name}: rolling session {sid[:8]} ({why})")
+        pids = live_pids(sid)
+        if pids:   # someone opened the session during the handoff turn: keep it current, roll another time
+            B.die(f"bot {name}: session {sid[:8]} was opened during the handoff (pid {pids[0]}); not rolling now")
+        touch_claim(c, bot)   # the handoff turn may have used most of the claim's lifetime; the start gets a full one
         new = start(c, bot_row(c, name), quiet=True, claimed=True)
         with B.tx(c):
             _set_meta(c, bot, roll_failed=None, roll_error=None, last_roll=B.now())
@@ -555,6 +569,8 @@ def cmd_bot(a):
         start(c, bot_row(c, name))
     elif act == "open":
         b = bot_row(c, name)
+        if busy_claim(b):   # a headless run (a start, or a roll mid-handoff) owns the session right now
+            B.die(f"bot {name} is thinking (a headless run or a roll is in flight); try again in a minute")
         if not b["current_session"]:
             print(f"bot {name}: no session yet, starting one (headless, a minute or two)...", file=sys.stderr)
             start(c, b, quiet=True)
