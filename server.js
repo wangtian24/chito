@@ -1,13 +1,14 @@
 // chito — local web UI for Claude Code sessions.
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { scan, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
+import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { backlogSummary, backlogTicket, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
@@ -123,6 +124,7 @@ const STATIC = {
   '/stats-insights.js': ['public/stats-insights.js', 'text/javascript'],
   '/stats-charts.js': ['public/stats-charts.js', 'text/javascript'],
   '/stats.css': ['public/stats.css', 'text/css'],
+  '/fonts.css': ['public/fonts.css', 'text/css'],
   '/i18n.js': ['public/i18n.js', 'text/javascript'],
   '/i18n/zh-CN.js': ['public/i18n/zh-CN.js', 'text/javascript'],
   '/keys.js': ['public/keys.js', 'text/javascript'],
@@ -375,6 +377,31 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.end(buf);
 }
 
+// Large JSON the page polls: an ETag lets an unchanged answer go back as a bodiless 304.
+const etagOf = body => `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20)}"`;
+function sendTagged(req, res, body, etag = etagOf(body)) {
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'no-cache' }); return res.end(); }
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag });
+  res.end(body);
+}
+
+// The backlog summary is the biggest answer (thousands of tickets) and every open page asks for it, so its JSON is
+// kept until the backlog database or the session list changes, and for at most 10 seconds (run liveness and quota
+// windows depend on the clock). Callers that arrive while it is being built share the one build.
+let backlogCache = null, backlogBuilding = null;
+const fileSig = f => { try { const st = fs.statSync(f); return `${st.mtimeMs}:${st.size}`; } catch { return '-'; } };
+async function backlogBody() {
+  const key = `${fileSig(BACKLOG_DB)}|${fileSig(BACKLOG_DB + '-wal')}|${scanGeneration()}`;
+  if (backlogCache && backlogCache.key === key && Date.now() - backlogCache.at < 10000) return backlogCache;
+  if (!backlogBuilding) backlogBuilding = (async () => {
+    try {
+      const body = JSON.stringify({ ...(await backlogSummary()), artiBase: ARTI_BASE });
+      return (backlogCache = { key, at: Date.now(), body, etag: etagOf(body) });
+    } finally { backlogBuilding = null; }
+  })();
+  return backlogBuilding;
+}
+
 function listItem(m) {
   return {
     id: m.id, source: m.source || 'claude', title: m.title, customTitle: m.customTitle, aiTitle: m.aiTitle, project: m.project, cwd: m.cwd,
@@ -405,6 +432,12 @@ const server = http.createServer(async (req, res) => {
     if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/')) {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');
     }
+    // Self-hosted theme fonts (scripts/fetch-fonts.mjs): content-named, so they never change and cache for good.
+    if (/^\/fonts\/[a-z0-9-]+\.woff2$/.test(p)) {
+      let buf; try { buf = fs.readFileSync(path.join(ROOT, 'public', p)); } catch { return send(res, 404, { error: 'not found' }); }
+      res.writeHead(200, { 'content-type': 'font/woff2', 'cache-control': 'public, max-age=31536000, immutable' });
+      return res.end(buf);
+    }
     if (STATIC[p]) {
       const [file, type] = STATIC[p];
       return send(res, 200, fs.readFileSync(path.join(ROOT, file)), type);
@@ -412,10 +445,10 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/sessions' && req.method === 'GET') {
       const list = scan();
       const live = liveSessions();
-      return send(res, 200, {
+      return sendTagged(req, res, JSON.stringify({
         sessions: list.map(m => ({ ...listItem(m), live: live.get(m.id) || null, bg: bgInfo(m.id) })),
         projectsDir: PROJECTS_DIR, terminal: TERMINAL,
-      });
+      }));
     }
     if (p === '/api/prs' && req.method === 'GET') {
       // Every PR opened in any session, grouped by URL, with live state from GitHub.
@@ -432,7 +465,7 @@ const server = http.createServer(async (req, res) => {
       const { states, error } = await prStates(prs, { force: url.searchParams.get('refresh') === '1' });
       for (const pr of prs) { const st = states.get(pr.url); pr.gh = st?.data || null; pr.ghError = st?.error || null; }
       prs.sort((a, b) => ((b.gh?.updatedAt || b.firstAt || '') > (a.gh?.updatedAt || a.firstAt || '') ? 1 : -1));
-      return send(res, 200, { prs, github: { ok: !error, error } });
+      return sendTagged(req, res, JSON.stringify({ prs, github: { ok: !error, error } }));
     }
     if (p === '/api/deploy' && req.method === 'GET') return send(res, 200, await deploySummary({ refresh: url.searchParams.get('refresh') === '1' }));
     if (p === '/api/deploy/log' && req.method === 'GET') {
@@ -478,7 +511,7 @@ const server = http.createServer(async (req, res) => {
       try { await blRun(args); return send(res, 200, { ok: true, ...(await daemonSettings()) }); } catch (e) { return send(res, 400, { error: e.message }); }
     }
     if (p === '/api/stats' && req.method === 'GET') return send(res, 200, await statsSummary({ refresh: url.searchParams.get('refresh') === '1' }));
-    if (p === '/api/backlog' && req.method === 'GET') return send(res, 200, { ...(await backlogSummary()), artiBase: ARTI_BASE });
+    if (p === '/api/backlog' && req.method === 'GET') { const { body, etag } = await backlogBody(); return sendTagged(req, res, body, etag); }
     if (p === '/api/backlog/search' && req.method === 'GET') return send(res, 200, { tickets: await searchTickets(url.searchParams.get('q') || '') });
     if (p === '/api/backlog/showcase' && req.method === 'GET') {
       let file = null;

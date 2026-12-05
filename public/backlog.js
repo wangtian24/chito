@@ -167,16 +167,28 @@ const isReady = t => t.state === 'todo' && !isBlocked(t) && t.assignee !== 'huma
 const approvedRecently = t => !!t.meta?.approved?.at && Date.now() - new Date(t.meta.approved.at).getTime() < 2 * 3600e3;
 const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t));
 
-export async function loadBacklog() {
-  try {
-    const r = await fetch('/api/backlog');
-    const d = await r.json();
-    bl.error = null;
-    bl.data = d;
-    if (d.available) index(d);
-  } catch (e) { bl.error = e.message; }
-  updateCount();
+// One request at a time, shared by every caller. The server answers 304 when nothing changed since the last
+// answer (ETag), and then the board keeps the data it has.
+let backlogLoading = null, backlogEtag = null;
+export function loadBacklog() {
+  if (!backlogLoading) backlogLoading = (async () => {
+    try {
+      const r = await fetch('/api/backlog', { cache: 'no-store', headers: backlogEtag && bl.data ? { 'if-none-match': backlogEtag } : {} });
+      if (r.status === 304 && bl.data) { bl.error = null; return; }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      backlogEtag = r.headers.get('etag');
+      bl.error = null;
+      bl.data = d;
+      if (d.available) index(d);
+    } catch (e) { bl.error = e.message; }
+    finally { backlogLoading = null; updateCount(); }
+  })();
+  return backlogLoading;
 }
+// The data the board last loaded (Schedules reads it rather than fetching its own copy).
+export const backlogData = () => bl.data;
+export const backlogError = () => bl.error;
 
 function updateCount() {
   const n = bl.data?.available ? bl.data.tickets.filter(t => t.state === 'in_progress' || needsYou(t)).length : 0;
@@ -264,7 +276,13 @@ function renderBacklogInner(root) {
   const route = parseBacklogPath(location.pathname) || {};
   root.textContent = '';
   if (bl.error) { root.append(el('div', 'board-status', tr('Could not load the backlog: {error}', { error: bl.error }))); return; }
-  if (!bl.data) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
+  if (!bl.data) {
+    root.append(el('div', 'prs-empty', tr('Loading…')));
+    // The panel needs only its own ticket (a small request), so it opens without waiting for the whole board.
+    const k = route.ticket || queryTicket();
+    if (k) renderDrawer(k.toUpperCase());
+    return;
+  }
   if (!bl.data.available) {
     const s = el('div', 'board-status');
     s.append(tr('No backlog database found at '), el('code', null, bl.data.db), tr('. Create one with '), el('code', null, 'bl init'), tr(', or set '), el('code', null, 'CHITO_BACKLOG_DB'), tr('.'));
@@ -2335,6 +2353,14 @@ function renderTicketsTab(root, all, projects) {
 
 // ---- ticket drawer ----
 const HARNESS_NAMES = { claude: 'Claude Code', pi: 'Pi', codex: 'Codex' };
+// A ticket URL asks for its ticket before the board, so the server (one thread) answers the small request first.
+let ticketPrefetch = null;
+const requestTicket = key => fetch(`/api/backlog/ticket/${encodeURIComponent(key)}`)
+  .then(async r => ({ ok: r.ok, status: r.status, t: r.ok ? await r.json() : null }));
+function fetchTicket(key) {
+  if (ticketPrefetch?.key === key) { const p = ticketPrefetch.promise; ticketPrefetch = null; return p; }
+  return requestTicket(key);
+}
 async function renderDrawer(key) {
   const box = $('#bl-drawer');
   bl.ticketKey = key;
@@ -2343,14 +2369,15 @@ async function renderDrawer(key) {
   if (!bl.ticket || bl.ticket.key !== key) {
     box.textContent = '';
     box.append(el('div', 'prs-empty', tr('Loading…')));
-  } else drawDrawer(box, bl.ticket);
+  } else if (bl.data) drawDrawer(box, bl.ticket);
   try {
-    const r = await fetch(`/api/backlog/ticket/${encodeURIComponent(key)}`);
+    const r = await fetchTicket(key);
     if (!r.ok) throw new Error(r.status === 404 ? tr('No ticket {key}', { key }) : `HTTP ${r.status}`);
-    const t = await r.json();
+    const t = r.t;
     if (bl.ticketKey !== key) return;
     bl.ticket = t;
-    drawDrawer(box, t);
+    if (bl.data) drawDrawer(box, t);
+    else try { drawDrawer(box, t); } catch (e) { console.warn('[chito] ticket panel waits for the board:', e); }
   } catch (e) { if (bl.ticketKey === key) { box.textContent = ''; box.append(closeBtn(), el('div', 'board-status', e.message)); } }
 }
 
@@ -2375,7 +2402,7 @@ function drawDrawer(box, t) {
   box.textContent = '';
   const top = el('div', 'bl-d-top');
   // "KEY [state]"; the key opens the project page.
-  const pr = bl.data.projects.find(x => x.key === t.project);
+  const pr = bl.data?.projects?.find(x => x.key === t.project);
   const keyLink = linkTo(el('a', 'num bl-d-key', t.key), projPath(t.project));
   keyLink.title = tr('Go to project {key}', { key: pr?.name ? `${t.project} · ${pr.name}` : t.project });
   top.append(keyLink, statePill(t.state), closeBtn());
@@ -2541,6 +2568,8 @@ export function initBacklog(c) {
     if (!document.body.contains(e.target)) return; // re-rendered under the click
     closeDrawer();
   });
+  const k = parseBacklogPath(location.pathname) && openKey();
+  if (k) ticketPrefetch = { key: k, promise: requestTicket(k) };
   loadBacklog().then(() => { if (!$('#backlog').hidden) renderBacklog(); });
 }
 
