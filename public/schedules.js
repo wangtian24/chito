@@ -1,8 +1,9 @@
 // Schedules: recurring jobs (bl schedule). Each schedule is a cron line plus a spec; every firing adds a run ticket
 // to the schedule's own queue project, which the backlog daemon runs like any other ticket. This page lists the
-// schedules on the left and the chosen one on the right: when it runs, its runs, and the chosen run's output
-// (the Markdown report, a link, pictures) that the worker recorded with `bl output`.
-// URLs: /schedules, /schedules/KEY, ?run=RUN-KEY picks a run, ?ticket=KEY opens a run's ticket panel over the page.
+// overview (/schedules) lists every schedule; a schedule's page (/schedules/KEY) has a narrow list of the others on
+// the left and the schedule on the right: when it runs and its runs. Clicking a run opens its output (the Markdown
+// report, a link, pictures) that the worker recorded with `bl output` in a side panel.
+// URLs: /schedules, /schedules/KEY, ?run=RUN-KEY opens a run's report panel, ?ticket=KEY opens a run's ticket panel.
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
 import { t, tp, LOCALE } from '/i18n.js';
@@ -115,11 +116,6 @@ const runAt = r => r.meta?.run_at || r.created;
 
 // ---------- data helpers ----------
 const runsOf = key => (data?.tickets || []).filter(r => r.project === key && r.meta?.schedule).sort((a, b) => b.id - a.id);
-function chosen() {
-  const ss = data?.schedules || [];
-  const k = routeKey();
-  return ss.find(s => s.key === k) || (k ? null : ss[0]) || null;
-}
 async function action(act, key, value) {
   if (busy) return; busy = true;
   try {
@@ -137,26 +133,38 @@ function fullOutput(r) {
 }
 
 // ---------- render ----------
+// The Schedules tab in the sidebar always lands on the overview: it drops a half-filled form.
+export function resetSchedules() { editing = null; confirmRm = null; }
 export function renderSchedules() {
   const root = $('#schedules-inner');
   if (!root) return;
   document.title = `${t('Schedules')} · chito`;
   root.textContent = '';
-  if (error) { root.append(header(), el('div', 'board-status', t('Could not read the backlog: {err}', { err: error }))); return; }
+  if (error) { root.append(header(), el('div', 'board-status', t('Could not read the backlog: {err}', { err: error }))); syncReport(null); return; }
   if (!data) { root.append(el('div', 'board-status', t('Loading…'))); return; }
   root.append(header());
-  if (editing) { root.append(form(editing)); return; }
+  if (editing) { root.append(form(editing)); syncReport(null); return; }
   const ss = data.schedules || [];
   if (!ss.length) {
     const e = el('div', 'sc-empty');
     e.append(el('p', null, t('No schedules yet. A schedule runs an agent on a timetable, like a daily report; each run is a ticket with its own output.')));
     const b = btn(t('New schedule'), 'plus', 'btn primary'); b.addEventListener('click', () => openForm(null)); e.append(b);
-    root.append(e); return;
+    root.append(e); syncReport(null); return;
   }
-  const s = chosen();
+  let k = routeKey();
+  // An older link (/schedules?run=RUN-KEY) opens that run on its schedule's page.
+  const runKey = (param('run') || '').toUpperCase();
+  const owner = !k && runKey && (data.tickets || []).find(r => r.key === runKey && r.meta?.schedule);
+  if (owner && ss.some(x => x.key === owner.project)) {
+    k = owner.project;
+    history.replaceState({}, '', `/schedules/${encodeURIComponent(k)}${location.search}`);
+  }
+  if (!k) { root.append(overview(ss)); syncReport(null); syncTicketPanel(); return; }
+  const s = ss.find(x => x.key === k) || null;
   const wrap = el('div', 'sc-wrap');
-  wrap.append(sideList(ss, s), s ? detail(s) : el('div', 'board-status', t('No schedule {key}', { key: routeKey() })));
+  wrap.append(sideList(ss, s), s ? detail(s) : el('div', 'board-status', t('No schedule {key}', { key: k })));
   root.append(wrap);
+  syncReport(s);
   syncTicketPanel();
 }
 
@@ -175,16 +183,46 @@ function header() {
   return h;
 }
 
+// /schedules: every schedule in one list; a row opens its page.
+function overview(ss) {
+  const tb = el('table', 'sc-runs sc-overview');
+  const hr = el('tr');
+  for (const h of [t('Schedule'), t('When'), t('Next run'), t('Last run'), t('Runs')]) hr.append(el('th', null, h));
+  tb.append(hr);
+  for (const s of ss) {
+    const runs = runsOf(s.key), last = runs[0];
+    const path = `/schedules/${encodeURIComponent(s.key)}`;
+    const tr = el('tr', s.enabled ? null : 'off');
+    const c1 = el('td', 'sc-ov-name');
+    c1.append(link('sc-run-link', s.name, path), el('span', 'sc-key num', s.key));
+    tr.append(c1, el('td', null, cronText(s.cron)));
+    tr.append(el('td', s.meta?.error ? 'sc-ov-err' : 'num', s.meta?.error ? t('Off: {err}', { err: s.meta.error }) : s.enabled ? `${when(s.next_at, s.tz)} (${inTime(s.next_at)})` : t('Paused')));
+    const c4 = el('td', 'sc-ov-last');
+    if (last) {
+      const top = el('div', 'sc-ov-last-top'); top.append(stateIcon(last.state), el('span', 'num', when(runAt(last), s.tz)));
+      c4.append(top);
+      const res = (last.meta?.tldr?.text || last.result || '').replace(/\s+/g, ' ');
+      if (res) c4.append(el('div', 'sc-res', res.slice(0, 140)));
+    } else c4.append(el('span', 'sc-muted', t('No runs yet')));
+    tr.append(c4, el('td', 'num', String(runs.length)));
+    tr.addEventListener('click', e => { if (!e.target.closest('a')) go(path); });
+    tb.append(tr);
+  }
+  return tb;
+}
+
+// On a schedule's page: a narrow list to hop to the others, and a way back to the overview.
 function sideList(ss, cur) {
   const nav = el('nav', 'sc-list');
+  nav.append(link('sc-all', t('All schedules'), '/schedules'));
   for (const s of ss) {
     const runs = runsOf(s.key), last = runs[0];
     const a = link('sc-item' + (cur && s.key === cur.key ? ' on' : '') + (s.enabled ? '' : ' off'), null, `/schedules/${encodeURIComponent(s.key)}`);
     const top = el('div', 'sc-item-top');
     top.append(el('span', 'sc-item-name', s.name));
     if (last) top.append(stateIcon(last.state));
-    a.append(top, el('div', 'sc-item-when', cronText(s.cron)));
-    a.append(el('div', 'sc-item-next', s.meta?.error ? t('Off: {err}', { err: s.meta.error }) : s.enabled ? t('Next {when}', { when: inTime(s.next_at) }) : t('Paused')));
+    a.append(top, el('div', 'sc-item-when', s.meta?.error ? t('Off: {err}', { err: s.meta.error }) : s.enabled ? t('Next {when}', { when: inTime(s.next_at) }) : t('Paused')));
+    a.title = cronText(s.cron);
     nav.append(a);
   }
   return nav;
@@ -226,10 +264,12 @@ function detail(s) {
   box.append(spec);
 
   if (!runs.length) { box.append(el('p', 'sc-muted', t('No runs yet. The first one starts {when}, or press Run now.', { when: inTime(s.next_at) }))); return box; }
-  const pick = runs.find(r => r.key === (param('run') || '').toUpperCase()) || runs.find(r => r.state === 'done' && r.meta?.output) || runs[0];
-  box.append(strip(runs, pick), output(pick, s), runTable(runs, pick));
+  const pick = pickedRun(s);
+  box.append(strip(runs, pick), runTable(runs, pick, s));
   return box;
 }
+// The run whose report the side panel shows (?run=KEY), if it belongs to this schedule.
+const pickedRun = s => { const k = (param('run') || '').toUpperCase(); return k ? runsOf(s.key).find(r => r.key === k) || null : null; };
 
 // The last 40 runs as dots, oldest on the left: a quick read of how reliable the schedule is.
 function strip(runs, pick) {
@@ -242,6 +282,28 @@ function strip(runs, pick) {
   return w;
 }
 
+// ---------- the report panel ----------
+function closeReport() { const u = new URL(location.href); u.searchParams.delete('run'); go(u.pathname + u.search); }
+// Esc closes the report panel (app.js asks before anything else).
+export function closeScheduleReport() {
+  if (!param('run') || $('#schedules')?.hidden || param('ticket')) return false;
+  closeReport(); return true;
+}
+export function hideScheduleReport() { const a = $('#sc-report'); if (a) { a.hidden = true; delete a.dataset.sig; } }
+function syncReport(s) {
+  const aside = $('#sc-report');
+  if (!aside) return;
+  const r = s && pickedRun(s);
+  if (!r || param('ticket')) { hideScheduleReport(); return; }
+  const sig = `${r.key}@${r.updated}@${r.state}`;
+  if (!aside.hidden && aside.dataset.sig === sig) return;   // unchanged: keep the reader's place
+  aside.dataset.sig = sig;
+  aside.textContent = '';
+  aside.append(output(r, s));
+  aside.hidden = false;
+  aside.scrollTop = 0;
+}
+
 function output(r, s) {
   const box = el('article', 'sc-out');
   const head = el('div', 'sc-out-head');
@@ -251,14 +313,19 @@ function output(r, s) {
   facts.append(statePill(r.state), el('span', 'num', r.key));
   for (const x of [r.meta?.trigger === 'manual' ? t('by hand') : null, took(r) && t('took {d}', { d: took(r) }), cost(r.usage)]) if (x) facts.append(el('span', null, x));
   hl.append(facts);
-  const acts = el('div', 'sc-actions');
+  const x = el('button', 'btn bl-close sc-close', '×'); x.type = 'button';
+  x.title = t('Close'); x.setAttribute('aria-label', t('Close'));
+  x.addEventListener('click', closeReport);
+  head.append(hl, x);
+  box.append(head);
+  const acts = el('div', 'sc-actions sc-out-acts');
   const o = r.meta?.output || {};
-  if (o.url) { const a = el('a', 'btn primary'); a.href = o.url; a.target = '_blank'; a.rel = 'noopener'; a.innerHTML = icon('ext'); a.append(el('span', null, t('Open report'))); acts.append(a); }
+  if (o.url) { const a = el('a', 'btn primary'); a.href = o.url; a.target = '_blank'; a.rel = 'noopener'; a.innerHTML = icon('ext'); a.append(el('span', null, /arti\./.test(o.url) ? t('Open on arti') : t('Open report'))); acts.append(a); }
   const sess = (r.sessions || []).find(x => x.role === 'worker');
   if (sess) acts.append(link('btn', t('Session'), `/s/${sess.id}`));
-  acts.append(link('btn', t('Ticket'), withParam('ticket', r.key)));
-  head.append(hl, acts);
-  box.append(head);
+  const tu = new URL(location.href); tu.searchParams.delete('run'); tu.searchParams.set('ticket', r.key);
+  acts.append(link('btn', t('Ticket'), tu.pathname + tu.search));
+  box.append(acts);
   const body = el('div', 'sc-out-body');
   if (o.hasMd) {
     body.append(o.mdHead ? md(o.mdHead + (o.mdHead.length >= 600 ? '…' : '')) : el('p', 'sc-muted', t('Loading…')));
@@ -301,14 +368,14 @@ function fixPics(box, files = [], out = null) {
   return box;
 }
 
-function runTable(runs, pick) {
+function runTable(runs, pick, s) {
   const tb = el('table', 'sc-runs');
   const hr = el('tr');
   for (const h of [t('Run'), t('State'), t('Took'), t('Cost'), t('Result')]) hr.append(el('th', null, h));
   tb.append(hr);
   for (const r of runs.slice(0, 60)) {
     const tr = el('tr', r === pick ? 'on' : null);
-    const c1 = el('td'); c1.append(link('sc-run-link', when(runAt(r)), withParam('run', r.key))); tr.append(c1);
+    const c1 = el('td'); c1.append(link('sc-run-link', when(runAt(r), s.tz), withParam('run', r.key))); tr.append(c1);
     const c2 = el('td'); c2.append(stateIcon(r.state)); tr.append(c2);
     tr.append(el('td', 'num', took(r)), el('td', 'num', cost(r.usage)));
     const res = r.meta?.tldr?.text || r.result || '';

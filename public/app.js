@@ -3,7 +3,7 @@ import DOMPurify from '/vendor/purify.js';
 import { makeChords } from '/keys.js';
 import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
-import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath } from '/schedules.js';
+import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath, resetSchedules, closeScheduleReport, hideScheduleReport } from '/schedules.js';
 import { load as loadWorkOrders } from '/work-orders.js';
 import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel } from '/backlog.js';
 
@@ -1307,7 +1307,7 @@ function setView(view) {
   if (view !== 'backlog' && view !== 'deploy' && view !== 'schedules') $('#bl-drawer').hidden = true;
   $('#deploy').hidden = view !== 'deploy';
   $('#schedules').hidden = view !== 'schedules';
-  if (view === 'schedules') { renderSchedules(); startSchedulesPolling(); } else stopSchedulesPolling();
+  if (view === 'schedules') { renderSchedules(); startSchedulesPolling(); } else { stopSchedulesPolling(); hideScheduleReport(); }
   if (view === 'backlog') { renderBacklog(); startBacklogPolling(); } else stopBacklogPolling();
   if (view === 'deploy') { document.title = `${t('Deployment')} · chito`; renderDeploy(); startDeployPolling(); syncTicketPanel(); } else stopDeployPolling();
   document.querySelectorAll('.views .view-tab').forEach(t => {
@@ -1324,6 +1324,7 @@ document.querySelectorAll('.views .view-tab').forEach(t => t.addEventListener('c
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   e.preventDefault();
   const path = { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
+  if (t.dataset.view === 'schedules') resetSchedules();
   if (location.pathname !== path) history.pushState({}, '', path);
   route();
 }));
@@ -1407,14 +1408,14 @@ function closeSettings() { $('#settings').hidden = true; }
 const chord = makeChords({
   'g p': () => { if (location.pathname !== '/projects') history.pushState({}, '', '/projects'); route(); },
   'g d': () => { if (location.pathname !== '/deploy') history.pushState({}, '', '/deploy'); route(); },
-  'g s': () => { if (!isSchedulesPath(location.pathname)) history.pushState({}, '', '/schedules'); route(); },
+  'g s': () => { resetSchedules(); if (location.pathname + location.search !== '/schedules') history.pushState({}, '', '/schedules'); route(); },
 });
 document.addEventListener('keydown', e => {
   const inSearch = document.activeElement === $('#q');
   const settingsOpen = !$('#settings').hidden;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
   if (e.key === 'Escape') {
-    if ((state.view === 'backlog' || state.view === 'deploy' || state.view === 'schedules') && !settingsOpen && closeDrawer()) return;
+    if ((state.view === 'backlog' || state.view === 'deploy' || state.view === 'schedules') && !settingsOpen && (closeDrawer() || closeScheduleReport())) return;
     if (document.querySelector('.lightbox')) { document.querySelector('.lightbox').remove(); return; }
     if (settingsOpen) { closeSettings(); return; }
     if (state.infoOpen) { toggleInfo(false); return; }
