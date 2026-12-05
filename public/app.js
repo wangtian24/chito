@@ -644,19 +644,40 @@ function anchor(uuid) {
   return a;
 }
 
+// A collapsed group's chip: "7 tool calls" and, after it, the last thing done in short ("Bash npm test",
+// "Thinking"), so a live session's chip visibly changes as it works.
+function toolsChip(count, last) {
+  const c = el('div', 'tools-collapsed');
+  if (count) c.append(el('span', null, tp(count, '{n} tool call', '{n} tool calls')));
+  if (last) {
+    // A shell call reads best by its description ("Run unit tests"); other tools by their main argument.
+    const what = (typeof last.input?.description === 'string' && last.input.description) || toolArg(last.name, last.input) || '';
+    const txt = last.type === 'thinking' ? t('Thinking') : `${last.name} ${what.replace(/\s+/g, ' ')}`.trim();
+    const l = el('span', 'tc-last', txt); l.title = txt;
+    c.append(l);
+  }
+  return c;
+}
+
 function renderBlocks(blocks, body) {
   let group = null;
   let count = 0;
-  const flushCollapsed = () => {
+  let last = null;
+  const flushCollapsed = (tail = false) => {
     if (!group) return;
-    if (count) body.insertBefore(el('div', 'tools-collapsed', tp(count, '{n} tool call', '{n} tool calls')), group);
-    group = null; count = 0;
+    if (count || tail) {
+      const chip = toolsChip(count, last);
+      // The group that ends the message: in tools-off mode it still shows while the session is working.
+      if (tail) chip.classList.add('tc-tail');
+      body.insertBefore(chip, group);
+    }
+    group = null; count = 0; last = null;
   };
   for (const b of blocks) {
     if (b.type === 'tool') {
       if (!group) { group = el('div', 'tools-group'); body.append(group); }
       group.append(renderTool(b));
-      count++;
+      count++; last = b;
       continue;
     }
     if (b.type === 'thinking') {
@@ -664,13 +685,13 @@ function renderBlocks(blocks, body) {
       d.append(el('summary', null, t('Thinking')));
       d.addEventListener('toggle', () => { if (d.open && !d.dataset.filled) { d.dataset.filled = '1'; d.append(md(b.text)); } });
       // Thinking lives inside the tool group so hiding tools yields one collapsed label.
-      if (group) group.append(d); else body.append(d);
+      if (group) { group.append(d); last = b; } else body.append(d);
       continue;
     }
     flushCollapsed();
     if (b.type === 'text') body.append(md(b.text));
   }
-  flushCollapsed();
+  flushCollapsed(true);
 }
 
 function renderItem(it, idx = -1, total = 0) {

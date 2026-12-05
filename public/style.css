@@ -580,6 +580,8 @@ code { font-size: .86em; }
 }
 [data-work="hide"] .msg.ai:not(.in-flight) .work-summary { display: inline-flex; }
 [data-tools="count"] .tools-collapsed, [data-tools="none"] .msg.show-work .tools-collapsed { display: inline-flex; }
+[data-tools="none"] .msg.ai.in-flight .tools-collapsed.tc-tail { display: inline-flex; }
+.tools-collapsed .tc-last { min-width: 0; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
 .work-summary:hover { color: var(--color-sys); filter: brightness(0.97); }
 .work-summary .ws-act { color: var(--color-sys); text-decoration-color: currentColor; opacity: .8; }
 .work-summary:hover .ws-act { opacity: 1; text-decoration-color: currentColor; }
