@@ -83,10 +83,11 @@ def make_desk(c, team_key, proj_key, repo=None, name=None):
     else:
         if p["team"] and p["team"] != team_key and p["desk"]:
             B.die(f"{proj_key} is already the desk of team {p['team']}")
-        status = "executing" if p["status"] in ("done", "archived") else p["status"]
-        c.execute("UPDATE projects SET desk=1, evergreen=1, team=?, status=?, updated=? WHERE key=?",
-                  (team_key, status, _now(), proj_key))
-        B.event(c, "project", project=proj_key, body=f"desk of team {team_key}")
+        revive = p["status"] in ("done", "archived")   # a revived desk runs as a queue, so no orchestrator is orphaned
+        c.execute("UPDATE projects SET desk=1, evergreen=1, team=?, status=?, executor=?, updated=? WHERE key=?",
+                  (team_key, "executing" if revive else p["status"], "daemon" if revive else p["executor"], _now(), proj_key))
+        moved = f" (moved from team {p['team']})" if p["team"] and p["team"] != team_key else ""
+        B.event(c, "project", project=proj_key, body=f"desk of team {team_key}{moved}")
     old = c.execute("SELECT desk FROM teams WHERE key=?", (team_key,)).fetchone()
     if old and old["desk"] and old["desk"] != proj_key:
         c.execute("UPDATE projects SET desk=0, updated=? WHERE key=?", (_now(), old["desk"]))  # stays in the team, stays evergreen

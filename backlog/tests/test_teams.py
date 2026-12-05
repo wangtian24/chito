@@ -67,6 +67,11 @@ class TeamsTest(unittest.TestCase):
         self.assertEqual((old["desk"], old["team"], old["evergreen"]), (0, "GROWTH", 1))
         self.bl("project", "archive", "MC-GROWTH")
         self.assertEqual(json.loads(self.bl("team", "show", "GROWTH", "--json"))["desk"], "MC-GROWTH-2")
+        # adopting a finished session project as a desk revives it as a queue (no orphaned orchestrator)
+        self.bl("project", "add", "OLD"); self.bl("project", "archive", "OLD")
+        self.bl("team", "add", "BIZ", "Business", "--desk", "OLD")
+        old = [p for p in json.loads(self.bl("project", "ls", "--json")) if p["key"] == "OLD"][0]
+        self.assertEqual((old["status"], old["executor"], old["desk"], old["team"]), ("executing", "daemon", 1, "BIZ"))
         # another team can't take a desk that belongs to someone else
         self.assertNotEqual(self.bl("team", "add", "OPS", "Ops", "--desk", "MC-GROWTH-2", ok=False).returncode, 0)
 

@@ -796,6 +796,7 @@ def cmd_project(a):
         if not fields or any("=" not in f for f in fields):
             die("usage: bl project set KEY field=value ...")
         with tx(c):
+            p = project_row(c, p["key"])   # re-read inside the transaction: the desk guards below depend on it
             for kv in fields:
                 k, v = kv.split("=", 1)
                 if k not in ("name", "repo", "doc_slug", "status", "executor", "evergreen", "instructions", "team"):
@@ -2477,10 +2478,9 @@ def human_ready(c):
 # without killing running workers (a plain restart terminates its children).
 SELF = Path(__file__).resolve()
 def _mtime():
-    try:   # bl and the modules it imports (teams.py)
-        return max(SELF.stat().st_mtime, Path(teams.__file__).stat().st_mtime)
-    except OSError:
-        return None
+    """bl and the modules it imports (teams.py); a missing file is skipped so a rollback still triggers a reload."""
+    m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve()) if f.exists())
+    return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
 def source_changed():
