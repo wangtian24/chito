@@ -168,9 +168,11 @@ const approvedRecently = t => !!t.meta?.approved?.at && Date.now() - new Date(t.
 const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t));
 
 // One request at a time, shared by every caller. The server answers 304 when nothing changed since the last
-// answer (ETag), and then the board keeps the data it has.
+// answer (ETag), and then the board keeps the data it has. After a change of yours, fresh: true waits out a request
+// already on its way (it may predate the change) and asks again.
 let backlogLoading = null, backlogEtag = null;
-export function loadBacklog() {
+export async function loadBacklog({ fresh = false } = {}) {
+  if (fresh && backlogLoading) await backlogLoading;
   if (!backlogLoading) backlogLoading = (async () => {
     try {
       const r = await fetch('/api/backlog', { cache: 'no-store', headers: backlogEtag && bl.data ? { 'if-none-match': backlogEtag } : {} });
@@ -474,7 +476,7 @@ function refreshBtn() {
   const b = el('button', 'btn'); b.title = tr('Reload from the database');
   b.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3.9M4 5v4h4M4 13a8 8 0 0 0 14.9 3.9M20 19v-4h-4"/></svg>';
   b.append(el('span', null, tr('Refresh')));
-  b.addEventListener('click', async () => { await loadBacklog(); renderBacklog(); ctx.toast(tr('Up to date')); });
+  b.addEventListener('click', async () => { await loadBacklog({ fresh: true }); renderBacklog(); ctx.toast(tr('Up to date')); });
   return b;
 }
 
@@ -508,7 +510,7 @@ async function act(action, key, value) {
     if (!r.ok) throw new Error(j.error || r.statusText);
     ctx.toast(j.out ? `${key ? key + ': ' : ''}${j.out.split('\n')[0]}` : tr('Done'));
   } catch (e) { ctx.toast(tr('Failed: {error}', { error: e.message })); }
-  await loadBacklog();
+  await loadBacklog({ fresh: true });
   if (bl.ticketKey) bl.ticket = null;
   renderBacklog();
 }
@@ -1209,7 +1211,7 @@ function answerSession(t) {
   if (b?.session) return { ...(t.sessions || []).find(s => s.id === b.session), id: b.session, kind: 'Briefing' };
   const ws = workerSession(t);
   if (ws) return { ...ws, kind: 'Worker session' };
-  const p = bl.data.projects.find(x => x.key === t.project);
+  const p = bl.data?.projects?.find(x => x.key === t.project);
   const o = p?.execution?.orchestrator || p?.orchSessions?.[0] || p?.execution?.runs?.[0]?.session || p?.execution?.owner?.session;
   return o ? { ...o, kind: 'Orchestrator session' } : null;
 }
@@ -2431,7 +2433,7 @@ function drawDrawer(box, t) {
     s.addEventListener('change', () => act('ticket-milestone', t.key, s.value));
     row(tr('Milestone'), s);
   } else if (t.milestone) row(tr('Milestone'), msOf ? `${t.milestone} ${msOf.title}` : t.milestone);
-  if (t.state === 'todo') row(tr('Status'), isBlocked(bl.byKey.get(t.key) || t) ? tr('Blocked by open tickets') : t.assignee === 'human' ? tr('Ready, waiting on you') : tr('Ready to run'));
+  if (t.state === 'todo' && bl.data) row(tr('Status'), isBlocked(bl.byKey.get(t.key) || t) ? tr('Blocked by open tickets') : t.assignee === 'human' ? tr('Ready, waiting on you') : tr('Ready to run'));
   row(tr('Assignee'), t.assignee === 'human' ? tr('human') : t.assignee || null);
   row(tr('Claimed by'), t.claimed_by || null);
   if (t.lease_until && t.state === 'in_progress') row(tr('Lease until'), ctx.fmtDateTime(t.lease_until));
@@ -2601,7 +2603,7 @@ ui.hoDraft = {};
 function notesTarget(t) {
   const ws = workerSession(t);
   if (ws && !ws.missing) return { ...ws, kind: tr('Worker session') };
-  const p = bl.data.projects.find(x => x.key === t.project);
+  const p = bl.data?.projects?.find(x => x.key === t.project);
   const o = p?.execution?.orchestrator || p?.orchSessions?.[0];
   return o ? { ...o, kind: tr('Orchestrator session') } : null;
 }
@@ -2629,7 +2631,7 @@ async function approveGo(t, notes) {
     ctx.toast(`${t.key}: ${how}`);
     ui.notesFor = null; delete ui.notesDraft[t.key];
   } catch (err) { ctx.toast(tr('Failed: {error}', { error: err.message })); }
-  await loadBacklog(); bl.ticket = null; renderBacklog();
+  await loadBacklog({ fresh: true }); bl.ticket = null; renderBacklog();
 }
 function approveNotesForm(t) {
   const f = el('form', 'bl-approve-notes');

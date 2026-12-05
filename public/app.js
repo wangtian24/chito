@@ -1641,9 +1641,9 @@ window.addEventListener('popstate', route);
 
 const initialQ = new URL(location.href).searchParams.get('q');
 if (initialQ) $('#q').value = initialQ;
-// The Projects, Deployment and Schedules pages load their own data, so they render without waiting for the
+// The Projects (also /), Deployment and Schedules pages load their own data, so they render without waiting for the
 // session list; the session pages and Catch up need the list first.
-const ownData = !!parseBacklogPath(location.pathname) || location.pathname === '/deploy' || isSchedulesPath(location.pathname);
+const ownData = location.pathname === '/' || !!parseBacklogPath(location.pathname) || location.pathname === '/deploy' || isSchedulesPath(location.pathname);   // / lands on Projects
 const listLoaded = loadList();
 if (ownData) route();
 await listLoaded;
