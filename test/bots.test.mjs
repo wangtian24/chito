@@ -108,7 +108,7 @@ function deps(over = {}) {
     liveSessions: () => new Map(over.live ? [['S1', over.live]] : []), liveTty: async () => over.tty ?? null,
     focusExisting: async (id, text) => { log.push(['focus', id, text]); return over.focus || null; },
     openInTerminal: async cmd => { log.push(['open', cmd]); },
-    startBackground: async (meta, text, onExit, cmd) => { log.push(['bg', meta, cmd.args]); return { pid: 1 }; },
+    startBackground: async (meta, text, onExit, cmd) => { log.push(['bg', meta, cmd.args, cmd.input]); return { pid: 1 }; },
     ...over.deps,
   };
 }
@@ -133,11 +133,24 @@ test('sendToBot: terminal idle = typed, terminal busy = queued with bl msg send,
   r = await sendToBot(d, 'cos', 'go');
   assert.equal(r.body.action, 'background');
   const bg = d.log.find(x => x[0] === 'bg');
-  assert.deepEqual(bg[2], ['bot', 'chat', 'cos', '-m', 'go']);
+  assert.deepEqual(bg[2], ['bot', 'chat', 'cos', '-m', '-']);   // the text goes on stdin, never as an argument
+  assert.equal(bg[3], 'go');
   assert.equal(bg[1].cwd, '/h/cos');
-  assert.ok(d.bgRuns.has('S1'), 'holds the run slot under the session id');
+  assert.ok(d.bgRuns.has('bot-cos'), 'holds the bot\'s run slot');
   r = await sendToBot(d, 'cos', 'again');
   assert.equal(r.status, 409);
+
+  // two sends at once: one run, the other refused (the slot is taken before any await)
+  d = deps();
+  const both = await Promise.all([sendToBot(d, 'cos', 'a'), sendToBot(d, 'cos', 'b')]);
+  assert.deepEqual(both.map(x => x.status).sort(), [200, 409]);
+  assert.equal(d.log.filter(x => x[0] === 'bg').length, 1);
+
+  // an idle terminal never gets a ! or / message typed in (shell / slash command): queued instead
+  d = deps({ live: { pid: 9, status: 'idle' }, tty: 'ttys001', focus: { state: 'focused' } });
+  r = await sendToBot(d, 'cos', '!rm -rf x');
+  assert.equal(r.body.action, 'queued');
+  assert.ok(!d.log.some(x => x[0] === 'focus'));
 });
 
 test('openBot: focuses its terminal, else opens bl bot open in a new one; refused while thinking', async () => {
@@ -170,6 +183,7 @@ test('server: /api/bots cards, first chat starts a session via bl bot chat, conv
   assert.deepEqual(r.body.chain, []);
   assert.equal((await get('/api/bots/nope')).status, 404);
   assert.equal((await get('/api/bots/Bad%20Name')).status, 400);
+  assert.equal((await get('/api/bots/%E0')).status, 400);   // a malformed escape
   assert.equal((await post('/api/bots/cos/send', { text: 'x' }, {})).status, 405);   // no x-chito header
   assert.equal((await post('/api/bots/cos/send', { text: '  ' })).status, 400);
   assert.equal((await post('/api/bots/nope/send', { text: 'x' })).status, 404);
@@ -197,10 +211,21 @@ test('server: /api/bots cards, first chat starts a session via bl bot chat, conv
   assert.ok(await waitFor(async () => (await get('/api/bots/cos')).body.bot.status === 'asleep'));
   assert.equal(calls().length, 3);
   assert.deepEqual(calls()[2].argv.slice(0, 2), ['--resume', sid]);
+  assert.equal(calls()[2].argv[calls()[2].argv.indexOf('-p') + 1], 'slow one');
 
-  // spend today: 3 Sonnet turns x (100k in x $2 + 10k out x $10) / 1M = $0.90
+  // the session viewer's send on a bot's session goes the bot's way (its flags, its claim), not chito's generic resume
+  r = await post(`/api/sessions/${sid}/send`, { text: '--force me', background: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.action, 'background');
+  assert.ok(await waitFor(async () => calls().length === 4 && (await get('/api/bots/cos')).body.bot.status === 'asleep'));
+  const v = calls()[3].argv;
+  assert.equal(v[v.indexOf('-p') + 1], '--force me');   // a dash message reaches claude intact
+  assert.ok(v.includes('--disallowedTools'));
+  assert.equal(calls()[3].bl_bot, 'cos');
+
+  // spend today: 4 Sonnet turns x (100k in x $2 + 10k out x $10) / 1M = $1.20
   r = await get('/api/bots');
-  assert.equal(r.body.bots[0].spendToday, 0.9);
+  assert.equal(r.body.bots[0].spendToday, 1.2);
   assert.equal(r.body.bots[0].current_session, sid);
 });
 

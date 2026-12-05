@@ -252,7 +252,7 @@ def unclaim(c, bot):
         c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=? AND status='thinking'", (B.now(), bot["name"]))
 
 
-def start(c, bot, quiet=False, claimed=False):
+def start(c, bot, quiet=False, claimed=False, keep=False):
     """A fresh headless session seeded with `bot seed`. The previous session ends; the new one becomes current."""
     if not claimed and not claim(c, bot):
         B.die(f"bot {bot['name']} is already thinking (one headless run per bot at a time)")
@@ -265,7 +265,7 @@ def start(c, bot, quiet=False, claimed=False):
             r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as e:
             B.die(f"bot {bot['name']}: could not start {cmd[0]}: {e}")
-        sid = _record(c, bot, cmd, r, sid, quiet)
+        sid = _record(c, bot, cmd, r, sid, quiet, keep)
         done = True
     finally:
         if not done:   # failure, Ctrl-C or kill: the bot is as it was
@@ -273,7 +273,7 @@ def start(c, bot, quiet=False, claimed=False):
     return sid
 
 
-def _record(c, bot, cmd, r, sid, quiet=False):
+def _record(c, bot, cmd, r, sid, quiet=False, keep=False):
     out = {}
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
@@ -287,7 +287,8 @@ def _record(c, bot, cmd, r, sid, quiet=False):
         c.execute("UPDATE bot_sessions SET ended=? WHERE bot=? AND ended IS NULL", (t, bot["name"]))
         # tokens stays empty here: the usage of a -p run is summed over its API calls, not the context size (rolling reads the transcript)
         c.execute("INSERT INTO bot_sessions(bot,session_id,started) VALUES(?,?,?)", (bot["name"], sid, t))
-        c.execute("UPDATE bots SET current_session=?, status='asleep', updated=? WHERE name=?", (sid, t, bot["name"]))
+        # keep: the caller goes on with another turn under the same claim (bot chat), so the bot stays thinking
+        c.execute("UPDATE bots SET current_session=?, status=?, updated=? WHERE name=?", (sid, "thinking" if keep else "asleep", t, bot["name"]))
         B.event(c, "bot", body=f"bot {bot['name']}: new session {sid[:8]}" + (f" (after {bot['current_session'][:8]})" if bot["current_session"] else ""))
     print(sid, file=sys.stderr if quiet else sys.stdout)
     if out.get("result"):
@@ -310,9 +311,8 @@ def chat(c, bot, text):
     try:
         if not bot["current_session"]:
             print(f"bot {name}: no session yet, starting one (a minute or two)...", file=sys.stderr, flush=True)
-            start(c, bot, quiet=True, claimed=True)
-            if not claim(c, bot_row(c, name)):   # start() leaves it asleep; take it back for the turn
-                B.die(f"bot {name}: another run took the bot after its start; send again")
+            start(c, bot, quiet=True, claimed=True, keep=True)   # the claim carries over to the turn
+            touch_claim(c, bot)
         bot = bot_row(c, name)
         home = write_home(c, bot)
         cmd = [claude_bin(), "--resume", bot["current_session"], *session_flags(bot), "--output-format", "json", "-p", text]

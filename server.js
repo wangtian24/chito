@@ -8,14 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, botOfSession } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
-import { handleBots } from './lib/bots.js';
+import { handleBots, sendToBot, openBot } from './lib/bots.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -202,7 +202,7 @@ function bgEnv() {
   return env;
 }
 
-// cmd overrides what runs ({ bin, args, env }): a bot's turn is `bl bot chat NAME`, with the bot's own flags (lib/bots.js).
+// cmd overrides what runs ({ bin, args, env, input: text for its stdin }): a bot's turn is `bl bot chat NAME`, with the bot's own flags (lib/bots.js).
 function startBackground(meta, prompt, onExit, cmd = null) {
   const dir = meta.cwd && fs.existsSync(meta.cwd) ? meta.cwd : HOME;
   const [bin, args] = cmd ? [cmd.bin, cmd.args] : backgroundArgs(meta, prompt);
@@ -211,8 +211,9 @@ function startBackground(meta, prompt, onExit, cmd = null) {
   const fd = fs.openSync(log, 'a');
   fs.writeSync(fd, `# chito background send ${new Date().toISOString()}\n# cwd: ${dir}\n# ${[bin, ...args.slice(0, -1)].join(' ')} <message>\n\n`);
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd: dir, detached: true, stdio: ['ignore', fd, fd], env: cmd?.env || bgEnv() });
+    const child = spawn(bin, args, { cwd: dir, detached: true, stdio: [cmd?.input != null ? 'pipe' : 'ignore', fd, fd], env: cmd?.env || bgEnv() });
     fs.closeSync(fd);
+    if (cmd?.input != null) { child.stdin.on('error', () => { }); child.stdin.end(cmd.input); }
     child.once('error', e => { bgRuns.delete(meta.id); reject(new Error(`could not start ${bin}: ${e.message}`)); });
     child.once('spawn', () => {
       bgRuns.set(meta.id, { pid: child.pid, startedAt: new Date().toISOString(), log, harness: meta.source || 'claude' });
@@ -599,6 +600,13 @@ const server = http.createServer(async (req, res) => {
           ticket = typeof b.ticket === 'string' && KEY_RE.test(b.ticket) ? b.ticket : null;   // a handoff answer for this ticket
         } catch { return send(res, 400, { error: 'bad body' }); }
         if (!text) return send(res, 400, { error: 'empty message' });
+        // A bot's session only runs with the bot's own flags and claim (lib/bots.js), never chito's generic resume.
+        const bot = meta.source ? null : await botOfSession(id).catch(() => null);
+        if (bot) {
+          if (!bot.current) return send(res, 409, { error: `This is an older session of bot ${bot.name}; talk to it on /org/${bot.name}` });
+          const r = await sendToBot(BOT_DEPS, bot.name, text);
+          return send(res, r.status, r.body);
+        }
         if (bgRuns.has(id)) return send(res, 409, { error: `A background send is still running (pid ${bgRuns.get(id).pid}); wait for it to finish` });
         // A live Claude session gets the message headlessly: its hooks hand it over on the next tool call and it answers
         // with `bl msg reply`, shown in chito. A daemon's `claude -p` worker has no terminal, so this is the only way in.
@@ -638,6 +646,12 @@ const server = http.createServer(async (req, res) => {
       if (m[2]) {
         // Custom header forces a CORS preflight, so other sites can't trigger this.
         if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+        const bot = meta.source ? null : await botOfSession(id).catch(() => null);
+        if (bot) {   // bl bot open NAME (its flags, its env), never a plain claude --resume
+          if (!bot.current) return send(res, 409, { error: `This is an older session of bot ${bot.name}; open the bot from /org/${bot.name}` });
+          const r = await openBot(BOT_DEPS, bot.name);
+          return send(res, r.status, r.body);
+        }
         const cmd = resumeCommand(meta);
         const existing = meta.source ? null : await focusExisting(id);
         if (existing?.state === 'focused') return send(res, 200, { ok: true, action: 'focused', terminal: TERMINAL, ...existing });

@@ -13,7 +13,10 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 export const orgPath = name => `/org${name ? '/' + encodeURIComponent(name) : ''}`;
 export function parseOrgPath(p) {
   const m = p.match(/^\/org(?:\/([^/]+))?\/?$/);
-  return m ? { org: true, bot: m[1] ? decodeURIComponent(m[1]).toLowerCase() : null } : null;
+  if (!m) return null;
+  let bot = null;
+  try { bot = m[1] ? decodeURIComponent(m[1]).toLowerCase() : null; } catch { bot = m[1].toLowerCase(); }   // a malformed %-escape: no such bot
+  return { org: true, bot };
 }
 
 // ---- data: the cards (every 10 s while shown; the board re-renders only when the answer changed) ----
@@ -184,7 +187,7 @@ function makePane(K, name) {
 
   p.load = () => {
     if (p.loading || Date.now() - p.at < 2500) return;
-    p.loading = fetch(`/api/bots/${encodeURIComponent(name)}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(d => { p.at = Date.now(); if (d) p.render(d); })
+    p.loading = fetch(`/api/bots/${encodeURIComponent(name)}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))).then(d => { p.at = Date.now(); p.render(d); })
       .catch(() => { p.at = Date.now(); clearTimeout(p.timer); if (p.el.isConnected) p.timer = setTimeout(p.load, 10000); }).finally(() => { p.loading = null; });
   };
   p.render = d => {
