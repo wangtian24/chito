@@ -223,6 +223,8 @@ def _tokens(out):
 
 def start(c, bot, quiet=False):
     """A fresh headless session seeded with `bot seed`. The previous session ends; the new one becomes current."""
+    if bot["status"] == "thinking" and (bot["updated"] or "") > B.later(-START_TIMEOUT // 60 - 1):
+        B.die(f"bot {bot['name']} is already thinking (one headless run per bot at a time)")
     home = write_home(c, bot)
     sid = str(uuid.uuid4())
     prompt = seed(c, bot)
