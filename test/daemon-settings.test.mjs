@@ -1,0 +1,21 @@
+// Settings → Daemon only ever runs `bl config global` with a listed key and value, or `bl daemon pause|resume`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { daemonSettingArgs } from '../lib/daemon-settings.js';
+
+test('allowed settings map to bl config global', () => {
+  assert.deepEqual(daemonSettingArgs({ key: 'daemon_max_parallel', value: 6 }), ['config', 'global', 'daemon_max_parallel', '6']);
+  assert.deepEqual(daemonSettingArgs({ key: 'review', value: 'pr' }), ['config', 'global', 'review', 'pr']);
+  assert.deepEqual(daemonSettingArgs({ key: 'brief_humans', value: 'false' }), ['config', 'global', 'brief_humans', 'false']);
+});
+
+test('pause and resume go through bl daemon', () => {
+  assert.deepEqual(daemonSettingArgs({ key: 'daemon_enabled', value: false }), ['daemon', 'pause']);
+  assert.deepEqual(daemonSettingArgs({ key: 'daemon_enabled', value: true }), ['daemon', 'resume']);
+});
+
+test('anything else is refused', () => {
+  for (const b of [{ key: 'worker_cmd', value: 'rm -rf /' }, { key: 'daemon_max_parallel', value: 99 }, { key: 'model', value: 'gpt' },
+    { key: '__proto__', value: '1' }, { key: 'toString', value: '1' }, { key: 'daemon_enabled', value: 'maybe' }, null, {}])
+    assert.equal(daemonSettingArgs(b), null, JSON.stringify(b));
+});

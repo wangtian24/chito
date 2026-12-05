@@ -642,6 +642,24 @@ function lifecycleButtons(p, compact) {
 }
 
 
+// A cog by daemon facts: opens Settings → Daemon (app.js handles [data-settings]); a plain link for new tabs.
+function daemonCog() {
+  const a = el('a', 'bl-cog');
+  a.href = '/settings/daemon';
+  a.dataset.settings = 'daemon';
+  a.title = tr('Daemon settings');
+  a.setAttribute('aria-label', tr('Daemon settings'));
+  a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  // Open the panel over the page as it is (no reload); modifier clicks still open the link in a new tab.
+  a.addEventListener('click', e => {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    document.dispatchEvent(new CustomEvent('chito:settings', { detail: 'daemon' }));
+  });
+  return a;
+}
+
 // The daemon as part of the page's summary line: a dot, its state, what it's doing, and Pause/Resume as a link.
 // Heartbeat and the parallel cap are in the tooltip. A usage-limit pause still gets its own notice (daemonQuota).
 function daemonInline() {
@@ -661,6 +679,7 @@ function daemonInline() {
       { title: d.enabled ? tr('Workers already running finish; nothing new starts') : tr('Resume daemon') });
     b.classList.add('bl-daemon-link'); wrap.append(b);
   } else { const hint = el('span', 'bl-daemon-hint'); hint.append(tr('Start it with '), el('code', null, 'bl daemon install')); wrap.append(hint); }
+  wrap.append(daemonCog());
   return wrap;
 }
 function daemonQuota() {
@@ -791,6 +810,7 @@ function execLine(p, compact) {
     const d = bl.data.daemon;
     const n = (ex.workers || []).length;
     box.append(el('span', null, !d?.alive ? tr('Daemon not running') : !d.enabled ? tr('Daemon paused') : n ? tr('{n} working', { n }) : tr('Idle')));
+    if (!compact) box.append(daemonCog());
     if (!d?.alive || !d?.enabled) box.classList.add('warn');
     return box;
   }
@@ -853,7 +873,13 @@ function resultLine(t) {
     try { const x = new URL(u); label = /arti\./.test(x.host) ? tr('doc: {slug}', { slug: x.pathname.split('/')[2] || x.host }) : x.host.replace(/^www\./, ''); } catch { continue; }
     if (/^localhost|^127\./.test(label)) continue;
     const a = el('a', 'bl-res-link', label); a.href = u; a.target = '_blank'; a.rel = 'noopener'; a.title = u;
-    a.addEventListener('click', e => e.stopPropagation());
+    // Open the panel over the page as it is (no reload); modifier clicks still open the link in a new tab.
+  a.addEventListener('click', e => {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    document.dispatchEvent(new CustomEvent('chito:settings', { detail: 'daemon' }));
+  });
     links.push(a);
     if (links.length >= 2) break;
   }
@@ -880,7 +906,13 @@ function prChips(t, max = 3) {
     a.title = `${pr.repo || ''} #${pr.number}${gh?.title ? ' · ' + gh.title : ''} · ${PR_STATE[st] || st.toLowerCase()}`;
     a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/></svg>';
     a.append(el('span', 'num', `#${pr.number}`));
-    a.addEventListener('click', e => e.stopPropagation());
+    // Open the panel over the page as it is (no reload); modifier clicks still open the link in a new tab.
+  a.addEventListener('click', e => {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    document.dispatchEvent(new CustomEvent('chito:settings', { detail: 'daemon' }));
+  });
     out.push(a);
   }
   if ((t.prs || []).length > max) out.push(el('span', 'num bl-pr-more', `+${t.prs.length - max}`));
@@ -2164,7 +2196,7 @@ function renderFactoryTab(root, all) {
     fxGauge(tr('Tokens / min'), rates ? fmtTok(Math.round(rates.tok)) : '…', rates ? tr('last {n} min', { n: Math.min(5, rates.mins) }) : tr('warming up'), rates ? sparkline(rates.spark) : null),
     fxGauge(tr('Spend / min'), rates ? fmtUsd(rates.usd) : '…', rates ? tr('{v} / hour', { v: fmtUsd(rates.usd * 60) }) : tr('warming up')),
     fxGauge(tr('On the floor now'), fmtUsd(spent), tr('{n} tokens', { n: fmtTok(toks) })),
-    fxGauge(tr('Runs today'), String(d.daemon?.runsToday ?? '–'), d.daemon?.alive ? (d.daemon.enabled ? tr('daemon running') : tr('daemon paused')) : tr('daemon down')));
+    fxGauge(tr('Runs today'), String(d.daemon?.runsToday ?? '–'), d.daemon?.alive ? (d.daemon.enabled ? tr('daemon running') : tr('daemon paused')) : tr('daemon down'), daemonCog()));
   root.append(top);
   // Full screen: the whole page goes full screen (the tab re-renders every 10 s, so its own nodes can't hold it)
   // and body.fx-full hides everything but the factory. Esc leaves it as usual.

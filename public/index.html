@@ -7,7 +7,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&family=Host+Grotesk:wght@400;500;600;700;800&family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Epilogue:wght@400;500;600;700;800&family=Schibsted+Grotesk:wght@500;600;700;800&family=Instrument+Sans:wght@400;500;600&family=DM+Mono:wght@400;500&family=Mona+Sans:wght@400;500;600;700;800&family=Geist:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&family=Host+Grotesk:wght@400;500;600;700;800&family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Epilogue:wght@400;500;600;700;800&family=Schibsted+Grotesk:wght@500;600;700;800&family=Instrument+Sans:wght@400;500;600&family=DM+Mono:wght@400;500&family=Mona+Sans:wght@400;500;600;700;800&family=Geist:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500&family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script>
     (function () {
       // One-time move of settings saved under the old name (cito.*).
@@ -20,6 +20,7 @@
       var ok = ["slate", "ink", "sage", "console", "midnight", "plum"], t = "slate";
       try { var v = JSON.parse(localStorage.getItem("chito.theme")); if (ok.indexOf(v) >= 0) t = v; } catch (e) {}
       document.documentElement.dataset.theme = t;
+      try { var f = JSON.parse(localStorage.getItem("chito.font")); if (["inter", "plex", "figtree"].indexOf(f) >= 0) document.documentElement.dataset.font = f; } catch (e) {}
     })();
   </script>
   <link rel="stylesheet" href="/style.css">
@@ -154,46 +155,14 @@
     </main>
   </div>
 
-  <div class="modal" id="settings" hidden>
-    <div class="modal-card settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div class="modal" id="keys-help" hidden>
+    <div class="modal-card keys-card" role="dialog" aria-modal="true" aria-labelledby="keys-title">
       <div class="settings-head">
-        <h2 id="settings-title" data-i18n>Settings</h2>
-        <button class="btn icon" id="settings-close" title="Close (Esc)" aria-label="Close" data-i18n-attr="title aria-label"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <h2 id="keys-title" data-i18n>Keyboard shortcuts</h2>
+        <button class="btn icon" id="keys-close" title="Close (Esc)" aria-label="Close" data-i18n-attr="title aria-label"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
-      <div class="tabs" role="tablist">
-        <button class="tab" role="tab" data-tab="appearance" data-i18n>Appearance</button>
-        <button class="tab" role="tab" data-tab="conversation" data-i18n>Conversation</button>
-        <button class="tab" role="tab" data-tab="work-orders" data-i18n>Work orders</button>
-        <button class="tab" role="tab" data-tab="keyboard" data-i18n>Keyboard</button>
-        <button class="tab" role="tab" data-tab="about" data-i18n>About</button>
-      </div>
-      <section class="tabpanel" data-panel="appearance" role="tabpanel">
-        <div class="opt-row">
-          <div class="opt-label"><b data-i18n>Language</b><span data-i18n>Menus and labels only</span></div>
-          <div class="seg" role="radiogroup" id="lang-switch" aria-label="Language" data-i18n-attr="aria-label"><button type="button" data-lang="en" lang="en">English</button><button type="button" data-lang="zh" lang="zh-CN">中文</button></div>
-        </div>
-        <p class="panel-note" data-i18n>Pick a preset: three light, three dark.</p>
-        <div class="presets" id="presets" role="radiogroup" aria-label="Appearance preset" data-i18n-attr="aria-label"></div>
-      </section>
-      <section class="tabpanel" data-panel="conversation" role="tabpanel" hidden>
-        <div class="opt-row">
-          <div class="opt-label"><b data-i18n>Work before answers</b><span data-i18n>Notes, thinking and tools before each turn's final text</span></div>
-          <div class="seg" role="radiogroup" data-opt="work"><button data-v="hide" data-i18n>Hidden</button><button data-v="show" data-i18n>Shown</button></div>
-        </div>
-        <div class="opt-row">
-          <div class="opt-label"><b data-i18n>Tool calls</b><span data-i18n>When work is shown</span></div>
-          <div class="seg" role="radiogroup" data-opt="tools"><button data-v="none" data-i18n>Off</button><button data-v="count" data-i18n>Counts</button><button data-v="full" data-i18n>Details</button></div>
-        </div>
-        <div class="opt-row">
-          <div class="opt-label"><b data-i18n>Headless runs</b><span data-i18n>Sessions that scripts, backlog workers and AHS agents ran with claude -p, in folders outside your home</span></div>
-          <div class="seg" role="radiogroup" data-opt="agents"><button data-v="hide" data-i18n>Hidden</button><button data-v="show" data-i18n>Shown</button></div>
-        </div>
-      </section>
-      <section class="tabpanel" data-panel="work-orders" role="tabpanel" hidden>
-        <p class="panel-note" data-i18n>Post a request in Slack and walk away: chito checks the channel, files tickets and notes, links them in the thread, and replies there as they move.</p>
-        <div id="wo-panel"></div>
-      </section>
-      <section class="tabpanel" data-panel="keyboard" role="tabpanel" hidden>
+      <div class="keys-body">
+      
   <div class="keys">
         <div data-i18n-html="&lt;kbd&gt;/&lt;/kbd&gt; or &lt;kbd&gt;⌘K&lt;/kbd&gt;"><kbd>/</kbd> or <kbd>⌘K</kbd></div><div data-i18n>Search</div>
         <div><kbd>j</kbd> <kbd>k</kbd></div><div data-i18n>Next / previous session</div>
@@ -220,8 +189,61 @@
         <div><kbd>←</kbd> <kbd>→</kbd></div><div data-i18n>Projects: step through Waiting on you (or the ticket table) in the side panel</div>
         <div><kbd>f</kbd></div><div data-i18n>Pin or unpin this session (or drag sessions into Pinned)</div>
         <div><kbd>,</kbd></div><div data-i18n>Settings</div>
+        <div><kbd>?</kbd></div><div data-i18n>Keyboard shortcuts</div>
       </div>
       <p class="panel-note" style="margin-top: var(--space-md)" data-i18n-html="Search matches title first, then project and first prompt. Use &lt;code&gt;p:name&lt;/code&gt; to filter by project.">Search matches title first, then project and first prompt. Use <code>p:name</code> to filter by project.</p>
+      
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="settings" hidden>
+    <div class="modal-card settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="settings-head">
+        <h2 id="settings-title" data-i18n>Settings</h2>
+        <button class="btn icon" id="settings-link" title="Copy a link to this tab" aria-label="Copy a link to this tab" data-i18n-attr="title aria-label"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg></button>
+        <button class="btn icon" id="settings-close" title="Close (Esc)" aria-label="Close" data-i18n-attr="title aria-label"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-tab="appearance" data-i18n>Appearance</button>
+        <button class="tab" role="tab" data-tab="conversation" data-i18n>Conversation</button>
+        <button class="tab" role="tab" data-tab="daemon" data-i18n>Daemon</button>
+        <button class="tab" role="tab" data-tab="work-orders" data-i18n>Work orders</button>
+        <button class="tab" role="tab" data-tab="about" data-i18n>About</button>
+      </div>
+      <section class="tabpanel" data-panel="appearance" role="tabpanel">
+        <div class="opt-row">
+          <div class="opt-label"><b data-i18n>Language</b><span data-i18n>Menus and labels only</span></div>
+          <div class="seg" role="radiogroup" id="lang-switch" aria-label="Language" data-i18n-attr="aria-label"><button type="button" data-lang="en" lang="en">English</button><button type="button" data-lang="zh" lang="zh-CN">中文</button></div>
+        </div>
+        <div class="opt-row">
+          <div class="opt-label"><b data-i18n>Font</b><span data-i18n>Preset keeps each look's own font</span></div>
+          <div class="seg" role="radiogroup" id="font-switch" aria-label="Font" data-i18n-attr="aria-label"><button type="button" data-font="" data-i18n>Preset</button><button type="button" data-font="inter" style="font-family: Inter">Inter</button><button type="button" data-font="plex" style="font-family: 'IBM Plex Sans'">IBM Plex Sans</button><button type="button" data-font="figtree" style="font-family: Figtree">Figtree</button></div>
+        </div>
+        <p class="panel-note" data-i18n>Pick a preset: three light, three dark.</p>
+        <div class="presets" id="presets" role="radiogroup" aria-label="Appearance preset" data-i18n-attr="aria-label"></div>
+      </section>
+      <section class="tabpanel" data-panel="conversation" role="tabpanel" hidden>
+        <div class="opt-row">
+          <div class="opt-label"><b data-i18n>Work before answers</b><span data-i18n>Notes, thinking and tools before each turn's final text</span></div>
+          <div class="seg" role="radiogroup" data-opt="work"><button data-v="hide" data-i18n>Hidden</button><button data-v="show" data-i18n>Shown</button></div>
+        </div>
+        <div class="opt-row">
+          <div class="opt-label"><b data-i18n>Tool calls</b><span data-i18n>When work is shown</span></div>
+          <div class="seg" role="radiogroup" data-opt="tools"><button data-v="none" data-i18n>Off</button><button data-v="count" data-i18n>Counts</button><button data-v="full" data-i18n>Details</button></div>
+        </div>
+        <div class="opt-row">
+          <div class="opt-label"><b data-i18n>Headless runs</b><span data-i18n>Sessions that scripts, backlog workers and AHS agents ran with claude -p, in folders outside your home</span></div>
+          <div class="seg" role="radiogroup" data-opt="agents"><button data-v="hide" data-i18n>Hidden</button><button data-v="show" data-i18n>Shown</button></div>
+        </div>
+      </section>
+      <section class="tabpanel" data-panel="daemon" role="tabpanel" hidden>
+        <p class="panel-note" data-i18n>The daemon runs in the background and starts a worker for each ready ticket of the projects it executes. These settings apply to every project; a project can set its own model and parallel cap.</p>
+        <div id="dm-panel"></div>
+      </section>
+      <section class="tabpanel" data-panel="work-orders" role="tabpanel" hidden>
+        <p class="panel-note" data-i18n>Post a request in Slack and walk away: chito checks the channel, files tickets and notes, links them in the thread, and replies there as they move.</p>
+        <div id="wo-panel"></div>
       </section>
       <section class="tabpanel about" data-panel="about" role="tabpanel" hidden>
         <div class="about-head">
@@ -233,8 +255,8 @@
           </svg>
           <div><b>chito</b><span data-i18n>Version 0.1.0</span></div>
         </div>
-        <p data-i18n-html="A simple web UI for Claude Code, Pi, and Codex. It lists the sessions on this machine, shows each one as a conversation, gives every session and message a permalink, and reopens a session in your terminal.">A simple web UI for Claude Code, Pi, and Codex. It lists the sessions on this machine, shows each one as a conversation, gives every session and message a permalink, and reopens a session in your terminal.</p>
-        <p data-i18n-html="It runs locally and reads transcripts from each CLI&#39;s session directory. Nothing is sent anywhere.">It runs locally and reads transcripts from each CLI's session directory. Nothing is sent anywhere.</p>
+        <p data-i18n>Project management for a team of AI coding agents. You plan the work as projects and tickets; chito runs Claude Code, Codex and Pi agents through them in dependency order and in parallel, each in its own worktree, and brings back only what needs you: decisions, handoffs and demos to accept.</p>
+        <p data-i18n>Every agent session is kept as a conversation you can read, link to, message or reopen in your terminal. It all runs on this machine.</p>
         <p data-i18n-html="chito is open source and public under the MIT license. Code, issues and changes live at &lt;a href=&quot;https://github.com/wangtian24/chito&quot; target=&quot;_blank&quot; rel=&quot;noopener&quot;&gt;github.com/wangtian24/chito&lt;/a&gt;.">chito is open source and public under the MIT license. Code, issues and changes live at <a href="https://github.com/wangtian24/chito" target="_blank" rel="noopener">github.com/wangtian24/chito</a>.</p>
       </section>
     </div>

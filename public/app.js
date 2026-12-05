@@ -5,6 +5,7 @@ import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
 import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath, resetSchedules, closeScheduleReport, hideScheduleReport } from '/schedules.js';
 import { load as loadWorkOrders } from '/work-orders.js';
+import { load as loadDaemonSettings } from '/daemon-settings.js';
 import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel } from '/backlog.js';
 
 marked.setOptions({ gfm: true, breaks: false });
@@ -1381,6 +1382,8 @@ function setToolMode(m) {
 function syncSettings() {
   const cur = document.documentElement.dataset.theme;
   document.querySelectorAll('#presets .preset').forEach(b => b.setAttribute('aria-checked', String(b.dataset.preset === cur)));
+  const font = document.documentElement.dataset.font || '';
+  document.querySelectorAll('#font-switch button').forEach(b => { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(b.dataset.font === font)); });
   const val = { work: state.workMode, tools: state.toolMode, agents: state.showAgents ? 'show' : 'hide' };
   document.querySelectorAll('#settings .seg[data-opt]').forEach(seg => seg.querySelectorAll('button').forEach(b => {
     b.setAttribute('role', 'radio');
@@ -1392,17 +1395,37 @@ function showTab(name) {
   document.querySelectorAll('#settings .tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
   document.querySelectorAll('#settings .tabpanel').forEach(p => { p.hidden = p.dataset.panel !== name; });
   store.set('settingsTab', name);
+  // The address bar carries the open tab (?settings=daemon), so the page as it stands is a permalink.
+  const url = new URL(location.href);
+  if (url.searchParams.get('settings') !== name) { url.searchParams.set('settings', name); history.replaceState(history.state, '', url); }
   if (name === 'work-orders') loadWorkOrders();
+  if (name === 'daemon') loadDaemonSettings();
 }
 
+const SETTINGS_TABS = ['appearance', 'conversation', 'daemon', 'work-orders', 'about'];
 function openSettings(tab) {
+  $('#keys-help').hidden = true;
   $('#settings').hidden = false;
   syncSettings();
-  showTab(tab || store.get('settingsTab', 'appearance'));
-  $('#settings .tab[aria-selected="true"]')?.focus();
+  const saved = store.get('settingsTab', 'appearance');
+  showTab(SETTINGS_TABS.includes(tab) ? tab : SETTINGS_TABS.includes(saved) ? saved : 'appearance');
+  $('#settings .tab[aria-selected="true"]')?.focus({ focusVisible: false });
 }
 
-function closeSettings() { $('#settings').hidden = true; }
+function closeSettings() {
+  $('#settings').hidden = true;
+  const url = new URL(location.href);
+  if (url.searchParams.has('settings')) { url.searchParams.delete('settings'); history.replaceState(history.state, '', url); }
+}
+function openKeys() { closeSettings(); $('#keys-help').hidden = false; $('#keys-close').focus({ focusVisible: false }); }
+function closeKeys() { $('#keys-help').hidden = true; }
+
+const FONTS = ['inter', 'plex', 'figtree'];
+function setFont(f) {
+  if (FONTS.includes(f)) document.documentElement.dataset.font = f; else delete document.documentElement.dataset.font;
+  store.set('font', FONTS.includes(f) ? f : null);
+  syncSettings();
+}
 
 // ---------- keyboard ----------
 const chord = makeChords({
@@ -1413,6 +1436,10 @@ const chord = makeChords({
 document.addEventListener('keydown', e => {
   const inSearch = document.activeElement === $('#q');
   const settingsOpen = !$('#settings').hidden;
+  if (!$('#keys-help').hidden) {
+    if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); closeKeys(); }
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
   if (e.key === 'Escape') {
     if ((state.view === 'backlog' || state.view === 'deploy' || state.view === 'schedules') && !settingsOpen && (closeDrawer() || closeScheduleReport())) return;
@@ -1423,8 +1450,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (settingsOpen) {
-    const tabs = ['appearance', 'conversation', 'work-orders', 'keyboard', 'about'];
-    if (['1', '2', '3', '4', '5'].includes(e.key)) { e.preventDefault(); showTab(tabs[Number(e.key) - 1]); }
+    if (e.target.closest('input, textarea')) return;
+    if (['1', '2', '3', '4', '5'].includes(e.key)) { e.preventDefault(); showTab(SETTINGS_TABS[Number(e.key) - 1]); }
     return;
   }
   if (inSearch) {
@@ -1448,7 +1475,7 @@ document.addEventListener('keydown', e => {
   const convo = $('#convo');
   const keys = {
     '/': () => { const box = state.view === 'artifacts' ? $('#bq') : state.view === 'backlog' ? ($('#blq') || $('#q')) : $('#q'); box.focus(); box.select(); },
-    '?': () => openSettings('keyboard'),
+    '?': () => openKeys(),
     ',': () => openSettings(),
     P: () => { const path = state.view === 'artifacts' ? '/catchup' : '/artifacts'; history.pushState({}, '', path); route(); },
     B: () => { const path = state.view === 'backlog' ? '/catchup' : '/projects'; history.pushState({}, '', path); route(); },
@@ -1499,7 +1526,7 @@ $('#q').addEventListener('input', () => {
 });
 $('#f-source').value = state.source;
 $('#f-source').addEventListener('change', e => { state.source = e.target.value; store.set('source', state.source); applyFilter(); });
-$('#help-btn').addEventListener('click', () => openSettings('keyboard'));
+$('#help-btn').addEventListener('click', () => openKeys());
 $('#b-settings').addEventListener('click', () => openSettings());
 // The sidebar folds to a strip: the logo, one icon per view with its count in the corner, and settings.
 // A click on a view icon goes there; a click anywhere else on the strip opens the sidebar again.
@@ -1531,6 +1558,22 @@ $('#catchup-link').addEventListener('click', e => {
   route();
 });
 $('#settings-close').addEventListener('click', closeSettings);
+$('#settings-link').addEventListener('click', () => {
+  const tab = $('#settings .tab[aria-selected="true"]')?.dataset.tab || 'appearance';
+  copy(`${location.origin}/settings/${tab}`, t('settings link'));
+});
+$('#keys-close').addEventListener('click', closeKeys);
+$('#keys-help').addEventListener('click', e => { if (e.target.id === 'keys-help') closeKeys(); });
+document.querySelectorAll('#font-switch button').forEach(b => b.addEventListener('click', () => setFont(b.dataset.font)));
+// Links elsewhere in the app (the cog by the daemon on Projects) ask for a tab with a chito:settings event.
+document.addEventListener('chito:settings', e => openSettings(e.detail));
+// Back/forward replaces the URL; while the panel is open, put its tab back so the address stays a permalink.
+window.addEventListener('popstate', () => {
+  if ($('#settings').hidden) return;
+  const tab = $('#settings .tab[aria-selected="true"]')?.dataset.tab;
+  const url = new URL(location.href);
+  if (tab && url.searchParams.get('settings') !== tab) { url.searchParams.set('settings', tab); history.replaceState(history.state, '', url); }
+});
 $('#settings').addEventListener('click', e => { if (e.target.id === 'settings') closeSettings(); });
 document.querySelectorAll('#settings .tab').forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
 renderPresets();
@@ -1588,6 +1631,7 @@ const initialQ = new URL(location.href).searchParams.get('q');
 if (initialQ) $('#q').value = initialQ;
 await loadList();
 route();
+{ const st = new URL(location.href).searchParams.get('settings'); if (st) openSettings(st); }
 if (state.activeId) {
   const i = state.filtered.findIndex(s => s.id === state.activeId);
   if (i >= 0) { state.cursor = i; renderList(!!$('#q').value.trim()); }
