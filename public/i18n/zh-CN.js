@@ -11,6 +11,7 @@ export default {
   "{d}d {h}h": "{d}天{h}小时",
   "just now": "刚刚",
   "{rel} ago": "{rel}前",
+  "on {date}": "于 {date}",
   "now": "刚刚",
   "Copied {label}": "已复制{label}",
   "Copy failed": "复制失败",

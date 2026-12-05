@@ -77,7 +77,12 @@ function fmtDur(a, b) {
   return t('{d}d {h}h', { d: Math.floor(s / 86400), h: Math.round((s % 86400) / 3600) });
 }
 // fmtRel as a phrase: 'just now', '5m ago'.
-const fmtRelAgo = iso => { const r = fmtRel(iso); return r === 'now' ? t('just now') : t('{rel} ago', { rel: r }); };
+// Past a week fmtRel gives a date, which takes "on", not "ago" ("written on Nov 16", not "written Nov 16 ago").
+const fmtRelAgo = iso => {
+  const r = fmtRel(iso);
+  if (r === 'now') return t('just now');
+  return (Date.now() - new Date(iso)) / 1000 < 86400 * 7 ? t('{rel} ago', { rel: r }) : t('on {date}', { date: r });
+};
 // fmtRel for display: 'now' becomes the locale's word.
 const fmtRelShow = iso => { const r = fmtRel(iso); return r === 'now' ? t('now') : r; };
 const fmtNum = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
