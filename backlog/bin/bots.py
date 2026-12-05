@@ -11,12 +11,17 @@ Its home is ~/.backlog/bots/<name>/, whose CLAUDE.md holds the standing bot rule
   session ends and the new one becomes current
 - `bl bot open NAME`: exec `claude --resume <current>` in the home dir (starts one first if there is none)
 - `bl bot handoff [NAME] -m TEXT|-`: inside a bot session, store the handoff note on the current session row
+- `bl bot roll NAME`: roll now (a headless resume asks for the handoff, then a fresh seeded session); `bl bot roll --due`
+  rolls every bot whose transcript is over roll_tokens or older than roll_days and idle (the daemon runs it every few
+  minutes); `bl bot roll --check` shows sizes, ages and why each bot is or isn't due
 
 `backlog/bin/bot` is a thin entry: `bot X ...` = `bl bot X ...`. BL_CLAUDE_BIN overrides the claude binary (tests).
 Imported by `bl`, which calls bind(globals()). Stdlib only.
 """
+import calendar
 import json
 import os
+import time
 import re
 import subprocess
 import sys
@@ -55,10 +60,15 @@ ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "lo
                                               "milestone show")] + \
                 ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(git status:*)",
                  "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
-DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)",
+DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)",
                     "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
                     "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
 START_TIMEOUT = 900
+ROLL_IDLE_MINUTES = 15     # a transcript written this recently is a session in use: don't roll it
+ROLL_RETRY_MINUTES = 60    # after a failed roll, wait this long before the daemon tries the bot again
+HANDOFF_PROMPT = ("Your session is long, so it is rolling over: a fresh session will continue from your handoff note. "
+                  "Write it now with `bot handoff - <<'EOF'` ... `EOF`: open threads, decisions, promises, who waits on what, "
+                  "anything your next session must know that live status (`bl team status`) won't show. Then reply 'done' and stop.")
 
 
 def bind(g):
@@ -220,12 +230,21 @@ def bot_env(bot):
     return env
 
 
-def start(c, bot, quiet=False):
+def claim(c, bot):
+    """Atomically mark the bot thinking: one headless run per bot at a time (a stale claim expires). False if taken."""
+    with B.tx(c):
+        return c.execute("UPDATE bots SET status='thinking', updated=? WHERE name=? AND (status!='thinking' OR updated<=?)",
+                         (B.now(), bot["name"], B.later(-START_TIMEOUT // 60 - 1))).rowcount > 0
+
+
+def unclaim(c, bot):
+    with B.tx(c):
+        c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=? AND status='thinking'", (B.now(), bot["name"]))
+
+
+def start(c, bot, quiet=False, claimed=False):
     """A fresh headless session seeded with `bot seed`. The previous session ends; the new one becomes current."""
-    with B.tx(c):   # claim the bot atomically: one headless run per bot at a time (a stale claim expires)
-        n = c.execute("UPDATE bots SET status='thinking', updated=? WHERE name=? AND (status!='thinking' OR updated<=?)",
-                      (B.now(), bot["name"], B.later(-START_TIMEOUT // 60 - 1))).rowcount
-    if not n:
+    if not claimed and not claim(c, bot):
         B.die(f"bot {bot['name']} is already thinking (one headless run per bot at a time)")
     done = False
     try:
@@ -240,8 +259,7 @@ def start(c, bot, quiet=False):
         done = True
     finally:
         if not done:   # failure, Ctrl-C or kill: the bot is as it was
-            with B.tx(c):
-                c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=?", (B.now(), bot["name"]))
+            unclaim(c, bot)
     return sid
 
 
@@ -269,6 +287,189 @@ def _record(c, bot, cmd, r, sid, quiet=False):
 
 def open_cmd(bot):
     return [claude_bin(), "--resume", bot["current_session"], *session_flags(bot)]
+
+
+# ---------------------------------------------------------------- rolling (design §3)
+def projects_dir():
+    return Path(os.environ.get("BL_CLAUDE_PROJECTS") or Path.home() / ".claude" / "projects")
+
+
+def transcript(sid):
+    """The session's transcript: ~/.claude/projects/<slug of its cwd>/<sid>.jsonl (found by name, whatever the slug)."""
+    if not sid:
+        return None
+    hits = sorted(projects_dir().glob(f"*/{sid}.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return hits[0] if hits else None
+
+
+def transcript_tokens(path):
+    """The session's context size: the usage of its last assistant turn (input + cache + output tokens, which is what
+    the next turn carries; after an auto-compaction it drops), else bytes/4 when no turn reports usage."""
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 2_000_000))
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    for ln in reversed(lines):
+        if b'"usage"' not in ln:
+            continue
+        try:
+            u = (json.loads(ln).get("message") or {}).get("usage")
+        except ValueError:
+            continue
+        if isinstance(u, dict):
+            n = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+            if n:
+                return n
+    return size // 4
+
+
+def live_pids(sid):
+    """Processes holding the session: a terminal `claude --resume <sid>`, a chito background send, a `bot open`."""
+    if not sid:
+        return []
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    me = {os.getpid(), os.getppid()}
+    return [int(ln.split(None, 1)[0]) for ln in out.splitlines()
+            if sid in ln and ln.strip() and int(ln.split(None, 1)[0]) not in me]
+
+
+def _age_days(ts):
+    try:
+        return (time.time() - calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))) / 86400   # bl times are UTC
+    except (TypeError, ValueError):
+        return None
+
+
+def roll_state(c, bot):
+    """Where a bot's current session stands: tokens, age, idle, and whether it is due (over a threshold and idle)."""
+    sid = bot["current_session"]
+    row = current_row(c, bot)
+    path = transcript(sid)
+    tokens = transcript_tokens(path)
+    age = _age_days(row["started"]) if row else None
+    busy = []
+    if bot["status"] in ("thinking", "terminal"):
+        busy.append(bot["status"])
+    pids = live_pids(sid)
+    if pids:
+        busy.append("live process " + ",".join(map(str, pids[:3])))
+    if path:
+        quiet = (time.time() - path.stat().st_mtime) / 60
+        if quiet < ROLL_IDLE_MINUTES:
+            busy.append(f"transcript written {int(quiet)} min ago")
+    over = []
+    if tokens is not None and tokens >= bot["roll_tokens"]:
+        over.append(f"{tokens} tokens >= {bot['roll_tokens']}")
+    if age is not None and age >= bot["roll_days"]:
+        over.append(f"{age:.1f} days >= {bot['roll_days']}")
+    failed = json.loads(bot["meta"] or "{}").get("roll_failed")
+    backoff = bool(failed and _age_days(failed) is not None and _age_days(failed) * 1440 < ROLL_RETRY_MINUTES)
+    return {"name": bot["name"], "session": sid, "transcript": str(path) if path else None, "tokens": tokens,
+            "age_days": round(age, 2) if age is not None else None, "over": over, "busy": busy, "backoff": backoff,
+            "due": bool(sid and over and not busy and not backoff)}
+
+
+def _set_meta(c, bot, **kv):
+    m = json.loads(bot_row(c, bot["name"])["meta"] or "{}")
+    m.update(kv)
+    m = {k: v for k, v in m.items() if v is not None}
+    c.execute("UPDATE bots SET meta=?, updated=? WHERE name=?", (json.dumps(m), B.now(), bot["name"]))
+
+
+def roll(c, bot, why="forced", force=False):
+    """Hand off and continue: a headless resume of the current session asks for `bot handoff`, then a fresh seeded
+    session (whose seed carries that note) becomes current; the old one stays in the chain, ended, with its size."""
+    name = bot["name"]
+    sid = bot["current_session"]
+    if not sid:
+        B.die(f"bot {name} has no session to roll (bot start {name})")
+    st = roll_state(c, bot)
+    held = [b for b in st["busy"] if not b.startswith("transcript")] if force else st["busy"]
+    if held:
+        B.die(f"bot {name} is busy ({'; '.join(held)}): not rolling" + ("" if force else " (--force ignores a recently written transcript)"))
+    if not claim(c, bot):
+        B.die(f"bot {name} is already thinking (one headless run per bot at a time)")
+    ok = False
+    try:
+        home = write_home(c, bot)
+        cmd = [claude_bin(), "--resume", sid, *session_flags(bot), "--output-format", "json", "-p", HANDOFF_PROMPT]
+        try:
+            r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            B.die(f"bot {name}: handoff turn failed: {e}")
+        out = {}
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        except (ValueError, IndexError):
+            pass
+        if r.returncode or out.get("is_error"):
+            B.die(f"bot {name}: handoff turn exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}")
+        old = c.execute("SELECT * FROM bot_sessions WHERE bot=? AND session_id=? ORDER BY id DESC LIMIT 1", (name, sid)).fetchone()
+        with B.tx(c):
+            if old and not (old["handoff"] or "").strip():   # it didn't run `bot handoff`: keep what it said instead
+                note = (out.get("result") or "").strip() or "(no handoff note was written)"
+                c.execute("UPDATE bot_sessions SET handoff=? WHERE id=?", ("(from the handoff turn's reply) " + note, old["id"]))
+            if old:
+                c.execute("UPDATE bot_sessions SET tokens=? WHERE id=?", (transcript_tokens(transcript(sid)) or st["tokens"], old["id"]))
+            B.event(c, "bot", body=f"bot {name}: rolling session {sid[:8]} ({why})")
+        new = start(c, bot_row(c, name), quiet=True, claimed=True)
+        with B.tx(c):
+            _set_meta(c, bot, roll_failed=None, roll_error=None, last_roll=B.now())
+        ok = True
+        print(f"bot {name}: rolled {sid[:8]} → {new[:8]} ({why})")
+        return new
+    finally:
+        if not ok:
+            unclaim(c, bot)
+            with B.tx(c):
+                _set_meta(c, bot, roll_failed=B.now())
+
+
+def roll_due(c, only_check=False):
+    """Every bot that is over a threshold and idle; roll them one by one (the daemon runs `bot roll --due`)."""
+    states = [roll_state(c, b) for b in c.execute("SELECT * FROM bots ORDER BY name").fetchall()]
+    if only_check:
+        return states
+    for s in states:
+        if s["due"]:
+            try:
+                roll(c, bot_row(c, s["name"]), why="; ".join(s["over"]))
+            except SystemExit:   # die() already said why; go on with the next bot
+                pass
+    return states
+
+
+ROLL_JOB = {"proc": None, "t0": 0.0, "last": 0.0}
+
+
+def daemon_tick(c, me, every_minutes):
+    """bl daemon: every few minutes, a detached `bl bot roll --due` (one at a time) if any bot exists."""
+    j = ROLL_JOB
+    if j["proc"] is not None:
+        if j["proc"].poll() is None:
+            return
+        j["proc"] = None
+    if time.monotonic() - j["last"] < every_minutes * 60:
+        return
+    j["last"] = time.monotonic()
+    try:
+        if not c.execute("SELECT 1 FROM bots WHERE current_session IS NOT NULL LIMIT 1").fetchone():
+            return
+        B.LOGS.mkdir(parents=True, exist_ok=True)
+        with open(B.LOGS / "bot-roll.log", "a") as f:
+            j["proc"] = subprocess.Popen([sys.executable, str(B.SELF), "bot", "roll", "--due"], cwd=str(B.HOME),
+                                         stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+    except Exception as e:   # never take the daemon down over a roll
+        print(f"[{B.now()}] bot roll check failed: {e}", flush=True)
 
 
 # ---------------------------------------------------------------- CLI: bl bot ... (and the `bot` entry)
@@ -366,6 +567,19 @@ def cmd_bot(a):
         c.close()
         os.chdir(home)
         os.execvpe(cmd[0], cmd, bot_env(b))
+    elif act == "roll":
+        if a.check or a.due:
+            states = roll_due(c, only_check=a.check)
+            if a.check:
+                B.out(a, states, "\n".join(
+                    f"{s['name']:12} {'DUE' if s['due'] else '-':4} {s['tokens'] if s['tokens'] is not None else '?':>8} tokens "
+                    f"{s['age_days'] if s['age_days'] is not None else '?':>6} days  "
+                    + "; ".join(s["over"] + [f"busy: {b}" for b in s["busy"]] + (["backing off after a failed roll"] if s["backoff"] else [])
+                                + ([] if s["session"] else ["no session"])) for s in states) or "(no bots)")
+            return
+        if not name:
+            B.die("usage: bot roll NAME [--force] | bot roll --due | bot roll --check")
+        roll(c, bot_row(c, name), why="bot roll " + name, force=a.force)
     elif act == "handoff":
         if name == "-":   # bot handoff - <<'EOF'
             name, a.message = "", "-"
@@ -388,10 +602,13 @@ def cmd_bot(a):
 
 def add_parser(P):
     p = P("bot", cmd_bot, help="bots: the CoS and team heads, each an identity with a rolling session (also: the `bot` command)")
-    p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "handoff"])
+    p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "handoff", "roll"])
     p.add_argument("name", nargs="?", help="bot name (handoff: optional inside a bot session)")
     p.add_argument("fields", nargs="*", help="set: field=value")
     p.add_argument("--role", choices=ROLES); p.add_argument("--team"); p.add_argument("--model", help="add: default sonnet")
     p.add_argument("-m", "--message", help="handoff: the note, or - for stdin (the default)")
+    p.add_argument("--due", action="store_true", help="roll: every bot over roll_tokens/roll_days and idle (what the daemon runs)")
+    p.add_argument("--check", action="store_true", help="roll: show each bot's size, age and whether it is due; roll nothing")
+    p.add_argument("--force", action="store_true", help="roll NAME: even if its transcript was written in the last few minutes")
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="open: print the command and cwd instead of running it")
     return p
