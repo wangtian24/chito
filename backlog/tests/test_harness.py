@@ -345,9 +345,14 @@ class TldrAndRepoScopeTest(HarnessTest):
         self.bl["cmd_report"](args(hide=True))
         store()   # a Regenerate of the same finish stays hidden
         self.assertTrue(meta()["wrapup"]["hidden"])
+        self.bl["set_wrapup"](self.c, "A", hidden="2026-12-01T12:00:00Z")   # hidden before the next wave finished
         self.c.execute("INSERT INTO tickets(key,project,title,state,finished,created,updated) VALUES('A-2','A','wave 2','done','2026-12-02T00:00:00Z','x','x')")
         store()   # a report for a new finish shows again
         self.assertNotIn("hidden", meta().get("wrapup") or {})
+        self.c.execute("INSERT INTO tickets(key,project,title,state,finished,created,updated) VALUES('A-3','A','wave 3','done','2026-12-03T00:00:00Z','x','x')")
+        self.bl["cmd_report"](args(hide=True))   # × on the "Writing…" row of this new finish
+        store()
+        self.assertTrue(meta()["wrapup"]["hidden"])
 
     def test_report_seen_until_a_new_finish(self):
         from types import SimpleNamespace

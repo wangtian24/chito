@@ -999,7 +999,8 @@ function markSeen(p, { render = true } = {}) {
   if (!r || r.seen_at) return;
   r.seen_at = new Date().toISOString();   // locally right away; the board reloads with bl's copy
   fetch('/api/backlog/action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ action: 'project-report-seen', key: p.key }) })
-    .then(() => render && loadBacklog({ fresh: true }).then(() => renderBacklog())).catch(() => { });
+    .then(res => { if (!res.ok) throw new Error(res.statusText); if (render) return loadBacklog({ fresh: true }).then(() => renderBacklog()); })
+    .catch(e => { delete r.seen_at; ctx.toast(tr('Failed: {error}', { error: e.message })); });
 }
 function hideBtn(p, cls = 'bl-report-x') {
   const b = el('button', cls, '×'); b.type = 'button';

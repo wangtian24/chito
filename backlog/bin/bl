@@ -2824,14 +2824,14 @@ def store_report(c, key, md, by, model=None, sig=None):
     meta["report"] = {"md": md.strip(), "tldr": report_tldr(md), "at": now(), "by": by, "model": model,
                       "sig": sig, "finished_at": fin[1] if fin else None}
     # Seen or hidden stays so for the same finish (a Regenerate); a report for a new finish shows again, marked new.
-    same = bool(prev) and prev.get("sig") == sig
+    same = bool(prev) and (prev.get("sig") == sig or sig is None)   # no finish now: nothing new to show
     if same and prev.get("seen_at"):
         meta["report"]["seen_at"] = prev["seen_at"]
     w = meta.pop("wrapup", None) or {}
     keep = {}
     if w.get("requested") and w["requested"] > (w.get("started") or ""):
         keep["requested"] = w["requested"]   # a Regenerate that came in while this one ran
-    if same and w.get("hidden"):
+    if w.get("hidden") and (same or (fin and w["hidden"] >= fin[1])):   # hidden for this finish (even while it was being written)
         keep["hidden"] = w["hidden"]
     if keep:
         meta["wrapup"] = keep
