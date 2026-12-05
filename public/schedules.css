@@ -8,7 +8,7 @@
 .sc-wrap { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: var(--space-2xl); align-items: start; }
 
 .sc-list { display: grid; gap: var(--space-2xs); position: sticky; top: 0; min-width: 0; }
-.sc-item { min-width: 0; display: grid; gap: 3px; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-ctl); color: var(--color-ink); text-decoration: none; }
+.sc-item { min-width: 0; display: grid; gap: 3px; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-box); color: var(--color-ink); text-decoration: none; }
 .sc-item:hover { background: var(--color-well); }
 .sc-item.on { background: var(--color-accent-wash); }
 .sc-item.off .sc-item-name, .sc-item.off .sc-item-when { color: var(--color-muted); }
@@ -66,7 +66,7 @@
 .sc-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: var(--space-xs) var(--space-lg); align-items: start; }
 .sc-label { font: 500 13px/32px var(--font-display); color: var(--color-ink-2); }
 .sc-note { grid-column: 2; font: 400 12.5px/1.4 var(--font-body); color: var(--color-muted); }
-.sc-form input, .sc-form textarea, .sc-form select { width: 100%; box-sizing: border-box; padding: 6px 9px; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-ctl); background: var(--color-sheet); color: var(--color-ink); font: 400 14px/1.45 var(--font-body); }
+.sc-form input, .sc-form textarea, .sc-form select { width: 100%; box-sizing: border-box; padding: 6px 9px; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-box); background: var(--color-sheet); color: var(--color-ink); font: 400 14px/1.45 var(--font-body); }
 .sc-form textarea { font: 400 13.5px/1.5 var(--font-mono); resize: vertical; }
 .sc-form input:focus-visible, .sc-form textarea:focus-visible, .sc-form select:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .sc-when { display: grid; gap: var(--space-sm); }
