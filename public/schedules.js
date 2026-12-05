@@ -25,7 +25,15 @@ function btn(label, ic, cls = 'btn') { const b = el('button', cls); if (ic) b.in
 let ctx = {};
 let data = null, error = null, timer = null, editing = null, busy = false, outputs = new Map(), confirmRm = null, specOpen = false;
 
-export function initSchedules(c) { ctx = c; load(); setInterval(() => { if (!document.hidden && !timer) load(); }, 5 * 60000); }
+export function initSchedules(c) {
+  ctx = c; load(); setInterval(() => { if (!document.hidden && !timer) load(); }, 5 * 60000);
+  // A click on the page behind the report panel closes it; a run row or dot swaps the report, and links and buttons do their own thing.
+  $('#schedules')?.addEventListener('click', e => {
+    if ($('#sc-report')?.hidden || !param('run')) return;
+    if (e.target.closest('a, button, input, select, textarea, summary, .sc-runs tr')) return;
+    closeReport();
+  });
+}
 export function startSchedulesPolling() { stopSchedulesPolling(); timer = setInterval(() => { if (!document.hidden && !editing) load(); }, 20000); }
 export function stopSchedulesPolling() { clearInterval(timer); timer = null; }
 export const isSchedulesPath = p => /^\/schedules(\/[^/]+)?\/?$/.test(p);
