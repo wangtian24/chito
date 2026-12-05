@@ -205,3 +205,46 @@ test('triage output: the last json block of the result', () => {
   assert.throws(() => wo.parseTriage(JSON.stringify({ result: 'no block' })), /no json/);
   assert.throws(() => wo.parseTriage(JSON.stringify({ is_error: true, result: 'quota' })), /quota/);
 });
+
+test('formatUpdates: a finished ticket says what it came to, from its tldr and result', async () => {
+  const { formatUpdates, brief } = await import('../lib/work-orders-slack.js');
+  const base = { key: 'P-1', project: 'P', title: 'Fix the legend', to: 'done' };
+  // Without a result: just the ticket line.
+  const bare = formatUpdates([base]);
+  assert.match(bare, /^\*Update\*\n• <[^>]+\|P-1>  Fix the legend  _done_$/);
+  // With a result only: it is the outcome, the PR url shortened.
+  const r1 = formatUpdates([{ ...base, result: 'Merged https://github.com/o/r/pull/12 (squash abc). The legend now wraps <long> names.' }]);
+  assert.match(r1, /\n>\*Outcome:\* Merged PR #12 \(squash abc\)\. The legend now wraps &lt;long&gt; names\.$/);
+  // With a tldr too: outcome first, then the work.
+  const r2 = formatUpdates([{ ...base, tldr: 'Nothing to do. Legends wrap now, live after the next deploy.', result: 'Merged https://github.com/o/r/pull/12. Changed legend.js.' }]);
+  assert.match(r2, />\*Outcome:\* Nothing to do\. Legends wrap now, live after the next deploy\.\n>\*Work:\* Merged PR #12\. Changed legend\.js\.$/);
+  assert.match(r2, /PR #12>/);   // the ticket line still links the PR
+  // Long text is cut at a sentence, tldr bullets joined.
+  assert.ok(brief('One. '.repeat(200)).length <= 300);
+  assert.equal(brief('- a\n- b'), 'a · b');
+  // Failed and canceled say why.
+  assert.match(formatUpdates([{ ...base, to: 'failed', result: 'FAILED: tests red on main' }]), />\*Why:\* tests red on main$/);
+  assert.match(formatUpdates([{ ...base, to: 'canceled', note: 'Moved to P-2.' }]), />\*Why:\* Moved to P-2\.$/);
+  assert.match(formatUpdates([{ ...base, to: 'needs_you', tldr: 'Pick a colour.' }]), />\*For you:\* Pick a colour\.$/);
+});
+
+test('All done sums up every ticket of the order, not only the last one to move', async () => {
+  const slack = fakeSlack();
+  const tickets = { 'Q-1': { state: 'todo', title: 'First', project: 'Q' }, 'Q-2': { state: 'todo', title: 'Second', project: 'Q' } };
+  const deps = { slack, states: async keys => Object.fromEntries(keys.filter(k => tickets[k]).map(k => [k, tickets[k]])),
+    triage: async () => ({ tickets: [{ key: 'Q-1' }, { key: 'Q-2' }], notes: [], links: [], summary: '' }) };
+  const ts = later(300);
+  slack.top.push({ ts, user: ME, text: 'two things' });
+  await wo.tick(deps);
+  tickets['Q-1'] = { ...tickets['Q-1'], state: 'done', result: 'Merged https://github.com/o/r/pull/1.', tldr: 'First is live.' };
+  await wo.tick(deps);
+  const first = slack.posts.at(-1);
+  assert.match(first.text, /^\*Update\*/); assert.match(first.text, /First is live\./); assert.equal(first.broadcast, false);
+  tickets['Q-2'] = { ...tickets['Q-2'], state: 'canceled', note: 'Not needed after Q-1.' };
+  await wo.tick(deps);
+  const last = slack.posts.at(-1);
+  assert.match(last.text, /^\*All done\* :tada:  _1 done, 1 canceled_/);
+  assert.match(last.text, /Q-1>  First  _done_.*\n>\*Outcome:\* First is live\.\n>\*Work:\* Merged PR #1\./s);
+  assert.match(last.text, /Q-2>  Second  _canceled_\n>\*Why:\* Not needed after Q-1\./);
+  assert.equal(last.broadcast, true);
+});
