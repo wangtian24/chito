@@ -1828,7 +1828,7 @@ body.fx-full .fx-chart { height: 220px; }
 .bl-compact-run > .bl-compact-row > .bl-summary-ic { display: block; width: 14px; height: 14px; min-width: 14px; color: var(--bl-done); }
 .bl-compact-summary .bl-summary-ic .ic { display: block; width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .bl-compact-summary .bl-compact-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 12.5px var(--font-body); color: var(--color-muted); }
-.bl-compact-run.bl-lane-summary { margin: 4px 0 0; grid-template-columns: 18px 0 minmax(0, 1fr) max-content 0; }
+.bl-compact-run.bl-lane-summary { margin: 4px 0 0; grid-template-columns: 18px 0 minmax(0, 1fr) max-content max-content; }
 .bl-lane-summary .bl-compact-why, .bl-lane-summary .bl-compact-exec { display: none; }
 .bl-modal-card.bl-report-modal { width: min(820px, 94vw); height: auto; max-height: 88vh; }
 .bl-report-modal .bl-modal-head .bl-report-regen { margin-left: auto; }
@@ -1836,6 +1836,13 @@ body.fx-full .fx-chart { height: 220px; }
 .bl-report-body { overflow: auto; padding: var(--space-md) var(--space-lg); }
 .bl-report-body .bl-report-md { max-width: none; border: 0; padding: 0; margin: 0; }
 .bl-ms-finished { text-decoration: none; }
+/* Hide (×) on every wrap-up report; a hidden one leaves only "Show wrap-up report" on the project page */
+.bl-report-x { justify-self: end; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 4px; background: transparent; color: var(--color-muted); font: 500 16px/1 var(--font-body); cursor: pointer; }
+.bl-report-x:hover { background: var(--color-well); color: var(--color-ink); }
+.bl-compact-summary .bl-report-x, .bl-ms-finished .bl-ms-x { opacity: .55; }
+.bl-compact-summary:hover .bl-report-x, .bl-ms-finished:hover .bl-ms-x { opacity: 1; }
+.bl-report-show { display: block; margin: var(--space-sm) 0; padding: 0; border: 0; background: none; color: var(--color-muted); font: 400 12.5px var(--font-body); text-decoration: underline; cursor: pointer; }
+.bl-report-show:hover { color: var(--color-ink); }
 
 /* Project typeahead in the Projects / Tickets search: a chip for the picked project and a list under the field. */
 .bl-ta-box { position: relative; }

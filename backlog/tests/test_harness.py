@@ -329,3 +329,17 @@ class TldrAndRepoScopeTest(HarnessTest):
         self.assertEqual(self.bl["project_cap"](self.c, "A"), 2)
         self.c.execute("UPDATE settings SET value='0' WHERE scope='project:A' AND key='max_parallel'")
         self.assertIsNone(self.bl["project_cap"](self.c, "A"))
+
+    def test_report_hide_until_shown_or_a_new_report(self):
+        from types import SimpleNamespace
+        meta = lambda: json.loads(self.c.execute("SELECT meta FROM projects WHERE key='A'").fetchone()[0] or "{}")
+        args = lambda **kw: SimpleNamespace(**{"key": "A", "prompt": False, "set": None, "request": False, "hide": False, "unhide": False,
+                                               "generate": False, "json": False, "by": "test", **kw})
+        self.bl["cmd_report"](args(hide=True))
+        self.assertTrue(meta()["wrapup"]["hidden"])
+        self.bl["cmd_report"](args(unhide=True))
+        self.assertNotIn("hidden", meta().get("wrapup") or {})
+        self.bl["cmd_report"](args(hide=True))
+        with self.bl["tx"](self.c):
+            self.bl["store_report"](self.c, "A", "## TL;DR\nnew", "test")
+        self.assertNotIn("hidden", meta().get("wrapup") or {})   # a new report shows again
