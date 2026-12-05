@@ -1392,7 +1392,8 @@ function tabBar(cur, counts) {
 
 function renderLanes(root) {
   const d = bl.data;
-  let projects = d.projects.filter(p => p.status !== 'archived');
+  // A schedule's run project lives on the Schedules tab, not among the projects.
+  let projects = d.projects.filter(p => p.status !== 'archived' && !p.meta?.schedule);
   let all = d.tickets;
   const running = all.filter(t => t.state === 'in_progress').length;
   const dis = dismissedMap();
@@ -2426,6 +2427,13 @@ function drawDrawer(box, t) {
     const rb = el('section', `bl-d-result${failed ? ' failed' : ''}`);
     rb.append(el('h4', 'bl-d-h', failed ? tr('Last failure') : tr('Result')), md(t.result));
     box.append(rb);
+  }
+  if (t.meta?.schedule) {   // a scheduled run: its report lives on the Schedules tab
+    const sp = `/schedules/${encodeURIComponent(t.meta.schedule)}?run=${encodeURIComponent(t.key)}`;
+    const a = el('a', 'bl-d-sched', t.meta.output ? tr('See its output on Schedules') : tr('One run of a schedule: see it on Schedules'));
+    a.href = sp;
+    a.addEventListener('click', e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); ctx.navigate(sp); });
+    box.append(a);
   }
   box.append(el('h4', 'bl-d-h', tr('Spec')));
   box.append(t.body ? md(t.body) : el('p', 'bl-d-empty', tr('No body. The title is the spec.')));

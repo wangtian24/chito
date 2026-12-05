@@ -116,6 +116,8 @@ The switch applies to newly started tickets; pause the project first if a run is
 
 For Pi or Codex projects in Auto mode, the daemon starts a `bl run` coordinator that follows the ticket DAG and launches each worker with its effective harness and model. Claude projects retain Claude orchestrator sessions. Human briefing sessions still use Claude. Chito links Pi and Codex worker transcripts to tickets when their saved prompt includes the ticket key.
 
+**Schedules: recurring jobs.** The **Schedules** tab (`/schedules`, `g s`) runs an agent on a timetable, like a daily report. A schedule is a cron line plus a spec (`bl schedule add KEY "Name" --cron "0 8,20 * * *" -f spec.md`); every firing adds a run ticket that the daemon runs like any other, and the worker records its output (`bl output`: a Markdown report, a link, pictures). The tab shows each schedule's next run, a strip of its recent runs, and every run's report; the next run gets the previous report to compare with. Missed slots while the Mac sleeps collapse into one late run.
+
 **Other features:**
 - **Lifecycle:** projects start in `planning`, and nothing runs until `bl project start`.
 - **Milestones:** each has a showcase (screenshots, a demo, localhost, a link) that you accept.

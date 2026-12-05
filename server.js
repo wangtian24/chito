@@ -80,9 +80,30 @@ function blArgs(b) {
     case 'milestone-accept': case 'milestone-reopen': return k && ['milestone', action.slice(10), k, '--note', 'from chito'];
     case 'ticket-milestone': return k && (value === '' || KEY_RE.test(String(value))) && ['set', k, `milestone=${value || ''}`];
     case 'ticket-handoff': return k && ['preparing', 'awaiting', 'discussing'].includes(value) && ['handoff', k, '--phase', value];
+    case 'schedule-pause': case 'schedule-resume': case 'schedule-run': case 'schedule-rm':
+      return k && ['schedule', action.slice(9), k, ...(action === 'schedule-run' && value === 'force' ? ['--force'] : [])];
     case 'ticket-assignee': return k && ['', 'human'].includes(value) && ['set', k, `assignee=${value}`];
     default: return null;
   }
+}
+// Create (bl schedule add) or edit (bl schedule set) a schedule from the Schedules tab's form. The spec goes in on stdin.
+const SCHED_KEY_RE = /^[A-Z][A-Z0-9-]{1,30}$/;
+function scheduleArgs(b) {
+  const str = (v, n) => (typeof v === 'string' ? v : '').trim().slice(0, n);
+  const key = str(b?.key, 40).toUpperCase(), name = str(b?.name, 120).replace(/\s+/g, ' '), cron = str(b?.cron, 100).replace(/\s+/g, ' ');
+  const tz = str(b?.tz, 64), spec = typeof b?.body === 'string' ? b.body.slice(0, 20000) : '', repo = str(b?.repo, 300);
+  const model = str(b?.model, 60), overlap = b?.overlap === 'queue' ? 'queue' : 'skip';
+  if (!SCHED_KEY_RE.test(key)) return { error: 'The key takes capital letters, digits and dashes (2 to 31), like MC-PULSE' };
+  if (!name) return { error: 'Give the schedule a name' };
+  if (!cron) return { error: 'Say when it runs (a cron line like 0 8 * * *)' };
+  if (!/^[A-Za-z0-9_+\-/]+$/.test(tz)) return { error: 'Pick a time zone like America/Los_Angeles' };
+  if (repo && !/^[~/]/.test(repo)) return { error: 'The repo is a folder path starting with / or ~' };
+  if (model && !/^[A-Za-z0-9._\-/:]+$/.test(model)) return { error: 'Unknown model' };
+  if (b?.create) {
+    return { key, body: spec, args: ['schedule', 'add', key, name, '--cron', cron, '--tz', tz, '-b', '-', '--overlap', overlap,
+      ...(repo ? ['--repo', repo] : []), ...(model ? ['--model', model] : [])] };
+  }
+  return { key, body: spec, args: ['schedule', 'set', key, `name=${name}`, `cron=${cron}`, `tz=${tz}`, 'body=-', `overlap=${overlap}`, `model=${model}`, `repo=${repo}`] };
 }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -91,6 +112,8 @@ const STATIC = {
   '/style.css': ['public/style.css', 'text/css'],
   '/backlog.js': ['public/backlog.js', 'text/javascript'],
   '/deploy.js': ['public/deploy.js', 'text/javascript'],
+  '/schedules.js': ['public/schedules.js', 'text/javascript'],
+  '/schedules.css': ['public/schedules.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/stats.js': ['public/stats.js', 'text/javascript'],
   '/stats-model.js': ['public/stats-model.js', 'text/javascript'],
@@ -362,7 +385,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(301, { location: '/projects' + p.slice('/backlog'.length) + url.search });
       return res.end();
     }
-    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/projects' || p.startsWith('/projects/')) {
+    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/')) {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');
     }
     if (STATIC[p]) {
@@ -439,6 +462,13 @@ const server = http.createServer(async (req, res) => {
       if (!type) return send(res, 415, { error: 'unsupported type' });
       res.writeHead(200, { 'content-type': type, 'cache-control': 'max-age=3600', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'x-content-type-options': 'nosniff' });
       return fs.createReadStream(file).pipe(res);
+    }
+    if (p === '/api/schedules/save') {
+      if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+      let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
+      const sa = scheduleArgs(body);
+      if (sa.error) return send(res, 400, { error: sa.error });
+      try { return send(res, 200, { ok: true, key: sa.key, out: await blRun(sa.args, sa.body) }); } catch (e) { return send(res, 400, { error: e.message }); }
     }
     if (p === '/api/backlog/action') {
       if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
