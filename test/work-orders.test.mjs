@@ -222,6 +222,7 @@ test('formatUpdates: a finished ticket says what it came to, from its tldr and r
   // Long text is cut at a sentence, tldr bullets joined.
   assert.ok(brief('One. '.repeat(200)).length <= 300);
   assert.equal(brief('- a\n- b'), 'a · b');
+  assert.equal(brief('Landed: PR #190 (https://github.com/o/r/pull/190), see https://github.com/o/r/pull/12/files.'), 'Landed: PR #190, see PR #12.');
   // Failed and canceled say why.
   assert.match(formatUpdates([{ ...base, to: 'failed', result: 'FAILED: tests red on main' }]), />\*Why:\* tests red on main$/);
   assert.match(formatUpdates([{ ...base, to: 'canceled', note: 'Moved to P-2.' }]), />\*Why:\* Moved to P-2\.$/);
