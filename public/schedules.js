@@ -262,7 +262,7 @@ function output(r, s) {
   const body = el('div', 'sc-out-body');
   if (o.hasMd) {
     body.append(o.mdHead ? md(o.mdHead + (o.mdHead.length >= 600 ? '…' : '')) : el('p', 'sc-muted', t('Loading…')));
-    fullOutput(r).then(full => { if (full?.md) { body.firstChild?.replaceWith(md(full.md)); } });
+    fullOutput(r).then(full => { if (full?.md) { body.firstChild?.replaceWith(fixPics(md(full.md), o.files, box)); } });
   } else if (r.result) body.append(md(r.result));
   else body.append(el('p', 'sc-muted', r.state === 'in_progress' ? t('Running now; the output shows here when it finishes.')
     : r.state === 'todo' ? t('Waiting for a worker slot.') : t('No output recorded.')));
@@ -270,7 +270,7 @@ function output(r, s) {
   if (o.files?.length) {
     const g = el('div', 'sc-pics');
     for (const f of o.files) {
-      const fig = el('figure');
+      const fig = el('figure'); fig.dataset.file = f.file;
       const src = `/api/backlog/showcase?f=${encodeURIComponent(f.file)}`;
       const a = el('a'); a.href = src; a.target = '_blank'; a.rel = 'noopener';
       if (/\.(png|jpe?g|gif|webp|svg)$/i.test(f.file)) { const img = el('img'); img.src = src; img.loading = 'lazy'; img.alt = f.caption || ''; a.append(img); } else a.textContent = f.file.split('/').pop();
@@ -281,6 +281,23 @@ function output(r, s) {
     box.append(g);
   }
   if (o.note) box.append(el('p', 'sc-muted', o.note));
+  return box;
+}
+
+// A report may show its own pictures by file name (![chart](requests.svg)): point those at the attached copies
+// (stored as <stamp>-<n>-<name>), and drop any other relative image, which can't load here.
+function fixPics(box, files = [], out = null) {
+  for (const img of box.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    if (/^(https?:|data:)/i.test(src)) continue;
+    const name = src.split('/').pop();
+    const f = (files || []).find(x => x.file.split('/').pop().replace(/^\d+-\d+-/, '') === name);
+    if (f) {
+      img.src = `/api/backlog/showcase?f=${encodeURIComponent(f.file)}`; img.classList.add('sc-inline-pic');
+      out?.querySelector(`.sc-pics figure[data-file="${CSS.escape(f.file)}"]`)?.remove();   // shown in the report already
+    } else img.remove();
+  }
+  if (out && !out.querySelector('.sc-pics figure')) out.querySelector('.sc-pics')?.remove();
   return box;
 }
 
