@@ -90,7 +90,7 @@ function blArgs(b) {
 const SCHED_KEY_RE = /^[A-Z][A-Z0-9-]{1,30}$/;
 function scheduleArgs(b) {
   const str = (v, n) => (typeof v === 'string' ? v : '').trim().slice(0, n);
-  const key = str(b?.key, 40).toUpperCase(), name = str(b?.name, 120).replace(/\s+/g, ' '), cron = str(b?.cron, 100).replace(/\s+/g, ' ');
+  const key = str(b?.key, 40).toUpperCase(), name = str(b?.name, 120).replace(/\s+/g, ' ').replace(/^-+\s*/, ''), cron = str(b?.cron, 100).replace(/\s+/g, ' ');
   const tz = str(b?.tz, 64), spec = typeof b?.body === 'string' ? b.body.slice(0, 20000) : '', repo = str(b?.repo, 300);
   const model = str(b?.model, 60), overlap = b?.overlap === 'queue' ? 'queue' : 'skip';
   if (!SCHED_KEY_RE.test(key)) return { error: 'The key takes capital letters, digits and dashes (2 to 31), like MC-PULSE' };

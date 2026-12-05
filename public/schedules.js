@@ -114,7 +114,7 @@ const cost = u => u ? `$${u.cost < 10 ? u.cost.toFixed(2) : Math.round(u.cost)}`
 const runAt = r => r.meta?.run_at || r.created;
 
 // ---------- data helpers ----------
-const runsOf = key => (data?.tickets || []).filter(r => r.project === key).sort((a, b) => b.id - a.id);
+const runsOf = key => (data?.tickets || []).filter(r => r.project === key && r.meta?.schedule).sort((a, b) => b.id - a.id);
 function chosen() {
   const ss = data?.schedules || [];
   const k = routeKey();

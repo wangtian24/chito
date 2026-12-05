@@ -39,7 +39,11 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(nx("0 9 * * 1-5", "2026-12-05T12:00", "UTC"), "2026-12-07T09:00:00Z")  # Sat → Mon
         self.assertEqual(nx("0 0 29 2 *", "2026-03-01T00:00", "UTC"), "2028-02-29T00:00:00Z")
         self.assertEqual(nx("@daily", "2026-12-05T10:00", "UTC"), "2026-12-06T00:00:00Z")
-        self.assertEqual(nx("30 2 * * *", "2026-03-08T09:00"), "2026-03-09T09:30:00Z")      # 2:30 doesn't exist on DST day
+        self.assertEqual(nx("30 2 * * *", "2026-03-08T09:00"), "2026-03-08T10:00:00Z")      # 2:30 doesn't exist: runs at 3:00 PDT
+        self.assertEqual(nx("30 2 * * *", "2026-03-08T10:00"), "2026-03-09T09:30:00Z")
+        self.assertEqual(nx("*/30 * * * *", "2026-03-08T09:45"), "2026-03-08T10:00:00Z")    # no duplicate at the gap's end
+        self.assertEqual(nx("*/30 * * * *", "2026-03-08T10:00"), "2026-03-08T10:30:00Z")
+        self.assertEqual(nx("0 0 */2 * 1", "2026-12-05T12:00", "UTC"), "2026-12-07T00:00:00Z")  # */2 day = unrestricted: Mondays
         for bad in ("0 8 * *", "61 * * * *", "* * * * 9", "*/0 * * * *", "x * * * *"):
             with self.assertRaises(ValueError):
                 self.bl["parse_cron"](bad)
@@ -66,9 +70,26 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(self.bl["schedule_tick"](self.c, "t", utc("2026-12-05T19:00")), [("P", "fired P-1")])
         self.assertEqual(self.c.execute("SELECT next_at FROM schedules").fetchone()[0], "2026-12-06T04:00:00Z")
         self.c.execute("UPDATE schedules SET next_at='2026-12-06T04:00:00Z'")
-        self.assertIn("missed by", self.bl["schedule_tick"](self.c, "t", utc("2026-12-08T05:00"))[0][1])
+        self.assertIn("missed by 7.0h", self.bl["schedule_tick"](self.c, "t", utc("2026-12-08T11:00"))[0][1])  # newest slot 12-07 20:00 PST
         self.assertEqual(self.c.execute("SELECT next_at FROM schedules").fetchone()[0], "2026-12-08T16:00:00Z")
         self.assertEqual(self.bl["schedule_tick"](self.c, "t", utc("2026-12-08T16:00")), [("P", "fired P-2")])  # P-1 open, queue
+
+    def test_long_sleep_runs_the_newest_missed_slot(self):
+        self.add()   # next_at 12-05 08:00 PST; asleep until 12-06 09:00 PST: the 12-06 08:00 slot runs (1h late)
+        self.assertEqual(self.bl["schedule_tick"](self.c, "t", utc("2026-12-06T17:00")), [("P", "fired P-1")])
+        self.assertEqual(json.loads(self.c.execute("SELECT meta FROM tickets WHERE key='P-1'").fetchone()[0])["run_at"], "2026-12-06T16:00:00Z")
+
+    def test_project_not_executing_skips_without_reviving(self):
+        self.add()
+        self.c.execute("UPDATE projects SET status='archived' WHERE key='P'")
+        self.assertIn("archived", self.bl["schedule_tick"](self.c, "t", utc("2026-12-05T16:00"))[0][1])
+        self.assertEqual(self.c.execute("SELECT count(*) FROM tickets").fetchone()[0], 0)
+        self.assertEqual(self.c.execute("SELECT status FROM projects").fetchone()[0], "archived")
+
+    def test_tickets_filed_by_a_run_are_not_runs(self):
+        self.add()
+        self.c.execute("INSERT INTO tickets(key,project,title,state,created,updated) VALUES('P-9','P','follow-up','todo','x','x')")
+        self.assertEqual(self.bl["schedule_tick"](self.c, "t", utc("2026-12-05T16:00")), [("P", "fired P-1")])
 
     def test_broken_schedule_switches_off(self):
         self.add(cron="nonsense")
