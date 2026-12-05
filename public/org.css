@@ -1,0 +1,66 @@
+/* Org page (public/org.js): You → Chief of Staff → team heads as cards, and a bot's chat pane (also on the team page). */
+
+.org-chart { display: grid; gap: var(--space-lg); justify-items: center; margin-bottom: var(--space-xl); position: relative; }
+.org-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-lg); width: 100%; position: relative; }
+.org-row + .org-row::before { content: ""; position: absolute; top: calc(-1 * var(--space-lg)); left: 50%; height: var(--space-lg); border-left: 1px solid var(--color-rule-2); }
+.org-heads { padding-top: var(--space-sm); border-top: 1px solid var(--color-rule-2); }
+
+.org-card { display: grid; gap: var(--space-sm); align-content: start; width: 300px; padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-rule-sheet);
+  border-radius: var(--radius-box); background: var(--color-sheet); color: var(--color-ink); text-decoration: none; }
+.org-card:hover { border-color: var(--color-ink-2); }
+.org-card.on { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
+.org-you { width: 220px; }
+.org-cos { width: 360px; }
+.org-empty { border-style: dashed; color: var(--color-muted); font: 400 12.5px/1.4 var(--font-body); }
+.org-card-top { display: flex; align-items: baseline; gap: var(--space-sm); flex-wrap: wrap; }
+.org-card-name { font: 700 15.5px/1.2 var(--font-display); letter-spacing: -0.015em; }
+.org-card-bot { font: 400 11.5px var(--font-mono); color: var(--color-muted); }
+.org-card-numbers { font: 400 12.5px/1.4 var(--font-body); color: var(--color-ink-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.org-card-facts { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); font: 500 12.5px var(--font-display); }
+.org-card-facts .muted { color: var(--color-muted); }
+.org-unread { color: var(--color-accent-text); font-weight: 600; }
+.org-card-acts { display: flex; gap: var(--space-sm); }
+.org-card-err, .org-err { font: 400 12.5px/1.4 var(--font-body); color: var(--bl-failed); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* status: a dot and a word */
+.org-st { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font: 500 12px var(--font-display); color: var(--color-muted); }
+.org-st i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-rule-2); }
+.org-st-thinking { color: var(--bl-amber); }
+.org-st-thinking i { background: var(--bl-amber); animation: org-pulse 1.2s ease-in-out infinite; }
+.org-st-terminal { color: var(--bl-done); }
+.org-st-terminal i { background: var(--bl-done); }
+@keyframes org-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .org-st-thinking i { animation: none; } }
+
+/* chat pane */
+.org-pane { display: grid; gap: var(--space-sm); max-width: 900px; margin: 0 auto var(--space-xl); padding: var(--space-md) var(--space-lg);
+  border: 1px solid var(--color-rule-sheet); border-radius: var(--radius-box); background: var(--color-sheet); }
+.org-pane-head { display: flex; align-items: baseline; gap: var(--space-md); flex-wrap: wrap; padding-bottom: var(--space-sm); border-bottom: 1px solid var(--color-rule-sheet); }
+.org-pane-name { font: 700 16px var(--font-display); letter-spacing: -0.015em; }
+.org-pane-head .org-st { margin-left: 0; }
+.org-pane-sess a { font: 400 12px var(--font-mono); color: var(--color-muted); text-decoration: none; }
+.org-pane-sess a:hover { color: var(--color-ink); text-decoration: underline; }
+.org-sp { flex: 1; }
+.org-convo { max-height: 60vh; overflow-y: auto; padding: var(--space-sm) 0; }
+.org-thread .msg { margin-bottom: var(--space-lg); }
+.org-thread .loading, .org-thread > .note { font: var(--meta-style) 400 13px/1.4 var(--font-body); color: var(--color-muted); padding: var(--space-sm) 0; }
+.org-msgs { max-width: none; margin: 0; }
+.org-state { font: var(--meta-style) 400 12.5px var(--font-body); }
+.org-state:empty { display: none; }
+.org-composer { display: flex; gap: var(--space-sm); align-items: flex-end; }
+.org-chat-in { flex: 1; resize: vertical; min-height: 44px; padding: var(--space-sm); font: 400 14px/1.45 var(--font-body); color: var(--color-ink);
+  background: var(--color-paper, var(--color-sheet)); border: 1px solid var(--color-rule-2); border-radius: var(--radius); }
+.org-chat-in:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+
+/* session chain with handoff notes */
+.org-chain > summary { cursor: pointer; font: 500 12.5px var(--font-display); color: var(--color-ink-2); }
+.org-link { padding: var(--space-sm) 0 var(--space-sm) var(--space-md); border-left: 2px solid var(--color-rule-sheet); margin-top: var(--space-sm); }
+.org-link.cur { border-left-color: var(--color-accent); }
+.org-link-top { display: flex; gap: var(--space-md); flex-wrap: wrap; font: 400 12px var(--font-mono); }
+.org-link-top a { color: var(--color-ink); }
+.org-handoff { margin-top: var(--space-xs); font: 400 13px/1.45 var(--font-body); }
+.org-handoff > b { font: 600 12px var(--font-display); color: var(--color-muted); }
+
+/* team page: the head's section */
+.org-team-head { margin-top: var(--space-xl); }
+.org-team-head .org-pane { margin: var(--space-sm) 0 0; max-width: none; }

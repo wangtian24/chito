@@ -5,6 +5,7 @@ import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
 import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath, resetSchedules, closeScheduleReport, hideScheduleReport } from '/schedules.js';
 import { syncTeamsNav } from '/teams.js';
+import { setOrgRenderer } from '/org.js';
 import { load as loadWorkOrders } from '/work-orders.js';
 import { load as loadDaemonSettings } from '/daemon-settings.js';
 import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel } from '/backlog.js';
@@ -1477,6 +1478,7 @@ function setFont(f) {
 // ---------- keyboard ----------
 const chord = makeChords({
   'g p': () => { if (location.pathname !== '/projects') history.pushState({}, '', '/projects'); route(); },
+  'g o': () => { if (!location.pathname.startsWith('/org')) history.pushState({}, '', '/org'); route(); },
   'g d': () => { if (location.pathname !== '/deploy') history.pushState({}, '', '/deploy'); route(); },
   'g s': () => { resetSchedules(); if (location.pathname + location.search !== '/schedules') history.pushState({}, '', '/schedules'); route(); },
 });
@@ -1676,6 +1678,7 @@ function route() {
   }
 }
 window.addEventListener('popstate', route);
+setOrgRenderer({ renderItem });   // the Org page's chat pane renders a bot's conversation like the session viewer
 
 const initialQ = new URL(location.href).searchParams.get('q');
 if (initialQ) $('#q').value = initialQ;

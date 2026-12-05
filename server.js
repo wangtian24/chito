@@ -8,13 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
+import { handleBots } from './lib/bots.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -121,6 +122,8 @@ const STATIC = {
   '/schedules.css': ['public/schedules.css', 'text/css'],
   '/teams.js': ['public/teams.js', 'text/javascript'],
   '/teams.css': ['public/teams.css', 'text/css'],
+  '/org.js': ['public/org.js', 'text/javascript'],
+  '/org.css': ['public/org.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],
   '/stats.js': ['public/stats.js', 'text/javascript'],
@@ -199,15 +202,16 @@ function bgEnv() {
   return env;
 }
 
-function startBackground(meta, prompt, onExit) {
+// cmd overrides what runs ({ bin, args, env }): a bot's turn is `bl bot chat NAME`, with the bot's own flags (lib/bots.js).
+function startBackground(meta, prompt, onExit, cmd = null) {
   const dir = meta.cwd && fs.existsSync(meta.cwd) ? meta.cwd : HOME;
-  const [bin, args] = backgroundArgs(meta, prompt);
+  const [bin, args] = cmd ? [cmd.bin, cmd.args] : backgroundArgs(meta, prompt);
   fs.mkdirSync(BG_LOG_DIR, { recursive: true });
   const log = path.join(BG_LOG_DIR, `${meta.id}-${Date.now()}.log`);
   const fd = fs.openSync(log, 'a');
   fs.writeSync(fd, `# chito background send ${new Date().toISOString()}\n# cwd: ${dir}\n# ${[bin, ...args.slice(0, -1)].join(' ')} <message>\n\n`);
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd: dir, detached: true, stdio: ['ignore', fd, fd], env: bgEnv() });
+    const child = spawn(bin, args, { cwd: dir, detached: true, stdio: ['ignore', fd, fd], env: cmd?.env || bgEnv() });
     fs.closeSync(fd);
     child.once('error', e => { bgRuns.delete(meta.id); reject(new Error(`could not start ${bin}: ${e.message}`)); });
     child.once('spawn', () => {
@@ -375,6 +379,12 @@ function openInTerminal(cmd) {
   return new Promise((resolve, reject) => execFile('osascript', args, (err, _o, stderr) => err ? reject(new Error(stderr || err.message)) : resolve()));
 }
 
+const BOT_DEPS = {
+  run: blRun, liveSessions, liveTty, getMeta, loadTranscript, sessionMessages, inboxUnread, teamsList: () => teamsList(blRun),
+  bgRuns, startBackground, focusExisting, openInTerminal, bgEnv, bl: BL, send, readBody,
+  blEnv: Object.fromEntries(['BL_HOME', 'BL_DB', 'BL_CLAUDE_BIN', 'BL_CLAUDE_PROJECTS'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
+};
+
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   const buf = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
@@ -444,7 +454,7 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
     }
-    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/')) {
+    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/') || p === '/org' || p.startsWith('/org/')) {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');
     }
     // Self-hosted theme fonts (scripts/fetch-fonts.mjs): content-named, so they never change and cache for good.
@@ -531,6 +541,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/teams' && req.method === 'GET') return send(res, 200, await teamsList(blRun));
     const tm = p.match(/^\/api\/teams\/([A-Za-z0-9_-]{1,31})$/);
     if (tm && req.method === 'GET') { const t = await teamDetail(blRun, tm[1]); return t ? send(res, 200, t) : send(res, 404, { error: 'no such team' }); }
+    // Bots (lib/bots.js): the Org page, a bot's chat pane, send and open in terminal.
+    if (p === '/api/bots' || p.startsWith('/api/bots/')) { if (await handleBots(req, res, p, BOT_DEPS)) return; }
     if (p === '/api/backlog/search' && req.method === 'GET') return send(res, 200, { tickets: await searchTickets(url.searchParams.get('q') || '') });
     if (p === '/api/backlog/showcase' && req.method === 'GET') {
       let file = null;

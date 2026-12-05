@@ -22,7 +22,7 @@ bot roll --check              # each bot's session size/age and whether it is du
 |---|---|
 | `bin/bl` | CLI, `bl run` orchestrator, `bl daemon` (stdlib Python 3.11+, SQLite 3.35+) |
 | `bin/teams.py` | Teams: `bl team …`, project team/desk, team memo in worker prompts |
-| `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/handoff/roll` (rolling: daemon runs `bot roll --due`) (= `bl bot …`), tables `bots`, `bot_sessions` |
+| `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/chat/handoff/roll` (rolling: daemon runs `bot roll --due`) (= `bl bot …`), tables `bots`, `bot_sessions` |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |

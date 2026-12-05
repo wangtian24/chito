@@ -2618,7 +2618,7 @@ export function initBacklog(c) {
 // True while the person is in a field or form the auto-refresh would rebuild under them.
 function midEdit() {
   const a = document.activeElement;
-  return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply, .tm-memo-in');
+  return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply, .tm-memo-in, .org-chat-in');
 }
 export function startBacklogPolling() {
   stopBacklogPolling();

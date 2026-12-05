@@ -174,6 +174,39 @@ class BotsTest(unittest.TestCase):
         db.execute("UPDATE bots SET updated='2000-01-01T00:00:00Z' WHERE name='growth'"); db.commit(); db.close()
         self.bot("start", "growth")   # a stale claim expires
 
+    def test_chat(self):
+        """bot chat (chito's chat pane): starts a session when there is none, then one resumed turn with the bot's flags."""
+        self.setup_team()
+        self.bot("add", "cos", "--role", "cos")
+        home = os.path.realpath(str(Path(self.tmp.name) / "bots" / "cos"))
+        out = self.bot("chat", "cos", "-", stdin="What waits on me?\n")
+        self.assertIn("All quiet", out)
+        start, turn = self.calls()
+        self.assertEqual(start["argv"][0], "--session-id")
+        sid = start["argv"][1]
+        a = turn["argv"]
+        self.assertEqual(a[:2], ["--resume", sid])
+        self.assertEqual(a[a.index("-p") + 1], "What waits on me?")
+        self.assertIn("Bash(bot chat:*)", a[a.index("--disallowedTools") + 1])
+        self.assertNotIn("Bash(bl:*)", a[a.index("--allowedTools") + 1].split(","))
+        self.assertEqual((turn["cwd"], turn["bl_bot"]), (home, "cos"))
+        g = json.loads(self.bot("show", "cos", "--json"))
+        self.assertEqual((g["current_session"], g["status"], len(g["sessions"])), (sid, "asleep", 1))
+        # a second message resumes the same session, no new start
+        self.bot("chat", "cos", "-m", "And Growth?")
+        self.assertEqual(self.calls()[-1]["argv"][:2], ["--resume", sid])
+        self.assertEqual(len(json.loads(self.bot("show", "cos", "--json"))["sessions"]), 1)
+        # refused while thinking; a failing turn leaves it asleep; empty messages refused
+        import sqlite3
+        db = sqlite3.connect(self.env["BL_DB"])
+        db.execute("UPDATE bots SET status='thinking', updated=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE name='cos'"); db.commit()
+        self.assertIn("thinking", self.bot("chat", "cos", "-m", "hi", ok=False).stderr)
+        db.execute("UPDATE bots SET status='asleep'"); db.commit(); db.close()
+        r = self.bot("chat", "cos", "-m", "hi", ok=False, env={"FAKE_CLAUDE_FAIL": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(json.loads(self.bot("show", "cos", "--json"))["status"], "asleep")
+        self.assertNotEqual(self.bot("chat", "cos", "-m", "  ", ok=False).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
