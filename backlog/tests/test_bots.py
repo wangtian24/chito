@@ -1,0 +1,159 @@
+"""Bots: add/ls, the home CLAUDE.md, seed contents, start/open command lines (with a fake claude), handoff storage.
+Run: python3 -m unittest discover backlog/tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BIN = Path(__file__).parents[1] / "bin"
+BL, BOT = str(BIN / "bl"), str(BIN / "bot")
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
+    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "bl_bot": os.environ.get("BL_BOT"),
+                        "bl_ticket": os.environ.get("BL_TICKET")}) + "\n")
+if os.environ.get("FAKE_CLAUDE_FAIL"):
+    print("boom", file=sys.stderr); sys.exit(3)
+if "-p" in a:
+    sid = a[a.index("--session-id") + 1] if "--session-id" in a else "no-sid"
+    print(json.dumps({"type": "result", "session_id": sid, "result": "All quiet. Nothing waits on you.",
+                      "usage": {"input_tokens": 1000, "output_tokens": 50, "cache_read_input_tokens": 200}}))
+'''
+
+
+class BotsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = Path(self.tmp.name)
+        fake = d / "fake-claude"
+        fake.write_text(FAKE_CLAUDE)
+        fake.chmod(0o755)
+        self.log = d / "claude.log"
+        self.env = {**os.environ, "BL_HOME": str(d), "BL_DB": str(d / "t.db"), "BL_AGENT": "test",
+                    "BL_CLAUDE_BIN": str(fake), "FAKE_CLAUDE_LOG": str(self.log)}
+        for k in ("BL_TICKET", "BL_BOT", "CLAUDE_CODE_SESSION_ID"):
+            self.env.pop(k, None)
+
+    def run_(self, exe, *args, ok=True, stdin=None, env=None, cwd=None):
+        r = subprocess.run([sys.executable, exe, *args], env={**self.env, **(env or {})}, capture_output=True, text=True,
+                           input=stdin, cwd=cwd)
+        if ok and r.returncode:
+            self.fail(f"{exe} {' '.join(args)} failed: {r.stderr}")
+        return r if not ok else r.stdout
+
+    def bl(self, *a, **kw):
+        return self.run_(BL, *a, **kw)
+
+    def bot(self, *a, **kw):
+        return self.run_(BOT, *a, **kw)
+
+    def calls(self):
+        return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def setup_team(self):
+        self.bl("team", "add", "GROWTH", "Growth", "--desk", "MC-GROWTH", "--numbers", "sign-ups per week", "--charter", "-",
+                stdin="Get people and keep them.")
+        self.bl("memo", "MC-GROWTH", "Posting needs a human ticket.")
+        self.bl("add", "MC-GROWTH", "Write the launch post")
+        self.bl("team", "add", "OPS", "Ops", "--desk", "MC-OPS", "--numbers", "5xx rate")
+
+    def test_add_ls_home(self):
+        self.setup_team()
+        self.assertEqual(self.bot("add", "cos", "--role", "cos").strip(), "cos")
+        self.bot("add", "growth", "--role", "head", "--team", "growth")
+        for args in (("add", "cos2", "--role", "cos"), ("add", "g2", "--role", "head", "--team", "GROWTH"),
+                     ("add", "x", "--role", "head"), ("add", "y", "--role", "head", "--team", "NOPE"),
+                     ("add", "Bad Name", "--role", "cos"), ("add", "growth", "--role", "head", "--team", "OPS")):
+            self.assertNotEqual(self.bot(*args, ok=False).returncode, 0, args)
+        rows = json.loads(self.bot("ls", "--json"))
+        self.assertEqual([(r["name"], r["role"], r["team"], r["model"], r["status"]) for r in rows],
+                         [("cos", "cos", None, "sonnet", "asleep"), ("growth", "head", "GROWTH", "sonnet", "asleep")])
+        home = Path(self.tmp.name) / "bots" / "growth"
+        self.assertEqual(rows[1]["cwd"], str(home))
+        md = (home / "CLAUDE.md").read_text()
+        for s in ("head of team GROWTH (Growth)", "Never deploy, never spend money", "Answer briefly", "bl add MC-GROWTH",
+                  "bl team status GROWTH", "bl memo MC-GROWTH", "bot handoff"):
+            self.assertIn(s, md)
+        self.assertIn("Chief of Staff", (Path(self.tmp.name) / "bots" / "cos" / "CLAUDE.md").read_text())
+        # bl bot and the bot entry are the same command
+        self.assertEqual(self.bl("bot", "ls"), self.bot("ls"))
+        self.bot("set", "growth", "model=opus", "roll_tokens=5000")
+        g = json.loads(self.bot("show", "growth", "--json"))
+        self.assertEqual((g["model"], g["roll_tokens"]), ("opus", 5000))
+        self.assertNotEqual(self.bot("set", "growth", "team=", ok=False).returncode, 0)
+
+    def test_seed(self):
+        self.setup_team()
+        self.bot("add", "cos", "--role", "cos")
+        self.bot("add", "growth", "--role", "head", "--team", "GROWTH")
+        s = self.bot("seed", "growth")
+        for want in ("You are **growth**", "Never deploy", "Charter: Get people and keep them.", "Numbers: sign-ups per week",
+                     "Posting needs a human ticket.", "# Team GROWTH: Growth", "MC-GROWTH (desk)",
+                     "Your last handoff notes: none", "start of a fresh session"):
+            self.assertIn(want, s)
+        self.assertNotIn("Team OPS", s)
+        cos = self.bot("seed", "cos")
+        for want in ("Chief of Staff", "# Team GROWTH: Growth", "# Team OPS: Ops", "Numbers: 5xx rate", "Heads: growth (GROWTH)"):
+            self.assertIn(want, cos)
+
+    def test_start_open_handoff(self):
+        self.setup_team()
+        self.bot("add", "growth", "--role", "head", "--team", "GROWTH")
+        home = str(Path(self.tmp.name) / "bots" / "growth")
+        # open with no session starts one first, then execs claude --resume in the home dir
+        self.bot("open", "growth", env={"BL_TICKET": "MC-GROWTH-1"})
+        start, resume = self.calls()
+        a = start["argv"]
+        self.assertEqual(a[0], "--session-id")
+        sid1 = a[1]
+        self.assertEqual(a[a.index("--model") + 1], "sonnet")
+        self.assertIn("Bash(bl:*)", a[a.index("--allowedTools") + 1])
+        self.assertIn("Edit", a[a.index("--disallowedTools") + 1])
+        self.assertEqual(a[a.index("--output-format") + 1], "json")
+        self.assertIn("# Team GROWTH: Growth", a[a.index("-p") + 1])
+        self.assertEqual((start["cwd"], start["bl_bot"], start["bl_ticket"]), (os.path.realpath(home), "growth", None))
+        self.assertEqual(resume["argv"][:2], ["--resume", sid1])
+        self.assertEqual(resume["argv"][resume["argv"].index("--model") + 1], "sonnet")
+        self.assertEqual((resume["cwd"], resume["bl_bot"]), (os.path.realpath(home), "growth"))
+        g = json.loads(self.bot("show", "growth", "--json"))
+        self.assertEqual((g["current_session"], g["status"]), (sid1, "asleep"))
+        self.assertEqual([(s["session_id"], s["ended"], s["tokens"]) for s in g["sessions"]], [(sid1, None, 1250)])
+        dry = json.loads(self.bot("open", "growth", "--dry-run"))
+        self.assertEqual((dry["cmd"][1:3], dry["cwd"]), (["--resume", sid1], home))
+
+        # handoff from inside the session: by BL_BOT, by Claude session id, by cwd, and by name; stdin or -m
+        self.bot("handoff", "-", stdin="Open: launch post.\nPromised: numbers by Friday.\n", env={"BL_BOT": "growth"})
+        self.assertEqual(json.loads(self.bot("show", "growth", "--json"))["sessions"][0]["handoff"],
+                         "Open: launch post.\nPromised: numbers by Friday.")
+        self.bot("handoff", "-m", "note 2", env={"CLAUDE_CODE_SESSION_ID": sid1})
+        self.bot("handoff", "-m", "note 3", cwd=home)
+        self.assertEqual(json.loads(self.bot("show", "growth", "--json"))["sessions"][0]["handoff"], "note 3")
+        self.assertNotEqual(self.bot("handoff", "-m", "x", ok=False, cwd=self.tmp.name).returncode, 0)   # which bot?
+        self.assertNotEqual(self.bot("handoff", "growth", "-m", " ", ok=False).returncode, 0)            # empty note
+
+        # start: a fresh session; the old one ends and its handoff seeds the new one
+        sid2 = self.bot("start", "growth").splitlines()[0]
+        self.assertNotEqual(sid2, sid1)
+        self.assertIn("note 3", self.calls()[-1]["argv"][-1])
+        g = json.loads(self.bot("show", "growth", "--json"))
+        self.assertEqual(g["current_session"], sid2)
+        self.assertEqual([(s["session_id"], bool(s["ended"])) for s in g["sessions"]], [(sid2, False), (sid1, True)])
+        self.bot("handoff", "growth", "-m", "second")
+        seed = self.bot("seed", "growth")
+        self.assertLess(seed.index("second"), seed.index("note 3"))   # newest first, last two
+        # a failing claude leaves the bot as it was
+        r = self.bot("start", "growth", ok=False, env={"FAKE_CLAUDE_FAIL": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("boom", r.stderr)
+        g = json.loads(self.bot("show", "growth", "--json"))
+        self.assertEqual((g["current_session"], g["status"], len(g["sessions"])), (sid2, "asleep", 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

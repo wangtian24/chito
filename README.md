@@ -125,6 +125,9 @@ For Pi or Codex projects in Auto mode, the daemon starts a `bl run` coordinator 
 
 **Teams: the company view.** Projects can belong to a team (`bl team add GROWTH "Growth" --desk MC-GROWTH`, `bl project set P team=GROWTH`). The board then groups projects by team, desk first, with the team's number tiles and what waits on you in each header; a project with no team in a team's repo shows under **Unowned**. **Teams** (`/teams`) has a card per team, and `/teams/KEY` is the team page: charter, numbers, what waits on you, projects, roadmap, this week's shipped and failed tickets, and the team memo. Number tiles come from the pulse's `~/.backlog/scheduled/mapcouch-pulse/latest-teams.json` and show `n/a` without it.
 
+
+**Bots: someone to talk to.** A bot is an identity with a rolling session: the Chief of Staff (`cos`) and, later, one head per team. `bot open cos` resumes its current Claude session (Sonnet) in its home `~/.backlog/bots/cos`; `bot start cos` starts a fresh one seeded with its rules, the teams' charters, numbers, memos, live status and its last handoff notes (`bot seed cos` prints that seed). Bots plan and file tickets; they never build, deploy, spend or post. Before a session rolls the bot stores a handoff note (`bot handoff`).
+
 **Other features:**
 - **Lifecycle:** projects start in `planning`, and nothing runs until `bl project start`.
 - **Milestones:** each has a showcase (screenshots, a demo, localhost, a link) that you accept.
