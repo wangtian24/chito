@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { BACKLOG_DB, backlogSummary, backlogTicket, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
@@ -429,6 +429,17 @@ const server = http.createServer(async (req, res) => {
       const tab = p.slice('/settings/'.length).replace(/[^a-z-]/g, '');
       res.writeHead(302, { location: '/projects?settings=' + (tab || 'appearance') });
       return res.end();
+    }
+    // A moved ticket's old key (bl move-project): /projects/P/OLD and ?ticket=OLD land on its new key.
+    const pm = p.match(/^\/projects\/[^/]+\/([^/]+)\/?$/), qk = (p === '/projects' || p.startsWith('/projects/')) && url.searchParams.get('ticket');
+    if ((pm || qk) && req.method === 'GET') {
+      const to = await ticketAlias(decodeURIComponent(pm ? pm[1] : qk));
+      if (to) {
+        if (pm) url.pathname = `/projects/${encodeURIComponent(to.project)}/${encodeURIComponent(to.key)}`;
+        else url.searchParams.set('ticket', to.key);
+        res.writeHead(302, { location: url.pathname + url.search });
+        return res.end();
+      }
     }
     if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/')) {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');

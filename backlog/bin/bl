@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import teams  # noqa: E402  teams.py: bl team, projects.team/desk, team memo (CHITO-BOTS)
+import moves  # noqa: E402  moves.py: bl move-project, ticket_aliases (old keys keep working)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
 DB = Path(os.environ.get("BL_DB", HOME / "backlog.db"))
@@ -157,6 +158,7 @@ def connect():
     migrate(c, "runs", {"kind": "TEXT"})
     migrate(c, "tickets", {"milestone": "TEXT"})
     teams.migrate(c)
+    moves.migrate(c)
     if c.execute("SELECT 1 FROM projects WHERE status='active' LIMIT 1").fetchone():
         try:
             c.execute("UPDATE projects SET status='executing' WHERE status='active'")
@@ -217,6 +219,8 @@ def setting(c, key, project=None, labels=()):
 
 def ticket(c, key):
     t = c.execute("SELECT * FROM tickets WHERE key=?", (key.upper(),)).fetchone()
+    if not t and moves.alias(c, key):   # a moved ticket: its old key still works
+        t = c.execute("SELECT * FROM tickets WHERE key=?", (moves.alias(c, key),)).fetchone()
     if not t:
         die(f"no ticket {key}")
     return t
@@ -2478,8 +2482,8 @@ def human_ready(c):
 # without killing running workers (a plain restart terminates its children).
 SELF = Path(__file__).resolve()
 def _mtime():
-    """bl and the modules it imports (teams.py); a missing file is skipped so a rollback still triggers a reload."""
-    m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve()) if f.exists())
+    """bl and the modules it imports (teams.py, moves.py); a missing file is skipped so a rollback still triggers a reload."""
+    m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -2655,7 +2659,7 @@ def tldr_backfill(c, jobs):
                 prev = meta.get("tldr_try") or {}
                 tries = prev.get("tries", 1) + 1 if prev.get("updated") == upd else 1
                 meta["tldr_try"] = {"at": now(), "updated": upd, "tries": tries, "error": tldr_problem(text) or f"exit {pr.returncode}"}
-            c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(meta), k))
+            c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(meta), t["key"]))   # t["key"]: moved meanwhile (bl move-project)
     if jobs or not setting(c, "tldr_backfill") or not spawning(c) or quota_until(c):
         return
     for t, pk in waiting_without_tldr(c)[:1]:
@@ -3684,6 +3688,7 @@ def main():
     p = P("worktree", cmd_worktree); p.add_argument("key")
     P("status", cmd_status)
     teams.add_parser(P)
+    moves.add_parser(P)
     p = P("log", cmd_log); p.add_argument("project", nargs="?"); p.add_argument("-n", type=int, default=30)
     p = P("export", cmd_export); p.add_argument("project")
     p = P("run", cmd_run); p.add_argument("project"); p.add_argument("--parallel", type=int)
@@ -3735,9 +3740,11 @@ def main():
         p.set_defaults(fn=lambda a, s=alias: (setattr(a, "state", s), setattr(a, "reset", s == "todo"), cmd_move(a)))
 
     a = ap.parse_args()
+    moves.resolve_args(a)
     a.fn(a)
 
 teams.bind(globals())
+moves.bind(globals())
 
 if __name__ == "__main__":
     main()
