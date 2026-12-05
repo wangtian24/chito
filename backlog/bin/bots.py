@@ -47,12 +47,17 @@ CREATE INDEX IF NOT EXISTS bot_sessions_sid ON bot_sessions(session_id);
 ROLES = ("cos", "head")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 SET_FIELDS = ("team", "model", "roll_tokens", "roll_days")
-# What a bot session may run without asking: the backlog CLI, the bot CLI, and read-only git/gh. Nothing that edits,
-# deploys or spends (it has no Write/Edit either: bots plan, workers build). Same spirit as chito's background sends.
-ALLOWED_TOOLS = ["Bash(bl:*)", "Bash(bot:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
-                 "Bash(git branch:*)", "Bash(git fetch:*)", "Bash(git rev-parse:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)",
-                 "Bash(gh pr diff:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
-DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit"]
+# What a bot session may run without asking: reading and filing in the backlog, its own handoff, and read-only gh.
+# Nothing that edits, deploys or spends: no `bl run`/daemon (paid workers), no `bot start|open|set`, no git (diff/log
+# --output writes files, fetch --upload-pack runs commands), and no Write/Edit. Bots plan, workers build.
+ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "log", "graph", "team status", "team show",
+                                              "team ls", "add", "comment", "memo", "say", "msg reply", "milestone ls",
+                                              "milestone show")] + \
+                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(git status:*)",
+                 "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
+DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)",
+                    "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
+                    "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
 START_TIMEOUT = 900
 
 
@@ -215,28 +220,32 @@ def bot_env(bot):
     return env
 
 
-def _tokens(out):
-    u = out.get("usage") or {}
-    n = sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-    return n or None
-
-
 def start(c, bot, quiet=False):
     """A fresh headless session seeded with `bot seed`. The previous session ends; the new one becomes current."""
-    if bot["status"] == "thinking" and (bot["updated"] or "") > B.later(-START_TIMEOUT // 60 - 1):
+    with B.tx(c):   # claim the bot atomically: one headless run per bot at a time (a stale claim expires)
+        n = c.execute("UPDATE bots SET status='thinking', updated=? WHERE name=? AND (status!='thinking' OR updated<=?)",
+                      (B.now(), bot["name"], B.later(-START_TIMEOUT // 60 - 1))).rowcount
+    if not n:
         B.die(f"bot {bot['name']} is already thinking (one headless run per bot at a time)")
-    home = write_home(c, bot)
-    sid = str(uuid.uuid4())
-    prompt = seed(c, bot)
-    cmd = [claude_bin(), "--session-id", sid, *session_flags(bot), "--output-format", "json", "-p", prompt]
-    with B.tx(c):
-        c.execute("UPDATE bots SET status='thinking', updated=? WHERE name=?", (B.now(), bot["name"]))
+    done = False
     try:
-        r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        with B.tx(c):
-            c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=?", (B.now(), bot["name"]))
-        B.die(f"bot {bot['name']}: could not start {cmd[0]}: {e}")
+        home = write_home(c, bot)
+        sid = str(uuid.uuid4())
+        cmd = [claude_bin(), "--session-id", sid, *session_flags(bot), "--output-format", "json", "-p", seed(c, bot)]
+        try:
+            r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            B.die(f"bot {bot['name']}: could not start {cmd[0]}: {e}")
+        sid = _record(c, bot, cmd, r, sid, quiet)
+        done = True
+    finally:
+        if not done:   # failure, Ctrl-C or kill: the bot is as it was
+            with B.tx(c):
+                c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=?", (B.now(), bot["name"]))
+    return sid
+
+
+def _record(c, bot, cmd, r, sid, quiet=False):
     out = {}
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
@@ -244,20 +253,17 @@ def start(c, bot, quiet=False):
         pass
     sid = out.get("session_id") or sid
     if r.returncode or out.get("is_error"):
-        with B.tx(c):
-            c.execute("UPDATE bots SET status='asleep', updated=? WHERE name=?", (B.now(), bot["name"]))
         B.die(f"bot {bot['name']}: {cmd[0]} exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}")
     t = B.now()
     with B.tx(c):
-        if bot["current_session"]:
-            c.execute("UPDATE bot_sessions SET ended=? WHERE bot=? AND session_id=? AND ended IS NULL", (t, bot["name"], bot["current_session"]))
-        c.execute("INSERT INTO bot_sessions(bot,session_id,started,tokens) VALUES(?,?,?,?)", (bot["name"], sid, t, _tokens(out)))
+        c.execute("UPDATE bot_sessions SET ended=? WHERE bot=? AND ended IS NULL", (t, bot["name"]))
+        # tokens stays empty here: the usage of a -p run is summed over its API calls, not the context size (rolling reads the transcript)
+        c.execute("INSERT INTO bot_sessions(bot,session_id,started) VALUES(?,?,?)", (bot["name"], sid, t))
         c.execute("UPDATE bots SET current_session=?, status='asleep', updated=? WHERE name=?", (sid, t, bot["name"]))
         B.event(c, "bot", body=f"bot {bot['name']}: new session {sid[:8]}" + (f" (after {bot['current_session'][:8]})" if bot["current_session"] else ""))
-    if not quiet:
-        print(sid)
-        if out.get("result"):
-            print(out["result"].strip())
+    print(sid, file=sys.stderr if quiet else sys.stdout)
+    if out.get("result"):
+        print(out["result"].strip(), file=sys.stderr if quiet else sys.stdout)
     return sid
 
 
@@ -331,6 +337,10 @@ def cmd_bot(a):
                     v = B.teams.check_team(c, v)
                     if b["role"] == "head" and not v:
                         B.die("a head bot needs a team")
+                    if b["role"] == "head" and c.execute("SELECT 1 FROM bots WHERE role='head' AND team=? AND name!=?", (v, name)).fetchone():
+                        B.die(f"team {v} already has a head (bot ls)")
+                if k == "model" and not v.strip():
+                    B.die("model can't be empty (e.g. sonnet)")
                 if k in ("roll_tokens", "roll_days"):
                     if not v.isdigit():
                         B.die(f"{k} is a number")
@@ -365,7 +375,9 @@ def cmd_bot(a):
         text = sys.stdin.read() if a.message in (None, "-") else a.message
         if not (text or "").strip():
             B.die("bot handoff: the note is empty (bot handoff -m \"...\" or - for stdin)")
-        row = current_row(c, b)
+        me = os.environ.get("CLAUDE_CODE_SESSION_ID") if not name else None   # an older session still open hands off its own row
+        row = (c.execute("SELECT * FROM bot_sessions WHERE bot=? AND session_id=? ORDER BY id DESC LIMIT 1", (b["name"], me)).fetchone()
+               if me else None) or current_row(c, b)
         if not row:
             B.die(f"bot {b['name']} has no current session (bot start {b['name']})")
         with B.tx(c):

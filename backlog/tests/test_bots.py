@@ -87,6 +87,10 @@ class BotsTest(unittest.TestCase):
         g = json.loads(self.bot("show", "growth", "--json"))
         self.assertEqual((g["model"], g["roll_tokens"]), ("opus", 5000))
         self.assertNotEqual(self.bot("set", "growth", "team=", ok=False).returncode, 0)
+        self.assertNotEqual(self.bot("set", "growth", "model=", ok=False).returncode, 0)
+        self.bot("add", "ops", "--role", "head", "--team", "OPS")
+        self.assertNotEqual(self.bot("set", "ops", "team=GROWTH", ok=False).returncode, 0)   # one head per team
+        self.bot("set", "ops", "team=OPS")
 
     def test_seed(self):
         self.setup_team()
@@ -113,7 +117,11 @@ class BotsTest(unittest.TestCase):
         self.assertEqual(a[0], "--session-id")
         sid1 = a[1]
         self.assertEqual(a[a.index("--model") + 1], "sonnet")
-        self.assertIn("Bash(bl:*)", a[a.index("--allowedTools") + 1])
+        allowed = a[a.index("--allowedTools") + 1].split(",")
+        self.assertIn("Bash(bl add:*)", allowed)
+        self.assertIn("Bash(bot handoff:*)", allowed)
+        for bad in ("Bash(bl:*)", "Bash(bot:*)", "Bash(bl run:*)", "Bash(bot start:*)", "Bash(git diff:*)", "Bash(git fetch:*)"):
+            self.assertNotIn(bad, allowed)
         self.assertIn("Edit", a[a.index("--disallowedTools") + 1])
         self.assertEqual(a[a.index("--output-format") + 1], "json")
         self.assertIn("# Team GROWTH: Growth", a[a.index("-p") + 1])
@@ -123,7 +131,7 @@ class BotsTest(unittest.TestCase):
         self.assertEqual((resume["cwd"], resume["bl_bot"]), (os.path.realpath(home), "growth"))
         g = json.loads(self.bot("show", "growth", "--json"))
         self.assertEqual((g["current_session"], g["status"]), (sid1, "asleep"))
-        self.assertEqual([(s["session_id"], s["ended"], s["tokens"]) for s in g["sessions"]], [(sid1, None, 1250)])
+        self.assertEqual([(s["session_id"], s["ended"], s["tokens"]) for s in g["sessions"]], [(sid1, None, None)])
         dry = json.loads(self.bot("open", "growth", "--dry-run"))
         self.assertEqual((dry["cmd"][1:3], dry["cwd"]), (["--resume", sid1], home))
 
@@ -145,14 +153,26 @@ class BotsTest(unittest.TestCase):
         self.assertEqual(g["current_session"], sid2)
         self.assertEqual([(s["session_id"], bool(s["ended"])) for s in g["sessions"]], [(sid2, False), (sid1, True)])
         self.bot("handoff", "growth", "-m", "second")
+        # an older session still open hands off onto its own row, not the new current one
+        self.bot("handoff", "-m", "late note from session 1", env={"CLAUDE_CODE_SESSION_ID": sid1})
+        g = json.loads(self.bot("show", "growth", "--json"))
+        self.assertEqual([s["handoff"] for s in g["sessions"]], ["second", "late note from session 1"])
         seed = self.bot("seed", "growth")
-        self.assertLess(seed.index("second"), seed.index("note 3"))   # newest first, last two
+        self.assertLess(seed.index("second"), seed.index("late note"))   # newest first, last two
         # a failing claude leaves the bot as it was
         r = self.bot("start", "growth", ok=False, env={"FAKE_CLAUDE_FAIL": "1"})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("boom", r.stderr)
         g = json.loads(self.bot("show", "growth", "--json"))
         self.assertEqual((g["current_session"], g["status"], len(g["sessions"])), (sid2, "asleep", 2))
+        # one headless run per bot: a fresh 'thinking' claim refuses a second start
+        import sqlite3
+        db = sqlite3.connect(self.env["BL_DB"])
+        db.execute("UPDATE bots SET status='thinking', updated=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE name='growth'"); db.commit()
+        r = self.bot("start", "growth", ok=False)
+        self.assertIn("already thinking", r.stderr)
+        db.execute("UPDATE bots SET updated='2000-01-01T00:00:00Z' WHERE name='growth'"); db.commit(); db.close()
+        self.bot("start", "growth")   # a stale claim expires
 
 
 if __name__ == "__main__":
