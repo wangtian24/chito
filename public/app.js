@@ -4,6 +4,7 @@ import { makeChords } from '/keys.js';
 import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
 import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath, resetSchedules, closeScheduleReport, hideScheduleReport } from '/schedules.js';
+import { syncTeamsNav } from '/teams.js';
 import { load as loadWorkOrders } from '/work-orders.js';
 import { load as loadDaemonSettings } from '/daemon-settings.js';
 import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel } from '/backlog.js';
@@ -1359,6 +1360,7 @@ function setView(view) {
   document.querySelectorAll('.views .view-tab').forEach(t => {
     if (t.dataset.view === view) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   });
+  syncTeamsNav();
   if (view === 'artifacts') { document.title = `${t('Artifacts')} · chito`; renderBoard(); }
 }
 
@@ -1369,7 +1371,7 @@ $('#board-refresh').addEventListener('click', async () => { toast(t('Refreshing 
 document.querySelectorAll('.views .view-tab').forEach(t => t.addEventListener('click', e => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   e.preventDefault();
-  const path = { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
+  const path = t.dataset.path || { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
   if (t.dataset.view === 'schedules') resetSchedules();
   if (location.pathname !== path) history.pushState({}, '', path);
   route();

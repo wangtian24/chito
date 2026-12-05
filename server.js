@@ -14,6 +14,7 @@ import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
+import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -118,6 +119,8 @@ const STATIC = {
   '/deploy.js': ['public/deploy.js', 'text/javascript'],
   '/schedules.js': ['public/schedules.js', 'text/javascript'],
   '/schedules.css': ['public/schedules.css', 'text/css'],
+  '/teams.js': ['public/teams.js', 'text/javascript'],
+  '/teams.css': ['public/teams.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],
   '/stats.js': ['public/stats.js', 'text/javascript'],
@@ -441,7 +444,7 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
     }
-    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/')) {
+    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/')) {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');
     }
     // Self-hosted theme fonts (scripts/fetch-fonts.mjs): content-named, so they never change and cache for good.
@@ -524,6 +527,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/stats' && req.method === 'GET') return send(res, 200, await statsSummary({ refresh: url.searchParams.get('refresh') === '1' }));
     if (p === '/api/backlog' && req.method === 'GET') { const { body, etag } = await backlogBody(); return sendTagged(req, res, body, etag); }
+    // Teams (lib/teams.js): the board's grouping and /teams read these; bl team ... --json underneath.
+    if (p === '/api/teams' && req.method === 'GET') return send(res, 200, await teamsList(blRun));
+    const tm = p.match(/^\/api\/teams\/([A-Za-z0-9_-]{1,31})$/);
+    if (tm && req.method === 'GET') { const t = await teamDetail(blRun, tm[1]); return t ? send(res, 200, t) : send(res, 404, { error: 'no such team' }); }
     if (p === '/api/backlog/search' && req.method === 'GET') return send(res, 200, { tickets: await searchTickets(url.searchParams.get('q') || '') });
     if (p === '/api/backlog/showcase' && req.method === 'GET') {
       let file = null;
@@ -548,7 +555,7 @@ const server = http.createServer(async (req, res) => {
       const args = blArgs(body);
       if (!args) return send(res, 400, { error: 'action not allowed' });
       return execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout: 20000 }, (err, stdout, stderr) =>
-        err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }));
+        { clearTeamsCache(); return err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }); });
     }
     let bm = p.match(/^\/api\/backlog\/ticket\/([A-Za-z0-9_.-]{1,80})$/);
     if (bm && req.method === 'GET') {
