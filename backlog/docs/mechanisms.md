@@ -21,6 +21,7 @@ machine (`~/.backlog/bin`), recorded here so it isn't forgotten. The detail is i
 |---|---|---|---|
 | **Worker system prompt** (repo) | Teaches every worker the `bl` commands for seeing the project and coordinating. | Automatic | All workers |
 | **Project area** (repo) | Memory (facts and decisions), messages (shown for 7 days) and what each running ticket is touching. It is in every worker prompt, and in chito on the project page. | `bl area`, `bl memo`, `bl say`, `bl touching`, `bl forget` | All projects |
+| **Teams and team memo** (repo) | Projects belong to a team; the team's desk is an evergreen home project whose memory notes are the team memo, shown in every worker prompt of the team's projects. `bl team status` is the live snapshot. | `bl team add/ls/show/set/status`, `bl project set P team=KEY`, `bl memo DESK` | Per team |
 | **Standing instructions** (repo) | Rules for how to work in one project. Every prompt includes them. | `bl instructions P --set …` | Per project |
 | **Human tickets and handoffs** (repo) | A briefing session prepares a handoff packet (TL;DR, pictures, asks); the human answers by resuming it. | `--assignee human`, `bl handoff`, `bl resolve` | Human steps |
 | **Milestones and showcases** (repo) | A showcase ticket produces screenshots, a demo or a link; the human accepts or reopens it. | `bl milestone …` | Per project |

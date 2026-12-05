@@ -10,11 +10,14 @@ bl project add Q "Chores" --executor daemon --evergreen --review self   # modes:
 bl add Q "Rename the old screenshots" --model sonnet
 bl project start Q            # the daemon picks it up
 bl status                     # or open http://localhost:8791/projects
+bl team add OPS "Ops" --desk Q --numbers "5xx rate"   # teams own projects; Q becomes the evergreen desk
+bl project set OTHER team=OPS; bl team status OPS     # live snapshot: projects, milestones, in flight, failed, human, done 24 h
 ```
 
 | Path | What |
 |---|---|
 | `bin/bl` | CLI, `bl run` orchestrator, `bl daemon` (stdlib Python 3.11+, SQLite 3.35+) |
+| `bin/teams.py` | Teams: `bl team …`, project team/desk, team memo in worker prompts |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |
 | `skills/backlog-worker` | The contract for one worker on one ticket |

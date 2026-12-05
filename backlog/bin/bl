@@ -8,6 +8,9 @@ import argparse, json, os, re, shlex, shutil, signal, socket, sqlite3, subproces
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import teams  # noqa: E402  teams.py: bl team, projects.team/desk, team memo (CHITO-BOTS)
+
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
 DB = Path(os.environ.get("BL_DB", HOME / "backlog.db"))
 LOGS = HOME / "logs"
@@ -153,6 +156,7 @@ def connect():
                             "evergreen": "INTEGER NOT NULL DEFAULT 0", "instructions": "TEXT"})
     migrate(c, "runs", {"kind": "TEXT"})
     migrate(c, "tickets", {"milestone": "TEXT"})
+    teams.migrate(c)
     if c.execute("SELECT 1 FROM projects WHERE status='active' LIMIT 1").fetchone():
         try:
             c.execute("UPDATE projects SET status='executing' WHERE status='active'")
@@ -609,6 +613,7 @@ def set_project_status(c, key, new, reason=""):
     p = project_row(c, key)
     if p["status"] == new:
         return
+    teams.desk_guard(p, new)
     c.execute("UPDATE projects SET status=?, updated=?" + (", owner=NULL" if new != "executing" else "") + " WHERE key=?",
               (new, now(), p["key"]))
     event(c, "project", project=p["key"], body=f"{p['status']} → {new}" + (f": {reason}" if reason else ""))
@@ -758,10 +763,10 @@ def cmd_project(a):
     if a.action == "add":
         key = a.key.upper()
         with tx(c):
-            c.execute("INSERT INTO projects(key,name,repo,doc_slug,status,executor,evergreen,created,updated) "
-                      "VALUES(?,?,?,?,'planning',?,?,?,?)",
+            c.execute("INSERT INTO projects(key,name,repo,doc_slug,status,executor,evergreen,team,created,updated) "
+                      "VALUES(?,?,?,?,'planning',?,?,?,?,?)",
                       (key, a.name or key, os.path.expanduser(a.repo) if a.repo else None, a.doc,
-                       a.executor or "session", 1 if a.evergreen else 0, now(), now()))
+                       a.executor or "session", 1 if a.evergreen else 0, teams.check_team(c, a.team), now(), now()))
             if a.review:
                 c.execute("INSERT OR REPLACE INTO settings VALUES(?,?,?)", (f"project:{key}", "review", json.dumps(a.review)))
             event(c, "created", project=key, body=f"project {key}")
@@ -771,7 +776,8 @@ def cmd_project(a):
                  (SELECT state, count(*) n FROM tickets WHERE project=p.key GROUP BY state)) counts
                  FROM projects p ORDER BY key""").fetchall()
         out(a, [rowd(r) for r in rows],
-            "\n".join(f"{r['key']:16} {r['status']:9} {r['executor']:7}{' evergreen' if r['evergreen'] else ''}  {r['name']}  {r['counts']}  {r['repo'] or ''}"
+            "\n".join(f"{r['key']:16} {r['status']:9} {r['executor']:7}{' evergreen' if r['evergreen'] else ''}"
+                      f"{' team=' + r['team'] if r['team'] else ''}{' desk' if r['desk'] else ''}  {r['name']}  {r['counts']}  {r['repo'] or ''}"
                       for r in rows) or "(no projects)")
     elif a.action in ("start", "pause", "resume", "plan", "archive", "done"):
         new = {"start": "executing", "resume": "executing", "pause": "paused", "plan": "planning",
@@ -790,10 +796,19 @@ def cmd_project(a):
         if not fields or any("=" not in f for f in fields):
             die("usage: bl project set KEY field=value ...")
         with tx(c):
+            p = project_row(c, p["key"])   # re-read inside the transaction: the desk guards below depend on it
             for kv in fields:
                 k, v = kv.split("=", 1)
-                if k not in ("name", "repo", "doc_slug", "status", "executor", "evergreen", "instructions"):
+                if k not in ("name", "repo", "doc_slug", "status", "executor", "evergreen", "instructions", "team"):
                     die(f"unknown project field {k}")
+                if k == "team":
+                    if p["desk"] and (v or "").upper() != (p["team"] or ""):
+                        die(f"{p['key']} is the desk of team {p['team']}: give the team another desk first (bl team set {p['team']} desk=OTHER)")
+                    v = teams.check_team(c, v) or ""
+                if k == "status":
+                    teams.desk_guard(p, v)
+                if k == "evergreen" and p["desk"] and v.lower() not in ("1", "true", "yes", "on"):
+                    die(f"{p['key']} is a team desk: desks stay evergreen")
                 if k == "executor" and v not in ("daemon", "session", "auto"):
                     die("executor must be session (SO: you start an orchestrator), auto (DSO: the daemon starts orchestrator sessions) or daemon (DQ: queue)")
                 if k == "instructions" and v == "-":
@@ -1401,6 +1416,7 @@ def build_prompt(c, t, compact=False):
                   f"- When your PR is ready and a blocker is still running: `bl park {t['key']} --pr <url>`. That frees your "
                   "slot; the daemon resumes this same session once every blocker is done, to rebase onto main, re-test and merge.", ""]
         L += project_now(c, t)
+        L += teams.memo_lines(c, t["project"])
         if comments:
             L.append("## Notes on this ticket (newest first)")
             L += [f"- {e['at']} {e['actor']}: {e['body']}" for e in comments]
@@ -1858,9 +1874,14 @@ def cmd_status(a):
     c = connect()
     with tx(c):
         reap(c)
-    projs = c.execute("SELECT * FROM projects WHERE status!='archived' ORDER BY key").fetchall()
+    groups = teams.team_order(c)   # grouped by team, desk first; unowned last
+    has_teams = any(t is not None for t, _ in groups)
     res, lines = [], []
-    for p in projs:
+    heads = {ps[0]["key"]: t for t, ps in groups if ps}
+    for p in (p for _, ps in groups for p in ps):
+        if has_teams and p["key"] in heads:
+            tm = heads[p["key"]]
+            lines.append(f"== Team {tm['key']}: {tm['name']} ==" if tm else "== No team (bl project set P team=KEY) ==")
         cnt = {r["state"]: r["n"] for r in c.execute("SELECT state, count(*) n FROM tickets WHERE project=? GROUP BY state", (p["key"],))}
         tot = sum(cnt.values())
         rd = ready(c, p["key"])
@@ -1870,10 +1891,10 @@ def cmd_status(a):
         runs = c.execute("SELECT * FROM runs WHERE project=? AND status='running'", (p["key"],)).fetchall()
         orphan = bool(c.execute(f"SELECT 1 FROM projects p WHERE key=? AND status='executing' AND executor='session' AND {orphan_sql(c)}",
                                 (p["key"],)).fetchone()) and not runs
-        res.append({"project": p["key"], "status": p["status"], "executor": p["executor"], "evergreen": bool(p["evergreen"]),
+        res.append({"project": p["key"], "team": p["team"], "desk": bool(p["desk"]), "status": p["status"], "executor": p["executor"], "evergreen": bool(p["evergreen"]),
                     "owner": p["owner"], "orphaned": orphan, "counts": cnt, "ready": [r["key"] for r in rd],
                     "needs_human": [dict(h) for h in human], "runs": [dict(r) for r in runs]})
-        lines.append(f"{p['key']} [{p['status']}, {p['executor']}{', evergreen' if p['evergreen'] else ''}"
+        lines.append(f"{p['key']} [{p['status']}, {p['executor']}{', desk' if p['desk'] else ', evergreen' if p['evergreen'] else ''}"
                      f"{', ORPHANED' if orphan else ''}]: {cnt.get('done', 0)}/{tot} done · " +
                      " ".join(f"{s}={cnt[s]}" for s in STATES if s in cnt and s != "done") +
                      (f" · ready: {','.join(r['key'] for r in rd[:6])}" if rd else "") +
@@ -1894,7 +1915,7 @@ def cmd_status(a):
             f"daemon: {'running' if d['alive'] else 'NOT running'}{'' if d['enabled'] else ' (paused)'} · "
             f"{d['workers']} working · {d['runs_today']} runs today · in flight {d['in_flight']}/{setting(c, 'global_max_parallel')}")
     if a.json:
-        print(json.dumps({"daemon": d, "projects": res}, indent=1, default=str))
+        print(json.dumps({"daemon": d, "teams": [dict(t) for t, _ in groups if t], "projects": res}, indent=1, default=str))
     else:
         print("\n".join([head] + lines) if lines else head)
 
@@ -2457,10 +2478,9 @@ def human_ready(c):
 # without killing running workers (a plain restart terminates its children).
 SELF = Path(__file__).resolve()
 def _mtime():
-    try:
-        return SELF.stat().st_mtime
-    except OSError:
-        return None
+    """bl and the modules it imports (teams.py); a missing file is skipped so a rollback still triggers a reload."""
+    m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve()) if f.exists())
+    return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
 def source_changed():
@@ -3586,6 +3606,7 @@ def main():
     p.add_argument("--prompt", action="store_true", help="report: print the wrap-up prompt (the collected inputs) instead")
     p.add_argument("--no-gh", dest="no_gh", action="store_true", help="report --prompt: skip GitHub and git lookups")
     p.add_argument("--by", help="report: who wrote it (default: this agent)")
+    p.add_argument("--team", help="add: the team that owns the project (bl team ls)")
     p.add_argument("fields", nargs="*")
     p = P("add", cmd_add); p.add_argument("project"); p.add_argument("title"); p.add_argument("-b", "--body"); p.add_argument("-f", "--file")
     p.add_argument("--after", help="blockers, comma-separated"); p.add_argument("--blocks", help="tickets that wait on this one")
@@ -3639,6 +3660,7 @@ def main():
     p = P("prompt", cmd_prompt); p.add_argument("key"); p.add_argument("--compact", action="store_true")
     p = P("worktree", cmd_worktree); p.add_argument("key")
     P("status", cmd_status)
+    teams.add_parser(P)
     p = P("log", cmd_log); p.add_argument("project", nargs="?"); p.add_argument("-n", type=int, default=30)
     p = P("export", cmd_export); p.add_argument("project")
     p = P("run", cmd_run); p.add_argument("project"); p.add_argument("--parallel", type=int)
@@ -3691,6 +3713,8 @@ def main():
 
     a = ap.parse_args()
     a.fn(a)
+
+teams.bind(globals())
 
 if __name__ == "__main__":
     main()
