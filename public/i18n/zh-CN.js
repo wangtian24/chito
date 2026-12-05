@@ -776,6 +776,8 @@ export default {
   "Recently finished": "最近完成",
   "Execution Summary": "执行总结",
   "Hide the wrap-up report": "隐藏项目总结",
+  "New: not opened yet": "新：尚未打开",
+  "new": "新",
   "Show wrap-up report": "显示项目总结",
   "Hide": "隐藏",
   "Written {when}": "写于 {when}",
