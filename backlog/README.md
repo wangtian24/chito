@@ -17,6 +17,7 @@ bot add ops --role head --team OPS; bot seed ops    # a bot: identity + rolling 
 bot open ops                  # claude --resume <its current session> in its home (starts one first); bot start = fresh session
 bot roll --check              # each bot's session size/age and whether it is due to roll; bot roll ops = hand off + fresh session now
 bot ask ops "Is main green?" --wait 300   # inbox row + wake; prints the answer (bot reply ID "…"); bot inbox ops lists them
+bot post "Milestone M2 showcased: <link>"   # (inside a bot session) a short update in #mapcouch-teams; ≤4/day, ≤8 lines; replies in its thread reach the bot
 ```
 
 | Path | What |
@@ -25,6 +26,7 @@ bot ask ops "Is main green?" --wait 300   # inbox row + wake; prints the answer 
 | `bin/teams.py` | Teams: `bl team …`, project team/desk, team memo in worker prompts |
 | `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/chat/handoff/roll` (rolling: daemon runs `bot roll --due`) (= `bl bot …`), tables `bots`, `bot_sessions` |
 | `bin/inbox.py` | Bot inbox: `bot ask/reply/inbox/wake`, table `inbox`, wake (terminal hook or headless resume, one run per bot), 2-hop loop guard; daemon runs `bot wake --due`; wrap-ups (finished tickets, project reports) and team events (failed twice, human ticket unblocked, milestone showcased) as quiet FYI rows to the owning team's head, delivered as one digest turn at most every `bot_wake_minutes` (`bot_wakes` off switch) |
+| `bin/posts.py` | Bot posts: `bot post "…" [--thread TS]` (table `bot_posts`, `bot_posts_per_day` 4, ≤8 lines) queued for chito, which posts them to the teams Slack channel and records the ts (`bot outbox ID --ts`); `bot outbox [NAME] [--pending]` lists them |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |

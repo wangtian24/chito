@@ -44,6 +44,7 @@ DEFAULTS = {
     "bot_roll_check_minutes": 5,
     "bot_wakes": True,          # event wakes: a head with unread FYI rows (wrap-ups, events) gets one headless digest turn...
     "bot_wake_minutes": 60,     # ...at most this often (bots/inbox.py events_due)
+    "bot_posts_per_day": 4,     # bot post: at most this many Slack posts per bot in any 24 hours (bots/posts.py)
     "notify_human_cmd": "",     # how to tell the human a handoff is ready; empty = a macOS notification ($BL_MSG, $BL_TICKET, $BL_URL)
     "board_url": "http://localhost:8791/projects",
     "quota_backoff_minutes": 30, # when a worker hits a usage limit and no reset time is given

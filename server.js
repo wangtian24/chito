@@ -16,7 +16,7 @@ import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
 import { handleBots, sendToBot, openBot } from './lib/bots.js';
-import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders } from './lib/work-orders.js';
+import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders, flushTeamsPosts } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // Started by launchd, chito gets a bare PATH (/usr/bin:/bin:…) without the folders where claude, gh, codex and pi
@@ -543,6 +543,11 @@ const server = http.createServer(async (req, res) => {
     const tm = p.match(/^\/api\/teams\/([A-Za-z0-9_-]{1,31})$/);
     if (tm && req.method === 'GET') { const t = await teamDetail(blRun, tm[1]); return t ? send(res, 200, t) : send(res, 404, { error: 'no such team' }); }
     // Bots (lib/bots.js): the Org page, a bot's chat pane, send and open in terminal.
+    // bot post pokes this to send its queued post now (lib/teams-channel.js).
+    if (p === '/api/bots/posts/flush') {
+      if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+      try { return send(res, 200, await flushTeamsPosts()); } catch (e) { return send(res, 500, { error: e.message }); }
+    }
     if (p === '/api/bots' || p.startsWith('/api/bots/')) { if (await handleBots(req, res, p, BOT_DEPS)) return; }
     if (p === '/api/backlog/search' && req.method === 'GET') return send(res, 200, { tickets: await searchTickets(url.searchParams.get('q') || '') });
     if (p === '/api/backlog/showcase' && req.method === 'GET') {

@@ -93,6 +93,7 @@ function render() {
     group(t('Channel'),
       row(t('Check Slack'), t('Read the channel and file what you post there'), seg([[true, t('On')], [false, t('Off')]], s.enabled, '', v => save({ enabled: v }))),
       row(t('Channel'), t('The bot must be in it'), field(s.channel, 'mapcouch-work-orders', v => save({ channel: v }))),
+      row(t('Teams channel'), t('Where bots post briefs; replies there reach the bot'), field(s.teamsChannel || '', 'mapcouch-teams', v => save({ teamsChannel: v }))),
       row(t('Only from'), t('Slack user IDs, comma separated; nobody else is answered'), field(s.users, 'U0123ABCD', v => save({ users: v })))),
     group(t('Timing'),
       row(t('Check every'), t('The normal gap between checks'), seg(data.steps.map(n => [n, t('{n} min', { n })]), s.everyMin, '', v => save({ everyMin: v }))),
