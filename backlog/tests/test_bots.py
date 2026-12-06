@@ -148,6 +148,7 @@ class BotsTest(unittest.TestCase):
         allowed = a[a.index("--allowedTools") + 1].split(",")
         self.assertIn("Bash(bl add:*)", allowed)
         self.assertIn("Bash(bot handoff:*)", allowed)
+        self.assertIn("Bash(bl set:*)", allowed)   # heads prepare human tickets; bots.set_guard narrows the fields
         for bad in ("Bash(bl:*)", "Bash(bot:*)", "Bash(bl run:*)", "Bash(bot start:*)", "Bash(git diff:*)", "Bash(git fetch:*)"):
             self.assertNotIn(bad, allowed)
         self.assertIn("Edit", a[a.index("--disallowedTools") + 1])
@@ -201,6 +202,23 @@ class BotsTest(unittest.TestCase):
         self.assertIn("already thinking", r.stderr)
         db.execute("UPDATE bots SET updated='2000-01-01T00:00:00Z' WHERE name='growth'"); db.commit(); db.close()
         self.bot("start", "growth")   # a stale claim expires
+
+    def test_bot_set_guard(self):
+        """A bot may prepare a ticket for the owner (title/body/priority, assignee human), nothing else (CHITO-BOTS-21)."""
+        self.setup_team()
+        self.bot("add", "growth", "--role", "head", "--team", "GROWTH")
+        as_bot = {"BL_BOT": "growth"}
+        self.bl("set", "MC-GROWTH-1", "assignee=human", "body=Pick the post's channel first.", "priority=1", env=as_bot)
+        t = json.loads(self.bl("show", "MC-GROWTH-1", "--json"))
+        self.assertEqual((t["assignee"], t["body"], t["priority"]), ("human", "Pick the post's channel first.", 1))
+        for bad in ("result=done", "max_attempts=9", "assignee=alice", "assignee=", "review=self", "meta.x=1", "labels=a", "milestone=M1"):
+            r = self.bl("set", "MC-GROWTH-1", "title=sneaky", bad, ok=False, env=as_bot)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("a bot may only set", r.stderr)
+        self.assertEqual(json.loads(self.bl("show", "MC-GROWTH-1", "--json"))["assignee"], "human")
+        self.assertEqual(json.loads(self.bl("show", "MC-GROWTH-1", "--json"))["title"], "Write the launch post")
+        self.bl("set", "MC-GROWTH-1", "max_attempts=5")   # a human or worker is not limited
+        self.assertIn("bl set KEY assignee=human", (Path(self.tmp.name) / "bots" / "growth" / "CLAUDE.md").read_text())
 
     def test_chat(self):
         """bot chat (chito's chat pane): starts a session when there is none, then one resumed turn with the bot's flags."""
