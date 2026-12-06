@@ -172,6 +172,15 @@ class GoalCheckTest(unittest.TestCase):
         other = json.loads(self.bl("show", "P-2", "--json"))
         self.assertEqual((other["state"], other["finished"]), ("done", "2026-01-01T00:00:00Z"))
 
+    def test_milestone_check_does_not_nudge_when_its_ticket_was_nudged(self):
+        self.bl("config", "global", "goal_check", "on")
+        self.bl("config", "global", "goal_nudge_rate", "1")
+        self.bl("milestone", "add", "P", "M", "-b", "UNMET-DEMO milestone goal", "--showcase", "none")
+        k = self.finish("flagged", "Done when: UNMET-DEMO.")
+        c = sqlite3.connect(self.db); c.execute("UPDATE tickets SET milestone='P-M1' WHERE key=?", (k,)); c.commit(); c.close()
+        self.assertIn("→ nudge-pending", self.bl("goal", "check", k))
+        self.assertIn(f"→ skipped: {k} was nudged", self.bl("goal", "milestone", "P-M1"))
+
 
 if __name__ == "__main__":
     unittest.main()
