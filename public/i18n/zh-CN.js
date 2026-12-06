@@ -942,6 +942,8 @@ export default {
   "On": "开启",
   "Channel": "频道",
   "The bot must be in it": "机器人需要在频道里",
+  "Teams channel": "团队频道",
+  "Where bots post briefs; replies there reach the bot": "机器人在这里发简报；在帖子里回复会转给该机器人",
   "Check every": "检查间隔",
   "{n} min": "{n} 分钟",
   "Default project": "默认项目",

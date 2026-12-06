@@ -199,6 +199,13 @@ message lands in the bot's inbox (`bl bot ask NAME - --from channel:slack:<threa
 inbox row and posts the answer in the thread (and a second answer, if the bot asked another bot first), then ✅. Replies
 in that thread keep talking to the same bot (`--thread` = the first inbox id); a reply with another name switches bots.
 
+**The teams channel.** Bots post briefs and updates to a second channel, **Teams channel** in Settings → Work orders
+(#mapcouch-teams): `bot post "…"` from a bot session (the CoS morning brief; a head's milestone, decision needed or weekly
+summary) appears as `*Growth head:* …`, at most 4 posts per bot per day (`bl config global bot_posts_per_day N`), at most
+8 lines. A reply in a post's thread goes to that bot (the post quoted) and its answer comes back in the thread; more
+replies keep talking to it, `cos: …` switches. A top-level message there goes to the bot it names (`to growth: …`), or
+to the Chief of Staff. It uses the work orders' token, allow list and check schedule.
+
 **Asking a bot over HTTP** (channel-agnostic, for other front ends such as yupp-agent):
 
 | Call | Body / answer |

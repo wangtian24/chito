@@ -567,7 +567,9 @@ def cmd(c, a):
             B.die('usage: bot ask NAME "message" [--from human|bot:<n>|channel:<id>] [--thread ID] [--wait SECONDS]')
         if a.wait is not None and me_bot(c):
             B.die("a bot doesn't --wait: the answer comes to your inbox and wakes you")
-        iid = ask(c, name, body, frm=a.sender, thread=a.thread, ticket=a.ticket)
+        if a.thread is not None and not str(a.thread).isdigit():
+            B.die("bot ask --thread: an inbox id")
+        iid = ask(c, name, body, frm=a.sender, thread=int(a.thread) if a.thread is not None else None, ticket=a.ticket)
         bot = BOTS.bot_row(c, name)
         if a.no_wake:
             how = "queued (no wake)"
@@ -636,7 +638,7 @@ def cmd(c, a):
 
 def add_args(p):
     p.add_argument("--from", dest="sender", help="ask: human (default) | bot:<name> | channel:<id> (a bot session is always itself)")
-    p.add_argument("--thread", type=int, help="ask: continue the thread of this inbox id (hops count on)")
+    p.add_argument("--thread", help="ask: continue the thread of this inbox id (hops count on); post: the Slack ts of a bot post's thread")
     p.add_argument("--ticket", help="ask: the ticket this is about")
     p.add_argument("--wait", type=float, help="ask: block up to SECONDS for the answer and print it (exit 2 on timeout)")
     p.add_argument("--no-wake", dest="no_wake", action="store_true", help="ask: only queue it (bot wake NAME later)")

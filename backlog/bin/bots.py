@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 
 import inbox  # inbox.py: bot ask / reply / inbox / wake (CHITO-BOTS-12)
+import posts  # posts.py: bot post / outbox, the teams Slack channel (CHITO-BOTS-17)
 
 G = {}  # bl's globals, set by bind()
 
@@ -60,11 +61,11 @@ SET_FIELDS = ("team", "model", "roll_tokens", "roll_days")
 ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "log", "graph", "team status", "team show",
                                               "team ls", "add", "comment", "memo", "say", "msg reply", "milestone ls",
                                               "milestone show")] + \
-                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(bot ask:*)", "Bash(bot reply:*)", "Bash(bot inbox:*)",
+                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(bot ask:*)", "Bash(bot reply:*)", "Bash(bot inbox:*)", "Bash(bot post:*)",
                  "Bash(git status:*)",
                  "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
 DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)", "Bash(bot wake:*)",
-                    "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
+                    "Bash(bot outbox:*)", "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
                     "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
 START_TIMEOUT = 900
 ROLL_IDLE_MINUTES = 15     # a transcript written this recently is a session in use: don't roll it
@@ -78,12 +79,14 @@ def bind(g):
     global G
     G = g
     inbox.bind(g, sys.modules[__name__])
+    posts.bind(g, sys.modules[__name__])
 
 
 def migrate(c):
     """Additive and idempotent: called from bl's connect()."""
     c.executescript(BOT_SCHEMA)
     inbox.migrate(c)
+    posts.migrate(c)
 
 
 def claude_bin():
@@ -176,6 +179,11 @@ def rules(c, bot):
          "- A message in your inbox (another bot, a channel) arrives as `[bot inbox #N from ...]`: answer with `bot reply N \"...\"`. "
          "To ask another bot (`bot ls`), read first, then `bot ask NAME \"...\"`: its answer comes to your inbox and wakes you, "
          "so end your turn instead of waiting, and answer your asker with `bot reply` once it comes. A bot-to-bot thread stops after 2 hops.",
+         "- Slack: `bot post \"...\"` puts a short update in the teams channel (#mapcouch-teams) under your title. Only for "
+         + ("the morning brief and what the owner must see today" if bot["role"] == "cos" else
+            "a milestone reached, a decision needed from the owner, or your weekly summary")
+         + ": at most 8 lines, at most a few posts a day, detail behind chito/arti links. A reply in its thread comes to your "
+         "inbox (from channel:slack:...): answer with `bot reply N`, which chito posts back in that thread. Nowhere else.",
          ] + ([
          f"- Wrap-ups: when a ticket in your team finishes (done or failed) or a project's wrap-up report is stored, a "
          "`[bot inbox #N from worker:KEY, FYI]` row lands in your inbox; so do team events (`from event`: a milestone "
@@ -666,6 +674,8 @@ def cmd_bot(a):
         chat(c, b, text.strip())
     elif act in ("ask", "reply", "inbox", "wake"):
         inbox.cmd(c, a)
+    elif act in ("post", "outbox"):
+        posts.cmd(c, a)
     elif act == "handoff":
         if name == "-":   # bot handoff - <<'EOF'
             name, a.message = "", "-"
@@ -689,7 +699,7 @@ def cmd_bot(a):
 def add_parser(P):
     p = P("bot", cmd_bot, help="bots: the CoS and team heads, each an identity with a rolling session (also: the `bot` command)")
     p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "chat", "handoff", "roll",
-                                         "ask", "reply", "inbox", "wake"])
+                                         "ask", "reply", "inbox", "wake", "post", "outbox"])
     p.add_argument("name", nargs="?", help="bot name (handoff: optional inside a bot session; reply: the inbox id)")
     p.add_argument("fields", nargs="*", help="set: field=value; ask/reply: the message")
     p.add_argument("--role", choices=ROLES); p.add_argument("--team"); p.add_argument("--model", help="add: default sonnet")
@@ -698,5 +708,6 @@ def add_parser(P):
     p.add_argument("--check", action="store_true", help="roll: show each bot's size, age and whether it is due; roll nothing")
     p.add_argument("--force", action="store_true", help="roll NAME: even if its transcript was written in the last few minutes")
     inbox.add_args(p)
+    posts.add_args(p)
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="open: print the command and cwd instead of running it")
     return p
