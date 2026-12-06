@@ -80,7 +80,21 @@ class WakesTest(unittest.TestCase):
         self.bl("config", "global", "bot_wakes", "true")
         self.bl("add", "APP", "Share card")
         self.finish("APP-2")
-        self.assertIn("growth: resume (events)", self.bot("wake", "--due"))   # never had an event wake: due at once
+        self.assertIn("(nothing waiting)", self.bot("wake", "--due"))   # the ask's wake took FYI rows: window restarted
+        self.age_last_wake(61)
+        self.assertIn("growth: resume (events)", self.bot("wake", "--due"))
+
+    def test_failed_digest_waits_a_window(self):
+        self.bl("add", "APP", "Blog post")
+        self.finish("APP-1")
+        r = self.run_(H.BOT, "wake", "--due", ok=False, env={"FAKE_FAIL": "1"})
+        self.assertIn("growth: failed (events)", r.stdout)
+        self.assertIsNone(self.rows("growth")[0]["read_at"])   # back to unread
+        with sqlite3.connect(self.env["BL_DB"]) as c:   # past the 10-minute failure back-off
+            c.execute("UPDATE bots SET meta=json_set(meta, '$.inbox_failed', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-11 minutes')) WHERE name='growth'")
+        self.assertIn("(nothing waiting)", self.bot("wake", "--due"))   # still inside the hour
+        self.age_last_wake(61)
+        self.assertIn("growth: resume (events)", self.bot("wake", "--due"))
 
     def test_events_land_as_fyi_rows(self):
         self.bl("config", "global", "bot_wakes", "false")
@@ -95,6 +109,8 @@ class WakesTest(unittest.TestCase):
         self.bl("add", "APP", "Approve the copy", "--assignee", "human", "--after", "APP-2,APP-3")  # APP-4
         self.finish("APP-2")                            # APP-3 still open: not yet
         self.assertFalse([r for r in self.rows("growth") if r["ticket"] == "APP-4"])
+        self.finish("APP-3")
+        self.bl("move", "APP-3", "todo")                # reopened and done again: said once while unread
         self.finish("APP-3")
         # milestone showcased
         self.bl("milestone", "add", "APP", "Launch")    # APP-M1 + its showcase ticket APP-5

@@ -312,7 +312,7 @@ def wake(c, name, terminal_only=False, respect_backoff=False, events=False):
             return how
         if BOTS.live_pids(bot["current_session"]) and not BOTS.busy_claim(bot):
             to_terminal(c, bot, rows)
-            if events:
+            if any(r["quiet"] for r in rows):   # FYI rows handed over: the digest window starts again
                 with B.tx(c):
                     BOTS._set_meta(c, bot, event_wake_at=B.now())
             return "terminal"
@@ -335,11 +335,14 @@ def wake(c, name, terminal_only=False, respect_backoff=False, events=False):
                     with B.tx(c):   # the rows go back to unread; the daemon retries after the back-off
                         c.executemany("UPDATE inbox SET read_at=NULL, via=NULL WHERE id=? AND answered_at IS NULL",
                                       [(r["id"],) for r in rows])
-                        BOTS._set_meta(c, bot, inbox_failed=B.now())
+                        # a failed digest waits a whole window, not the 10-minute back-off (claude may be down for long)
+                        BOTS._set_meta(c, bot, inbox_failed=B.now(),
+                                       **({"event_wake_at": B.now()} if any(r["quiet"] for r in rows) else {}))
                     return "failed"
                 how = "resume"
                 with B.tx(c):
-                    BOTS._set_meta(c, bot, inbox_failed=None, **({"event_wake_at": B.now()} if events else {}))
+                    BOTS._set_meta(c, bot, inbox_failed=None,
+                                   **({"event_wake_at": B.now()} if any(r["quiet"] for r in rows) else {}))
                 events = False   # one digest per wake: FYI rows that came in during it wait for the next one
         finally:
             BOTS.unclaim(c, bot)
@@ -399,19 +402,22 @@ def wake_minutes(c):
 
 
 def wakes_on(c):
-    return B.setting(c, "bot_wakes") not in (False, 0, "off", "false", "0", "no", None)
+    v = B.setting(c, "bot_wakes")
+    return (v.strip().lower() if isinstance(v, str) else v) not in (False, 0, "off", "false", "0", "no", "", None)
 
 
 def events_due(c):
     """Bots owed an event wake: event wakes on, unread FYI rows nobody took, and no event wake in the last
-    bot_wake_minutes (meta.event_wake_at). A bot with a non-quiet unread row is woken anyway (wake_due) and takes its
+    bot_wake_minutes (meta.event_wake_at: any wake that hands FYI rows over, or a failed one, restarts it). A bot with a non-quiet unread row is woken anyway (wake_due) and takes its
     FYI rows along."""
     if not wakes_on(c):
         return []
     mins = wake_minutes(c)
     out = []
-    for r in c.execute("SELECT DISTINCT b.name, b.meta FROM inbox i JOIN bots b ON b.name=i.to_bot "
+    for r in c.execute("SELECT DISTINCT b.* FROM inbox i JOIN bots b ON b.name=i.to_bot "
                        "WHERE i.read_at IS NULL AND i.quiet=1 AND i.msg IS NULL ORDER BY b.name").fetchall():
+        if backing_off(r) or BOTS.busy_claim(r):   # the daemon would only start a wake that waits
+            continue
         last = json.loads(r["meta"] or "{}").get("event_wake_at")
         age = BOTS._age_days(last) if last else None
         if age is None or age * 1440 >= mins:
@@ -503,6 +509,9 @@ def human_unblocked(c, key):
                        "WHERE d.blocker=? AND t.assignee='human' AND t.state='todo' AND NOT EXISTS ("
                        "SELECT 1 FROM deps d2 JOIN tickets b ON b.key=d2.blocker WHERE d2.ticket=t.key "
                        "AND b.state NOT IN ('done','canceled'))", (key,)).fetchall():
+        if c.execute("SELECT 1 FROM inbox WHERE from_actor='event' AND ticket=? AND body LIKE 'Human ticket %' AND read_at IS NULL",
+                     (t["key"],)).fetchone():
+            continue   # already said and not read yet (a blocker done, reopened, done again)
         _wrap(c, t["project"], "event", f"Human ticket {t['key']} is unblocked and waits on the owner: {t['title']}\n"
               f"(Make sure it says what to do first in at most 3 sentences; bl show {t['key']})", ticket=t["key"])
 
