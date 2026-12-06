@@ -660,6 +660,7 @@ def release_ticket(c, t, reason, count_failure=False, actor=None, keep_staged=Fa
               "finished=CASE WHEN ?='failed' THEN ? ELSE finished END WHERE key=?",
               (new, att, now(), new, now(), t["key"]))
     event(c, "state", t["key"], body=f"in_progress → {new}: {reason}", actor=actor)
+    bots.inbox.ticket_finished(c, t["key"], new)
     return new
 
 QUOTA_RE = re.compile(r"(usage limit (?:reached|hit)|limit reached\||hit your (?:\w+ )?limit|out of (?:extra )?usage|rate_limit_error|overloaded_error|too many requests|\bstatus(?: code)?:? ?429\b|\b429 too many)", re.I)
@@ -1084,6 +1085,7 @@ def cmd_done(a):
             note = " (no review policy for this repo: needs a human to approve, or set one with `bl config project:"\
                    f"{t['project']} review self|pr`)"
         event(c, "state", t["key"], body=f"{t['state']} → {new}{note}" + (f": {a.message}" if a.message else ""))
+        bots.inbox.ticket_finished(c, t["key"], new)   # a wrap-up row for the owning team's head
         finalize_projects(c)
     print(new + note)
 
@@ -1125,6 +1127,8 @@ def cmd_move(a):
         if a.state == "todo" and a.reset:
             c.execute("UPDATE tickets SET attempts=0 WHERE key=?", (t["key"],))
         event(c, "state", t["key"], body=f"{t['state']} → {a.state}" + (f": {a.reason}" if a.reason else ""))
+        if a.state != t["state"]:
+            bots.inbox.ticket_finished(c, t["key"], a.state)
         if a.state == "todo" and project_row(c, t["project"])["status"] == "done":
             set_project_status(c, t["project"], "executing", f"{t['key']} reopened")
         finalize_projects(c)
@@ -1738,6 +1742,7 @@ def cmd_resolve(a):
         c.execute("UPDATE tickets SET state=?, result=coalesce(?, result), claimed_by=NULL, lease_until=NULL, updated=?, finished=? WHERE key=?",
                   (new, a.message, now(), now(), t["key"]))
         event(c, "state", t["key"], body=f"{t['state']} → {new} (human decision)" + (f": {a.message}" if a.message else ""))
+        bots.inbox.ticket_finished(c, t["key"], new)
         if handoff_of(t):
             set_handoff(c, ticket(c, t["key"]), phase="done", decided_at=now())
         finalize_projects(c)
@@ -2848,6 +2853,7 @@ def store_report(c, key, md, by, model=None, sig=None):
         meta["wrapup"] = keep
     c.execute("UPDATE projects SET meta=? WHERE key=?", (json.dumps(meta), p["key"]))
     event(c, "report", project=p["key"], body=f"wrap-up report stored ({by}): {meta['report']['tldr'][:200]}", actor=by)
+    bots.inbox.report_stored(c, p["key"], meta["report"]["tldr"])
 
 def set_wrapup(c, key, **kw):
     p = project_row(c, key)
