@@ -81,7 +81,7 @@ def check(c, name, text, thread):
         B.die(f"bot post: keep it short (at most {MAX_LINES} lines and {MAX_CHARS} characters; this is {len(lines)} lines, "
               f"{len(text)} characters). Put the detail in a ticket, memo or arti page and link it.")
     if thread is not None and not c.execute("SELECT 1 FROM bot_posts WHERE ts=? AND thread_ts IS NULL", (thread,)).fetchone():
-        B.die(f"bot post --thread {thread}: not the thread of a bot post (bot outbox lists them); "
+        B.die(f"bot post --thread {thread}: not the thread of a bot post (only a top-level bot post's ts); "
               "an answer to someone in a thread goes with `bot reply ID`")
     cap, n = per_day(c), used(c, name)
     if n >= cap:
@@ -90,8 +90,8 @@ def check(c, name, text, thread):
 
 
 def queue(c, bot, text, thread=None):
-    check(c, bot["name"], text, thread)
-    with B.tx(c):
+    with B.tx(c):   # the check inside the write lock: posts run in parallel can't pass the limit together
+        check(c, bot["name"], text, thread)
         cur = c.execute("INSERT INTO bot_posts(bot,label,text,thread_ts,created) VALUES(?,?,?,?,?)",
                         (bot["name"], label(c, bot), text, thread, B.now()))
         B.event(c, "bot", body=f"bot {bot['name']}: post #{cur.lastrowid} queued for Slack" + (f" (thread {thread})" if thread else ""))

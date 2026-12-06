@@ -176,3 +176,26 @@ test('the work-orders check runs the teams channel too, and a flush sends a queu
   assert.equal(await wo.teamsCheck({ slack }), null);
   assert.throws(() => wo.saveSettings({ teamsChannel: 'Bad Name!' }), /teams channel/);
 });
+
+test('a failed record is retried without posting twice; a failing send stays queued, then is marked failed', async () => {
+  wo.saveSettings({ teamsChannel: 'C0CPWE5J197' });
+  const slack = fakeSlack(), f = fakeBots();
+  assert.equal(bl(['bot', 'post', 'Brief: all green'], { BL_BOT: 'cos' }).status, 0);
+  let fail = true;
+  const real = { outbox: async () => JSON.parse(execFileSync(BL, ['bot', 'outbox', '--pending', '--json'], { env: process.env, encoding: 'utf8' })) };
+  const flaky = { ...f.deps, ...real, recordPost: async (id, x) => { if (fail) throw new Error('database is locked'); execFileSync(BL, ['bot', 'outbox', String(id), '--ts', x.ts, '--channel', x.channel], { env: process.env }); } };
+  assert.deepEqual(await tc.flushPosts(wo.loadSettings(), slack, flaky), { posted: 1 });
+  fail = false;
+  assert.deepEqual(await tc.flushPosts(wo.loadSettings(), slack, flaky), { posted: 0 });   // recorded now, not reposted
+  assert.equal(slack.posts.filter(p => p.text === '*Chief of Staff:* Brief: all green').length, 1);
+  assert.equal((await real.outbox()).length, 0);
+  // Slack rate-limits a send: queued for two more checks, then failed with the reason (and no longer counted)
+  assert.equal(bl(['bot', 'post', 'Brief: one more'], { BL_BOT: 'cos' }).status, 0);
+  const down = { ...slack, post: async () => { throw new Error('slack chat.postMessage: ratelimited'); } };
+  for (let i = 0; i < 2; i++) { await tc.flushPosts(wo.loadSettings(), down, { ...f.deps, ...real, recordPost: DEFAULT_RECORD }); assert.equal((await real.outbox()).length, 1); }
+  await tc.flushPosts(wo.loadSettings(), down, { ...f.deps, ...real, recordPost: DEFAULT_RECORD });
+  assert.equal((await real.outbox()).length, 0);
+  const row = JSON.parse(execFileSync(BL, ['bot', 'outbox', 'cos', '--json'], { env: process.env, encoding: 'utf8' }))[0];
+  assert.match(row.error, /ratelimited/); assert.equal(row.ts, null);
+});
+const DEFAULT_RECORD = async (id, { ts, channel, error }) => execFileSync(BL, ['bot', 'outbox', String(id), ...(ts ? ['--ts', ts, '--channel', channel] : ['--error', error])], { env: process.env });
