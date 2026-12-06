@@ -2436,7 +2436,8 @@ def cmd_daemon(a):
             cap = setting(c, "daemon_max_parallel")
             if probe is not None:
                 cap = len(children) + (0 if probe["key"] else 1)   # one canary at a time until the limit is known to be reset
-            while spawning(c, workers=True) and len(children) < cap:
+            held = goalcheck.pending(c) if probe is None else 0   # free slots go to pending goal-check nudges first
+            while spawning(c, workers=True) and len(children) + held < cap:
                 cands = ready(c, None, me, None, "daemon")
                 if not cands:
                     break

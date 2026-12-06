@@ -301,12 +301,16 @@ def check(c, kind, key, by, mode=None, gh=True, comment=True, reply=None):
         t = B.ticket(c, key)
         project, finish, nudge_key = t["project"], t["finished"], t["key"]
         inputs, what, quiet_kind = ticket_inputs(c, t, gh), "ticket", quiet(c, t)
+        covered = None
     else:
         m = B.milestone(c, key)
         project, finish, what, quiet_kind = m["project"], m["reached"] or m["updated"], "milestone (a group of tickets)", False
         inputs = milestone_inputs(c, m, gh)
         last = c.execute("SELECT key FROM tickets WHERE milestone=? AND state='done' ORDER BY finished DESC LIMIT 1", (m["key"],)).fetchone()
         nudge_key = last["key"] if last else None
+        # a ticket of this milestone already got its own recheck push: that push covers the gap, don't nudge another session
+        covered = c.execute(f"SELECT g.target FROM goal_checks g JOIN tickets t ON t.key=g.target WHERE g.kind='ticket' AND "
+                            f"t.milestone=? AND g.action IN {NUDGED} LIMIT 1", (m["key"],)).fetchone()
     mode = mode or str(B.setting(c, "goal_check", project))
     model = str(B.setting(c, "goal_check_model", project))
     verdict = None
@@ -328,6 +332,8 @@ def check(c, kind, key, by, mode=None, gh=True, comment=True, reply=None):
             verdict = "unmet" if v["p"] >= 0.5 else "met"
             action, thr = decide(c, kind, project, v["p"], nudge_key, mode, quiet_kind) if mode != "baseline" else \
                 ("shadow" if v["p"] >= threshold(c, project, kind)[0] else "none", threshold(c, project, kind)[0])
+        if covered and action not in ("none", "shadow"):
+            action = f"skipped: {covered['target']} was nudged"
         rid = c.execute("INSERT INTO goal_checks(kind,target,project,finish,at,mode,model,p_unfinished,verdict,unmet,reason,threshold,"
                         "action,nudge_ticket,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
                         (kind, key, project, finish, B.now(), mode, model, v["p"], verdict, json.dumps(v["unmet"]), v["reason"],
@@ -476,6 +482,14 @@ def reap_jobs(jobs):
         if pr.returncode:
             _backoff["until"] = time.monotonic() + 1800   # usage limit or a crash: try again later
         del jobs[k]
+
+
+def pending(c):
+    """Nudges waiting for a worker slot: the daemon's fill loop keeps that many slots free for them."""
+    try:
+        return c.execute("SELECT count(*) FROM goal_checks WHERE action='nudge-pending'").fetchone()[0]
+    except Exception:
+        return 0
 
 
 def daemon_tick(c, jobs, children, me, next_ag, cap):
