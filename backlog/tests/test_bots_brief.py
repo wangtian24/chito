@@ -43,9 +43,9 @@ class BriefTest(unittest.TestCase):
         return json.loads(self.bot("brief", "--check", "--json"))
 
     def pulse_run(self, state, run_at, md="# Mapcouch pulse\nTL;DR: sign-ups 41/wk, up 20%."):
-        n = self.bl("schedule", "run", "MC-PULSE").strip().split()[-1]
-        key = next(w for w in self.bl("ls", "MC-PULSE", "--all").split() if w.startswith("MC-PULSE-"))
+        self.bl("schedule", "run", "MC-PULSE")
         with sqlite3.connect(self.env["BL_DB"]) as c:
+            key = c.execute("SELECT key FROM tickets WHERE project='MC-PULSE' ORDER BY id DESC LIMIT 1").fetchone()[0]
             c.execute("UPDATE tickets SET state=?, meta=json_set(json_set(meta,'$.run_at',?),'$.output',json(?)) WHERE key=?",
                       (state, run_at, json.dumps({"md": md}), key))
         return key
@@ -117,6 +117,23 @@ class BriefTest(unittest.TestCase):
         self.assertIn("already briefed", r.stderr)
         self.assertIn("woke the CoS", self.bot("brief", "--now", "--no-wake", "--force"))
         self.assertEqual(len(self.rows("cos")), 2)
+
+    def test_late_brief_and_stale_pulse(self):
+        old = self.pulse_run("done", AT("08:00", "2026-12-04"))
+        today = self.pulse_run("failed", AT("08:00"))
+        self.at("08:20")
+        self.bot("brief", "--due", "--no-wake")
+        body = self.rows("cos")[0]["body"]
+        self.assertIn(f"Today's pulse {today} is failed; this is the last report, from 2026-12-04", body)
+        self.assertIn(f"bl show {old}", body)
+        self.at("00:10")   # the turn ran past midnight: the brief is the 5th's, kept for chito, not posted
+        self.env["BL_BRIEF_NOW"] = AT("00:10", "2026-12-06")
+        self.assertIn("too late for Slack", self.bot("brief", "Late one", env={"BL_BOT": "cos"}))
+        b = json.loads(self.bot("brief", "show", "--json"))
+        self.assertEqual((b["day"], b["post"]), ("2026-12-05", None))
+        self.assertEqual(json.loads(self.bot("outbox", "--json")), [])
+        self.env["BL_BRIEF_NOW"] = AT("08:31", "2026-12-06")   # the 6th still gets its own brief
+        self.assertTrue(json.loads(self.bot("brief", "--check", "--json"))["due"])
 
     def test_cos_rules_and_tools(self):
         home = (self.d / "bots" / "cos" / "CLAUDE.md").read_text()

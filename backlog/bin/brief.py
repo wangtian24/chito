@@ -164,11 +164,17 @@ def prompt(c, s):
                       "FROM teams t ORDER BY t.key").fetchall()
     tl = ", ".join(f"{t['key']} ({t['name']}" + (f", head {t['head']})" if t["head"] else ", no head)") for t in teams) or "(no teams)"
     p = c.execute("SELECT * FROM tickets WHERE key=?", (s["pulse"],)).fetchone() if s.get("pulse") else None
+    today = p
     if not p or p["state"] != "done":
         p = latest_pulse(c) or p
     md = json.loads(p["meta"] or "{}").get("output", {}).get("md") if p else None
+    stale = ""
+    if p and (not today or p["key"] != today["key"]):
+        stale = ((f"Today's pulse {today['key']} is {today['state']}" if today else "There is no pulse run today")
+                 + f"; this is the last report, from {(json.loads(p['meta'] or '{}').get('run_at') or p['updated'] or '')[:10]}: "
+                 "say its numbers are not today's. ")
     if p and md:
-        pulse = f"Pulse {p['key']} ({p['title']}, {p['state']}); full report: `bl show {p['key']}`. Its top:\n{_clip_lines(md, PULSE_CHARS)}"
+        pulse = stale + f"Pulse {p['key']} ({p['title']}, {p['state']}); full report: `bl show {p['key']}`. Its top:\n{_clip_lines(md, PULSE_CHARS)}"
     elif p:
         pulse = f"Pulse {p['key']} ({p['title']}) is {p['state']} with no report yet; say the numbers are from the last known status."
     else:
@@ -189,15 +195,17 @@ def prompt(c, s):
             + pulse)
 
 
-def wake(c, force=False, spawn=True):
-    """Put the brief request in the CoS's inbox (once per day unless force) and wake it. Returns (inbox id, state)."""
+def wake(c, anytime=False, again=False, spawn=True):
+    """Put the brief request in the CoS's inbox and wake it: when due, or (anytime: by hand) whatever the clock says, but
+    still once a day unless again. Returns (inbox id, state); (None, state) when it isn't due."""
     s = state(c)
     b = cos(c)
     if not b:
-        B.die("no Chief of Staff (bot add cos --role cos)")
-    with B.tx(c):   # the check and the mark in one transaction: two daemons can't both wake it
-        b = BOTS.bot_row(c, b["name"])
-        if not force and not state(c)["due"]:
+        return None, s
+    with B.tx(c):   # the check and the mark in one transaction: the daemon and a --now can't both wake it
+        b = BOTS.bot_row(c, b["name"], required=False)
+        s = state(c)
+        if not b or not (s["due"] or anytime and (again or not s["why"].startswith("already briefed"))):
             return None, s
         iid = BOTS.inbox._insert(c, b["name"], "event", prompt(c, s), ticket=s.get("pulse"))
         BOTS._set_meta(c, b, brief_day=s["day"], brief_wake_at=B.now(), brief_pulse=s.get("pulse"))
@@ -218,7 +226,7 @@ def daemon_tick(c, every_seconds=60):
             iid, s = wake(c, spawn=False)
             if iid:
                 print(f"[{B.now()}] morning brief: CoS inbox #{iid} ({s['why']})", flush=True)
-    except Exception as e:   # never take the daemon down over the brief
+    except (Exception, SystemExit) as e:   # never take the daemon down over the brief (die() raises SystemExit)
         print(f"[{B.now()}] morning brief check failed: {e}", flush=True)
 
 
@@ -239,20 +247,23 @@ def write(c, bot, text):
         B.die(f"bot brief: keep it to {BRIEF_LINES} lines and {BRIEF_CHARS} characters (this is {len(lines)} lines, "
               f"{len(text)} characters): TL;DR 3 lines, one line per team, the decisions. Detail goes in tickets.")
     s = state(c)
-    day = s["day"]
     meta = json.loads(bot["meta"] or "{}")
     with B.tx(c):
+        # the day it was woken for, while that day has no brief (a turn that ran past midnight); else today
+        woke = meta.get("brief_day")
+        day = woke if woke and woke < s["day"] and not c.execute("SELECT 1 FROM briefs WHERE day=?", (woke,)).fetchone() else s["day"]
         old = c.execute("SELECT * FROM briefs WHERE day=?", (day,)).fetchone()
         if old:
             c.execute("UPDATE briefs SET body=?, updated=? WHERE id=?", (text, B.now(), old["id"]))
             B.event(c, "bot", body=f"morning brief {day} updated by {bot['name']}")
             return old["id"], None
-        pid = BOTS.posts._insert(c, bot, text, lbl="Chief of Staff, morning brief")
+        # a late brief (yesterday's) is kept for chito but not posted: Slack gets only today's
+        pid = BOTS.posts._insert(c, bot, text, lbl="Chief of Staff, morning brief") if day == s["day"] else None
         bid = c.execute("INSERT INTO briefs(day,bot,body,pulse,post,created,updated) VALUES(?,?,?,?,?,?,?)",
                         (day, bot["name"], text, s.get("pulse") or meta.get("brief_pulse"), pid, B.now(), B.now())).lastrowid
-        BOTS._set_meta(c, bot, brief_day=day)
-        B.event(c, "bot", body=f"morning brief {day} by {bot['name']} (brief #{bid}, post #{pid})")
-    return bid, pid
+        BOTS._set_meta(c, bot, brief_day=max(day, woke or day))
+        B.event(c, "bot", body=f"morning brief {day} by {bot['name']} (brief #{bid}, " + (f"post #{pid})" if pid else "late: not posted)"))
+    return bid, (pid if pid else (None if day == s["day"] else False))
 
 
 def _show(r):
@@ -271,10 +282,9 @@ def cmd(c, a):
     if a.due or a.now:
         if BOTS.inbox.me_bot(c):
             B.die("bot brief --due/--now is the daemon's or the owner's, not a bot's")
-        s = state(c)
-        if a.now and s["why"].startswith("already briefed") and not a.force:
-            B.die(f"bot brief --now: {s['why']} (--force to brief again)")
-        iid, s = wake(c, force=a.now, spawn=not a.no_wake)
+        if not cos(c):
+            B.die("no Chief of Staff (bot add cos --role cos)")
+        iid, s = wake(c, anytime=a.now, again=a.force, spawn=not a.no_wake)
         if a.now and not iid:
             B.die(f"bot brief --now: {s['why']} (--force to brief again)")
         B.out(a, {"inbox": iid, **s}, f"woke the CoS: inbox #{iid} ({s['why']})" if iid else f"not due: {s['why']}")
@@ -291,6 +301,9 @@ def cmd(c, a):
     bid, pid = write(c, bot, text.strip())
     if pid is None:
         B.out(a, {"id": bid, "post": None}, f"brief #{bid} updated in chito (Slack already has today's brief; not posted again)")
+        return
+    if pid is False:
+        B.out(a, {"id": bid, "post": None}, f"brief #{bid} stored in chito for the day it was asked for; too late for Slack, not posted")
         return
     BOTS.posts.poke()
     p = BOTS.posts.row(c, pid)
