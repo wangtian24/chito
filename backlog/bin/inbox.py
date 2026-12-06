@@ -126,6 +126,11 @@ def pending(c, name):
     return [r for r in rows if r["read_at"] is None and r["msg"] is None]
 
 
+def wants_wake(rows):
+    """Quiet (FYI) rows never wake a bot on their own: only with at least one other row."""
+    return any(not r["quiet"] for r in rows)
+
+
 def quoted(body):
     """The body as a quote, so text in it can't pose as a frame header."""
     return "\n".join("> " + ln for ln in body.splitlines()) or ">"
@@ -290,7 +295,7 @@ def wake(c, name, terminal_only=False, respect_backoff=False):
     while True:
         bot = BOTS.bot_row(c, name)
         rows = pending(c, name)
-        if not rows:
+        if not wants_wake(rows):
             return how
         if BOTS.live_pids(bot["current_session"]) and not BOTS.busy_claim(bot):
             to_terminal(c, bot, rows)
@@ -304,7 +309,7 @@ def wake(c, name, terminal_only=False, respect_backoff=False):
         try:
             while True:
                 rows = pending(c, name)
-                if not rows:
+                if not wants_wake(rows):
                     break
                 try:
                     ok = run(c, BOTS.bot_row(c, name), rows)

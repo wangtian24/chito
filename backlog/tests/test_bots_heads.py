@@ -106,6 +106,7 @@ class HeadsTest(unittest.TestCase):
         self.bl("add", "APP", "Blog post")
         self.finish("APP-1")
         self.assertIn("(nothing waiting)", self.bot("wake", "--due"))
+        self.assertIn("growth: none", self.bot("wake", "growth"))   # an explicit wake with FYIs only: no run either
         self.assertEqual(self.calls(), [])
         self.bot("ask", "growth", "How are sign-ups?", "--no-wake")
         self.assertIn("growth: resume", self.bot("wake", "--due"))

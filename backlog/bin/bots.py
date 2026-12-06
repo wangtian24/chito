@@ -347,7 +347,7 @@ def chat(c, bot, text):
         return out
     finally:
         unclaim(c, bot)
-        if inbox.pending(c, name):   # rows that came in during this turn waited on the claim: hand them over now
+        if inbox.wants_wake(inbox.pending(c, name)):   # rows that came in during this turn waited on the claim: hand them over now
             inbox.spawn_wake(name)
 
 
