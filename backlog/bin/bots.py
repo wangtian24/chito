@@ -28,6 +28,8 @@ import sys
 import uuid
 from pathlib import Path
 
+import inbox  # inbox.py: bot ask / reply / inbox / wake (CHITO-BOTS-12)
+
 G = {}  # bl's globals, set by bind()
 
 
@@ -58,9 +60,10 @@ SET_FIELDS = ("team", "model", "roll_tokens", "roll_days")
 ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "log", "graph", "team status", "team show",
                                               "team ls", "add", "comment", "memo", "say", "msg reply", "milestone ls",
                                               "milestone show")] + \
-                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(git status:*)",
+                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(bot ask:*)", "Bash(bot reply:*)", "Bash(bot inbox:*)",
+                 "Bash(git status:*)",
                  "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
-DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)",
+DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)", "Bash(bot wake:*)",
                     "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
                     "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
 START_TIMEOUT = 900
@@ -74,11 +77,13 @@ HANDOFF_PROMPT = ("Your session is long, so it is rolling over: a fresh session 
 def bind(g):
     global G
     G = g
+    inbox.bind(g, sys.modules[__name__])
 
 
 def migrate(c):
     """Additive and idempotent: called from bl's connect()."""
     c.executescript(BOT_SCHEMA)
+    inbox.migrate(c)
 
 
 def claude_bin():
@@ -165,6 +170,9 @@ def rules(c, bot):
          f"- Read before you ask: {status}, `bl team show KEY`, `bl show TICKET`, `bl area PROJ`. Live state is always queried, never remembered.",
          f"- Durable facts and decisions go in the team memo: {memo}.",
          "- A message from the owner through chito arrives as `[chito message N, key ...]`: answer with `bl msg reply N \"...\"`.",
+         "- A message in your inbox (another bot, a channel) arrives as `[bot inbox #N from ...]`: answer with `bot reply N \"...\"`. "
+         "To ask another bot (`bot ls`), read first, then `bot ask NAME \"...\"`: its answer comes to your inbox and wakes you, "
+         "so end your turn instead of waiting, and answer your asker with `bot reply` once it comes. A bot-to-bot thread stops after 2 hops.",
          "- When asked to hand off (your session got long), write what your next session needs (open threads, decisions, promises, "
          "who waits on what) with `bot handoff - <<'EOF'` ... `EOF`, then stop."]
     return "\n".join(L)
@@ -331,6 +339,8 @@ def chat(c, bot, text):
         return out
     finally:
         unclaim(c, bot)
+        if inbox.pending(c, name):   # rows that came in during this turn waited on the claim: hand them over now
+            inbox.spawn_wake(name)
 
 
 def open_cmd(bot):
@@ -505,6 +515,7 @@ ROLL_JOB = {"proc": None, "t0": 0.0, "last": 0.0}
 
 def daemon_tick(c, me, every_minutes):
     """bl daemon: every few minutes, a detached `bl bot roll --due` (one at a time) if any bot exists."""
+    inbox.daemon_tick(c)
     j = ROLL_JOB
     if j["proc"] is not None:
         if j["proc"].poll() is None:
@@ -640,6 +651,8 @@ def cmd_bot(a):
         if not (text or "").strip():
             B.die("usage: bot chat NAME -m \"...\" (or - and the message on stdin)")
         chat(c, b, text.strip())
+    elif act in ("ask", "reply", "inbox", "wake"):
+        inbox.cmd(c, a)
     elif act == "handoff":
         if name == "-":   # bot handoff - <<'EOF'
             name, a.message = "", "-"
@@ -662,13 +675,15 @@ def cmd_bot(a):
 
 def add_parser(P):
     p = P("bot", cmd_bot, help="bots: the CoS and team heads, each an identity with a rolling session (also: the `bot` command)")
-    p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "chat", "handoff", "roll"])
-    p.add_argument("name", nargs="?", help="bot name (handoff: optional inside a bot session)")
-    p.add_argument("fields", nargs="*", help="set: field=value")
+    p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "chat", "handoff", "roll",
+                                         "ask", "reply", "inbox", "wake"])
+    p.add_argument("name", nargs="?", help="bot name (handoff: optional inside a bot session; reply: the inbox id)")
+    p.add_argument("fields", nargs="*", help="set: field=value; ask/reply: the message")
     p.add_argument("--role", choices=ROLES); p.add_argument("--team"); p.add_argument("--model", help="add: default sonnet")
     p.add_argument("-m", "--message", help="handoff: the note; chat: the message (- or none: stdin)")
-    p.add_argument("--due", action="store_true", help="roll: every bot over roll_tokens/roll_days and idle (what the daemon runs)")
+    p.add_argument("--due", action="store_true", help="roll: every bot over roll_tokens/roll_days and idle; wake: every bot with unread inbox rows (the daemon runs both)")
     p.add_argument("--check", action="store_true", help="roll: show each bot's size, age and whether it is due; roll nothing")
     p.add_argument("--force", action="store_true", help="roll NAME: even if its transcript was written in the last few minutes")
+    inbox.add_args(p)
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="open: print the command and cwd instead of running it")
     return p

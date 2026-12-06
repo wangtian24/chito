@@ -16,6 +16,7 @@ bl move-project Q-7 OTHER     # new key OTHER-n, same history and deps; Q-7 stil
 bot add ops --role head --team OPS; bot seed ops    # a bot: identity + rolling session; home ~/.backlog/bots/ops
 bot open ops                  # claude --resume <its current session> in its home (starts one first); bot start = fresh session
 bot roll --check              # each bot's session size/age and whether it is due to roll; bot roll ops = hand off + fresh session now
+bot ask ops "Is main green?" --wait 300   # inbox row + wake; prints the answer (bot reply ID "…"); bot inbox ops lists them
 ```
 
 | Path | What |
@@ -23,6 +24,7 @@ bot roll --check              # each bot's session size/age and whether it is du
 | `bin/bl` | CLI, `bl run` orchestrator, `bl daemon` (stdlib Python 3.11+, SQLite 3.35+) |
 | `bin/teams.py` | Teams: `bl team …`, project team/desk, team memo in worker prompts |
 | `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/chat/handoff/roll` (rolling: daemon runs `bot roll --due`) (= `bl bot …`), tables `bots`, `bot_sessions` |
+| `bin/inbox.py` | Bot inbox: `bot ask/reply/inbox/wake`, table `inbox`, wake (terminal hook or headless resume, one run per bot), 2-hop loop guard; daemon runs `bot wake --due` |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |
