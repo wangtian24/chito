@@ -261,7 +261,7 @@ test('a vague new thread sees the recent orders and ties to the latest; a self-c
     triage: async a => {
       triaged.push(a);
       if (/goal checker/.test(a.text)) return { tickets: [{ key: 'CHITO-18', title: 'Goal checker' }], notes: [], links: [], summary: 'Filed.' };
-      if (/^Test this/.test(a.text)) return { tickets: [{ key: 'CHITO-18', action: 'commented' }], notes: [], links: [], follows: a.recent[0].ts, summary: 'Tied to the goal checker order; asked CHITO-18 to test on a small project first.' };
+      if (/^Test this|^and the bots/.test(a.text)) return { tickets: [{ key: 'CHITO-18', action: 'commented' }], notes: [], links: [], follows: a.recent[0]?.ts ?? null, summary: 'Tied to the goal checker order; asked CHITO-18 to test on a small project first.' };
       return { tickets: [{ key: 'MC-GENERAL-50', title: 'Dark mode' }], notes: [], links: [], summary: 'Filed.' };
     },
   };
@@ -296,6 +296,19 @@ test('a vague new thread sees the recent orders and ties to the latest; a self-c
   slack.threads[t2] = [{ ts: later(1018), user: ME, text: 'and the bots project too', thread_ts: t2 }];
   await wo.tick(deps);
   assert.deepEqual(triaged.at(-1).tickets, ['CHITO-18']);
+  assert.match(slack.posts.at(-1).text, /follow-up of your earlier order/);
+  assert.doesNotMatch(slack.posts.at(-1).text, /reply in this thread/);
+  assert.deepEqual(wo.loadState().orders[t2].tickets, []);
+
+  // A follow-up of the follow-up sees the first order's tickets and ties to the first order.
+  const t2b = later(1019);
+  slack.top.push({ ts: t2b, user: ME, text: 'Test this again later.' });
+  await wo.tick(deps);
+  assert.equal(triaged.at(-1).recent[0].ts, t2);
+  assert.match(triaged.at(-1).recent[0].text, new RegExp(`a follow-up of order ${t1.replace('.', '\\.')}`));
+  assert.deepEqual(triaged.at(-1).recent[0].tickets.map(t => t.key), ['CHITO-18']);
+  assert.equal(wo.loadState().orders[t2b].follows, t1);
+  assert.deepEqual(wo.loadState().orders[t2b].tickets, []);
 
   // CHITO-18 finishing is posted once, in the order that filed it.
   const before = slack.posts.length;
@@ -307,7 +320,7 @@ test('a vague new thread sees the recent orders and ties to the latest; a self-c
   const t3 = later(1030);
   slack.top.push({ ts: t3, user: ME, text: 'Add a dark mode to mapcouch' });
   await wo.tick(deps);
-  assert.equal(triaged.at(-1).recent[0].ts, t2);
+  assert.equal(triaged.at(-1).recent[0].ts, t2b);
   assert.match(slack.posts.at(-1).text, /^\*Filed 1 ticket\*/);
   assert.doesNotMatch(slack.posts.at(-1).text, /earlier order/);
   assert.deepEqual(wo.loadState().orders[t3].tickets, ['MC-GENERAL-50']);
