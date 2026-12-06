@@ -106,6 +106,34 @@ class BotsTest(unittest.TestCase):
         for want in ("Chief of Staff", "# Team GROWTH: Growth", "# Team OPS: Ops", "Numbers: 5xx rate", "Heads: growth (GROWTH)"):
             self.assertIn(want, cos)
 
+    def test_seed_bounded(self):
+        """A busy day stays small: the CoS seed lists 5 recently-done titles per team (no results), a head 10 with results;
+        failed tickets keep their result; bl team status still shows everything."""
+        import sqlite3
+        self.setup_team()
+        self.bot("add", "cos", "--role", "cos")
+        self.bot("add", "growth", "--role", "head", "--team", "GROWTH")
+        for i in range(40):
+            self.bl("add", "MC-GROWTH", f"Done thing {i:02d}")
+        self.bl("add", "MC-GROWTH", "Broken thing")
+        db = sqlite3.connect(self.env["BL_DB"])
+        db.execute("UPDATE tickets SET state='done', finished=strftime('%Y-%m-%dT%H:%M:%SZ','now','-' || id || ' minutes'), "
+                   "result='R' || substr(title, -2) || ' ' || printf('%.200c', 'x') WHERE title LIKE 'Done thing%'")
+        db.execute("UPDATE tickets SET state='failed', result='FAILWHY' WHERE title='Broken thing'")
+        db.commit(); db.close()
+        cos = self.bot("seed", "cos")
+        self.assertLess(len(cos), 8000)
+        self.assertEqual(cos.count("Done thing"), 5)
+        self.assertIn("Done thing 00", cos)                 # newest first
+        self.assertNotIn("R00 x", cos)                      # titles only
+        self.assertIn("+35 more done in the last 24 h: `bl team status GROWTH`", cos)
+        self.assertIn("FAILWHY", cos)                       # failed kept in full
+        head = self.bot("seed", "growth")
+        self.assertEqual(head.count("Done thing"), 10)
+        self.assertIn("R00 x", head)
+        self.assertIn("+30 more", head)
+        self.assertEqual(self.bl("team", "status", "GROWTH").count("Done thing"), 40)
+
     def test_start_open_handoff(self):
         self.setup_team()
         self.bot("add", "growth", "--role", "head", "--team", "GROWTH")

@@ -200,7 +200,10 @@ def handoffs(c, name, n=2):
                      (name, n)).fetchall()
 
 
-def _team_block(c, t, memo_limit, heading="##"):
+SEED_DONE = {"cos": (5, False), "head": (10, True)}   # recently-done per team in a seed: (cap, with result text)
+
+
+def _team_block(c, t, memo_limit, heading="##", done=(None, True)):
     L = [f"{heading} Team {t['key']}: {t['name']}" + (f" · desk {t['desk']}" if t["desk"] else "")]
     if (t["charter"] or "").strip():
         L += ["Charter: " + t["charter"].strip()]
@@ -209,7 +212,7 @@ def _team_block(c, t, memo_limit, heading="##"):
     notes = B.area_notes(c, t["desk"], "memory", limit=memo_limit) if t["desk"] else []
     L.append(f"Team memo ({len(notes)} latest):" if notes else "Team memo: none yet.")
     L += [f"- #{n['id']} {n['created'][:10]}: {B._clip(n['body'], 400)}" for n in notes]
-    live = B.teams.status_text(B.teams.status(c, t["key"])).splitlines()[1:]   # its heading and numbers are above
+    live = B.teams.status_text(B.teams.status(c, t["key"]), *done).splitlines()[1:]   # its heading and numbers are above
     L += ["", "Live status (`bl team status " + t["key"] + "`):"] + [ln for ln in live if not ln.startswith("Numbers: ")]
     return L
 
@@ -220,13 +223,13 @@ def seed(c, bot):
         ts = c.execute("SELECT * FROM teams ORDER BY key").fetchall()
         L += ["", f"The company has {len(ts)} team(s): " + ", ".join(t["key"] for t in ts) + "." if ts else "No teams yet (bl team add).", ""]
         for t in ts:
-            L += _team_block(c, t, memo_limit=10) + [""]
+            L += _team_block(c, t, memo_limit=10, done=SEED_DONE["cos"]) + [""]
         heads = c.execute("SELECT name, team FROM bots WHERE role='head' ORDER BY team").fetchall()
         if heads:
             L += ["Heads: " + ", ".join(f"{h['name']} ({h['team']})" for h in heads), ""]
     else:
         t = _team(c, bot)
-        L += [""] + (_team_block(c, t, memo_limit=40) if t else [f"(team {bot['team']} not found: bl team ls)"]) + [""]
+        L += [""] + (_team_block(c, t, memo_limit=40, done=SEED_DONE["head"]) if t else [f"(team {bot['team']} not found: bl team ls)"]) + [""]
     hs = handoffs(c, bot["name"])
     L.append("# Your last handoff notes (newest first)" if hs else "# Your last handoff notes: none (this is your first session)")
     for h in hs:

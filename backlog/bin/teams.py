@@ -159,7 +159,10 @@ def status(c, key):
     return res
 
 
-def status_text(s):
+def status_text(s, done_limit=None, done_results=True):
+    """done_limit caps 'Done in the last 24 h' (newest first, '+N more' after); done_results=False lists titles only.
+    Bot seeds use both to stay small (the CoS sees every team); `bl team status` shows everything."""
+    done = s["done_24h"] if done_limit is None else s["done_24h"][:done_limit]
     L = [f"# Team {s['team']}: {s['name']}" + (f" · desk {s['desk']}" if s["desk"] else "")]
     if s["numbers"]:
         L.append(f"Numbers: {s['numbers']}")
@@ -175,10 +178,12 @@ def status_text(s):
                 ("In flight", s["in_flight"], lambda t: f"{t['key']} [{t['state']}] {t['title']}"),
                 ("Failed", s["failed"], lambda t: f"{t['key']} {t['title']} (attempts {t['attempts']}): {t['result']}"),
                 ("Waiting on a human (unblocked)", s["needs_human"], lambda t: f"{t['key']} {t['title']}"),
-                ("Done in the last 24 h", s["done_24h"], lambda t: f"{t['key']} {t['title']}: {t['result']}")]
+                ("Done in the last 24 h", done, lambda t: f"{t['key']} {t['title']}" + (f": {t['result']}" if done_results else ""))]
     for title, rows, fmt in sections:
         L.append(f"{title}: none" if not rows else f"{title}:")
         L += [f"- {fmt(r)}" for r in rows]
+    if len(done) < len(s["done_24h"]):
+        L.append(f"- (+{len(s['done_24h']) - len(done)} more done in the last 24 h: `bl team status {s['team']}`)")
     return "\n".join(L)
 
 
