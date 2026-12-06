@@ -46,8 +46,9 @@ CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(thread);
 """
 # Beyond the design's columns: reply_to (this row answers that one), reply + answered_at (the answer, whoever sent it;
 # answered_by is the answer's row in a bot sender's inbox), via (resume | terminal) and msg (the messages row a
-# terminal delivery was queued as).
-COLUMNS = {"reply_to": "INTEGER", "reply": "TEXT", "answered_at": "TEXT", "via": "TEXT", "msg": "INTEGER"}
+# terminal delivery was queued as). quiet=1: an FYI row (a worker's wrap-up) that never wakes the bot on its own; it
+# rides along with the bot's next wake (batched event wakes are M4).
+COLUMNS = {"reply_to": "INTEGER", "reply": "TEXT", "answered_at": "TEXT", "via": "TEXT", "msg": "INTEGER", "quiet": "INTEGER"}
 MAX_HOPS = 2
 TERMINAL_STALE_MINUTES = 10   # a row queued into a terminal that never took it: hand it over headless instead
 TERMINAL_CONTEXT_MINUTES = 15  # a hook-fed session's asks continue the threads it was handed this recently
@@ -125,6 +126,11 @@ def pending(c, name):
     return [r for r in rows if r["read_at"] is None and r["msg"] is None]
 
 
+def wants_wake(rows):
+    """Quiet (FYI) rows never wake a bot on their own: only with at least one other row."""
+    return any(not r["quiet"] for r in rows)
+
+
 def quoted(body):
     """The body as a quote, so text in it can't pose as a frame header."""
     return "\n".join("> " + ln for ln in body.splitlines()) or ">"
@@ -134,6 +140,10 @@ def quoted(body):
 def frame(r):
     """How a row reads in the bot's prompt or terminal."""
     who = r["from_actor"]
+    if r["quiet"]:
+        return (f"[bot inbox #{r['id']} from {who}" + (f", ticket {r['ticket']}" if r["ticket"] else "") + ", FYI]\n"
+                f"{quoted(r['body'])}\n(No reply needed. Triage it: a failure gets a retry, a follow-up or a human ticket; "
+                "a decision it settles goes in the team memo; otherwise just note it.)")
     if r["reply_to"]:
         return (f"[bot inbox #{r['id']}, thread {r['thread']}, hop {r['hops']}] {who} answers your #{r['reply_to']}:\n{quoted(r['body'])}\n"
                 "(No reply needed: act on it if it settles something.)")
@@ -159,10 +169,10 @@ def thread_of(c, thread):
     return c.execute("SELECT * FROM inbox WHERE thread=? ORDER BY id DESC LIMIT 1", (th,)).fetchone() or t
 
 
-def _insert(c, to, frm, body, thread=None, hops=0, ticket=None, reply_to=None):
+def _insert(c, to, frm, body, thread=None, hops=0, ticket=None, reply_to=None, quiet=False):
     """Inside the caller's transaction."""
-    iid = c.execute("INSERT INTO inbox(to_bot,from_actor,thread,hops,body,ticket,created,reply_to) VALUES(?,?,?,?,?,?,?,?)",
-                    (to, frm, thread, hops, body, ticket, B.now(), reply_to)).lastrowid
+    iid = c.execute("INSERT INTO inbox(to_bot,from_actor,thread,hops,body,ticket,created,reply_to,quiet) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (to, frm, thread, hops, body, ticket, B.now(), reply_to, 1 if quiet else None)).lastrowid
     if thread is None:
         c.execute("UPDATE inbox SET thread=id WHERE id=?", (iid,))
     B.event(c, "bot", body=f"inbox #{iid} to {to} from {frm}" + (f" (answers #{reply_to})" if reply_to else "") + f": {B._clip(body, 200)}")
@@ -285,7 +295,7 @@ def wake(c, name, terminal_only=False, respect_backoff=False):
     while True:
         bot = BOTS.bot_row(c, name)
         rows = pending(c, name)
-        if not rows:
+        if not wants_wake(rows):
             return how
         if BOTS.live_pids(bot["current_session"]) and not BOTS.busy_claim(bot):
             to_terminal(c, bot, rows)
@@ -299,7 +309,7 @@ def wake(c, name, terminal_only=False, respect_backoff=False):
         try:
             while True:
                 rows = pending(c, name)
-                if not rows:
+                if not wants_wake(rows):
                     break
                 try:
                     ok = run(c, BOTS.bot_row(c, name), rows)
@@ -350,7 +360,7 @@ def run(c, bot, rows):
     text = (out.get("result") or "").strip()
     # One question, answered in words but not with `bot reply`: its reply is the turn's answer (a channel waits on it).
     # Not when the bot asked another bot this turn: it is waiting for that answer and replies when it comes back.
-    asks = [i for i in ids if not row(c, i)["reply_to"]]
+    asks = [i for i in ids if not row(c, i)["reply_to"] and not row(c, i)["quiet"]]
     delegated = c.execute("SELECT 1 FROM inbox WHERE from_actor=? AND created>=? LIMIT 1", (f"bot:{name}", t0)).fetchone()
     if len(asks) == 1 and text and not delegated and not row(c, asks[0])["answered_at"]:
         try:
@@ -367,7 +377,8 @@ def run(c, bot, rows):
 def wake_due(c):
     """Every bot with rows nobody took: wake them one by one (the daemon's `bot wake --due`)."""
     done = {}
-    for (name,) in c.execute("SELECT DISTINCT i.to_bot FROM inbox i JOIN bots b ON b.name=i.to_bot WHERE i.read_at IS NULL ORDER BY i.to_bot").fetchall():
+    for (name,) in c.execute("SELECT DISTINCT i.to_bot FROM inbox i JOIN bots b ON b.name=i.to_bot "
+                                "WHERE i.read_at IS NULL AND i.quiet IS NULL ORDER BY i.to_bot").fetchall():
         if BOTS.bot_row(c, name, required=False):
             try:
                 done[name] = wake(c, name, respect_backoff=True)
@@ -387,7 +398,7 @@ def daemon_tick(c, every_minutes=1):
         return
     j["last"] = time.monotonic()
     try:
-        if not c.execute("SELECT 1 FROM inbox i JOIN bots b ON b.name=i.to_bot WHERE i.read_at IS NULL LIMIT 1").fetchone():
+        if not c.execute("SELECT 1 FROM inbox i JOIN bots b ON b.name=i.to_bot WHERE i.read_at IS NULL AND i.quiet IS NULL LIMIT 1").fetchone():
             return
         B.LOGS.mkdir(parents=True, exist_ok=True)
         with open(B.LOGS / "bot-wake.log", "a") as f:
@@ -395,6 +406,48 @@ def daemon_tick(c, every_minutes=1):
                                          stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     except Exception as e:   # never take the daemon down over a wake
         print(f"[{B.now()}] bot wake check failed: {e}", flush=True)
+
+
+# ---------------------------------------------------------------- wrap-ups: finished work goes to the owning head
+WRAP_BODY_CHARS = 1200
+
+
+def head_of(c, project):
+    """The head bot of the team that owns PROJECT, or None (unowned project, or a team without a head)."""
+    return c.execute("SELECT b.name FROM projects p JOIN bots b ON b.role='head' AND b.team=p.team WHERE p.key=?",
+                     (project,)).fetchone()
+
+
+def _wrap(c, project, frm, body, ticket=None):
+    """Inside the caller's transaction. A quiet row in the owning head's inbox (no wake). Never breaks the caller:
+    the ticket or report transition it reports on matters more than the note."""
+    try:
+        h = head_of(c, project)
+        if h:
+            return _insert(c, h["name"], frm, body, ticket=ticket, quiet=True)
+    except Exception as e:   # noqa: BLE001
+        print(f"(wrap-up to the team head skipped: {e})", file=sys.stderr)
+    return None
+
+
+def ticket_finished(c, key, state):
+    """bl done / fail / resolve / move: ticket KEY reached done or failed. Called inside their transaction."""
+    if state not in ("done", "failed"):
+        return None
+    t = c.execute("SELECT key, project, title, attempts, max_attempts, assignee, result FROM tickets WHERE key=?", (key,)).fetchone()
+    if not t:
+        return None
+    head = f"{t['key']} {state}" + (f" (attempt {t['attempts']})" if state == "failed" and t["attempts"] else "") \
+        + (" · human ticket" if t["assignee"] == "human" else "") + f": {t['title']}"
+    res = (t["result"] or "").strip()
+    body = head + (f"\nResult: {B._clip(res, WRAP_BODY_CHARS)}" if res else "") + f"\n(bl show {t['key']})"
+    return _wrap(c, t["project"], f"worker:{t['key']}", body, ticket=t["key"])
+
+
+def report_stored(c, project, tldr):
+    """bl project report: a project's wrap-up report was stored. Called inside its transaction."""
+    body = f"Project {project} wrap-up report: {B._clip((tldr or '').strip(), WRAP_BODY_CHARS)}\n(bl area {project}; the full report is on its chito project page)"
+    return _wrap(c, project, f"worker:{project}", body)
 
 
 # ---------------------------------------------------------------- CLI
@@ -410,7 +463,7 @@ def _text(a):
 def _line(r):
     state = "answered" if r["answered_at"] else ("read" if r["read_at"] else ("queued in terminal" if r["via"] == "terminal" else "unread"))
     s = (f"#{r['id']:<4} {r['created'][:16]} {r['to_bot']:10} ← {r['from_actor']:16} thread {r['thread']} hop {r['hops']} "
-         f"[{state}]" + (f" answers #{r['reply_to']}" if r["reply_to"] else "") + f"\n      {B._clip(r['body'], 300)}")
+         f"[{state}]" + (" FYI" if r["quiet"] else "") + (f" answers #{r['reply_to']}" if r["reply_to"] else "") + f"\n      {B._clip(r['body'], 300)}")
     if r["reply"]:
         s += f"\n      ↳ {B._clip(r['reply'], 300)}"
     return s
