@@ -395,9 +395,12 @@ def nudge(c, row, ag, me):
     got, why = resumable(c, key)
     with B.tx(c):
         t = B.ticket(c, key)
+        key = t["key"]   # a moved ticket: its current key
         expect = row["finish"] if row["kind"] == "ticket" else t["finished"]
-        if not got or t["state"] != "done" or t["finished"] != expect:
-            act = f"skipped: no session ({why})" if not got else "skipped: changed since the check"
+        off = B.setting(c, "goal_check", t["project"]) != "on"
+        if not got or off or t["state"] != "done" or t["finished"] != expect:
+            act = (f"skipped: no session ({why})" if not got else "skipped: nudging is off now" if off
+                   else "skipped: changed since the check")
             c.execute("UPDATE goal_checks SET action=? WHERE id=?", (act, row["id"]))
             B.event(c, "comment", key, body=f"Goal check nudge {act}.", actor=ACTOR)
             return None
@@ -408,18 +411,21 @@ def nudge(c, row, ag, me):
         c.execute("UPDATE goal_checks SET action='nudged', nudged_at=? WHERE id=?", (B.now(), row["id"]))
         B.event(c, "state", key, body=f"done → in_progress: goal check nudge (resuming session {got[0][:8]} to recheck)", actor=me)
     t = B.ticket(c, key)
-    model = B.model_for(c, t)
-    B.LOGS.mkdir(parents=True, exist_ok=True)
-    lf = open(B.LOGS / f"{key}.goal{row['id']}.log", "w")
+    model = (B.model_for(c, t) if B.harness_for(c, t) == "claude" else None) or "opus"
+    lf = None
     try:
+        B.LOGS.mkdir(parents=True, exist_ok=True)
+        lf = open(B.LOGS / f"{key}.goal{row['id']}.log", "w")
         env = B.worker_env()
         env.update({"BL_TICKET": key, "BL_AGENT": ag, "BL_DB": str(B.DB), "BL_MODEL": str(model or ""), "BL_HARNESS": "claude",
                     "PATH": f"{Path(B.SELF).parent}:{os.environ.get('PATH', '')}"})
-        cmd = B.worker_command(c, t, model, nudge_prompt(row, t))
-        cmd[1:1] = ["--resume", got[0]]
+        # always claude: the session being resumed is a claude one (resumable() checked), whatever the project uses now
+        cmd = ["claude", "--resume", got[0], "-p", nudge_prompt(row, t), "--model", model,
+               "--permission-mode", "bypassPermissions", "--append-system-prompt", B.worker_instruction(t)]
         pr = subprocess.Popen(cmd, cwd=got[1], env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
     except (ValueError, OSError) as e:
-        lf.write(f"bl: recheck session could not start: {e}\n"); lf.close()
+        if lf:
+            lf.write(f"bl: recheck session could not start: {e}\n"); lf.close()
         with B.tx(c):
             restore(c, B.ticket(c, key), f"the recheck session could not start: {e}", me)
         return None
@@ -435,6 +441,9 @@ def restore(c, t, reason, actor=None):
     meta = json.loads(t["meta"] or "{}")
     g = meta.get("goal_nudge") or {}
     if t["state"] != "in_progress" or not g.get("agent") or g.get("agent") != t["claimed_by"]:
+        return False
+    if B.agent_id() == g["agent"]:   # the recheck session itself releases or parks (e.g. its fix PR waits on red main):
+        forget(c, t["key"])          # the normal path, so its new work isn't dropped
         return False
     meta.pop("goal_nudge")
     meta["goal_nudged"] = {**g, "ended": B.now(), "how": "restored"}
@@ -455,8 +464,8 @@ def forget(c, key):
         c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(meta), t["key"]))
 
 
-def daemon_tick(c, jobs, children, me, next_ag, cap):
-    """One check at a time (a detached `bl goal check`), then any pending nudges while there is a free slot."""
+def reap_jobs(jobs):
+    """Every daemon loop, ungated (a drain waits for these jobs): drop finished or timed-out check processes."""
     for k, (pr, t0) in list(jobs.items()):
         if pr.poll() is None:
             if time.monotonic() - t0 > 600:
@@ -467,6 +476,11 @@ def daemon_tick(c, jobs, children, me, next_ag, cap):
         if pr.returncode:
             _backoff["until"] = time.monotonic() + 1800   # usage limit or a crash: try again later
         del jobs[k]
+
+
+def daemon_tick(c, jobs, children, me, next_ag, cap):
+    """One check at a time (a detached `bl goal check`), then any pending nudges while there is a free slot."""
+    reap_jobs(jobs)
     if not B.setting(c, "goal_check_since"):
         with B.tx(c):
             c.execute("INSERT OR REPLACE INTO settings VALUES('global','goal_check_since',?)", (json.dumps(B.now()),))

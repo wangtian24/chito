@@ -2458,7 +2458,9 @@ def cmd_daemon(a):
                 brief_humans(c, briefs, me)
                 tldr_backfill(c, tldrs)
                 wrapup_reports(c, wraps, me)
-                if setting(c, "goal_check") != "off" and spawning(c) and not quota_until(c) and not DRAIN["draining"]:
+            goalcheck.reap_jobs(goals)   # ungated: a reload waits for these
+            if probe is None:
+                if spawning(c) and not quota_until(c) and not DRAIN["draining"]:   # per-project goal_check: goalcheck.due()
                     def next_ag():
                         nonlocal seq
                         seq += 1

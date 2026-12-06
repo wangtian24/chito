@@ -157,6 +157,21 @@ class GoalCheckTest(unittest.TestCase):
         self.assertTrue(any("recheck ended without a report" in e["body"] for e in t["events"]))
         self.assertEqual(len(self.checks(bad)), 1)   # restored to its old finish: not checked again
 
+    def test_recheck_session_own_release_takes_the_normal_path(self):
+        k = self.finish("flagged", "Done when: UNMET-DEMO.")
+        c = sqlite3.connect(self.db)
+        meta = json.dumps({"goal_nudge": {"check": 1, "agent": "daemon:9:9", "finished": "2026-01-01T00:00:00Z"}})
+        for key in (k, self.finish("other", "Done when: UNMET-DEMO.", sid="sess-2")):
+            c.execute("UPDATE tickets SET state='in_progress', claimed_by='daemon:9:9', lease_until='2099-01-01T00:00:00Z', meta=? WHERE key=?", (meta, key))
+        c.commit(); c.close()
+        self.bl("release", k, "--reason", "fix PR waits on red main", env={"BL_AGENT": "daemon:9:9"})
+        t = json.loads(self.bl("show", k, "--json"))
+        self.assertEqual(t["state"], "todo")                 # its own release: not put back to done
+        self.assertNotIn("goal_nudge", t["meta"])
+        self.bl("release", "P-2", "--force")                  # anyone else (daemon, reaper): back to done as it was
+        other = json.loads(self.bl("show", "P-2", "--json"))
+        self.assertEqual((other["state"], other["finished"]), ("done", "2026-01-01T00:00:00Z"))
+
 
 if __name__ == "__main__":
     unittest.main()
