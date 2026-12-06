@@ -250,3 +250,88 @@ test('All done sums up every ticket of the order, not only the last one to move'
   assert.match(last.text, /Q-2>  Second  _canceled_\n>\*Why:\* Not needed after Q-1\./);
   assert.equal(last.broadcast, true);
 });
+
+test('a vague new thread sees the recent orders and ties to the latest; a self-contained one files as before', async () => {
+  const slack = fakeSlack();
+  const tickets = { 'CHITO-18': { state: 'in_progress', title: 'Goal checker', project: 'CHITO' }, 'MC-GENERAL-50': { state: 'todo', title: 'Dark mode', project: 'MC-GENERAL' } };
+  const triaged = [];
+  const deps = {
+    slack,
+    states: async keys => Object.fromEntries(keys.filter(k => tickets[k]).map(k => [k, tickets[k]])),
+    triage: async a => {
+      triaged.push(a);
+      if (/goal checker/.test(a.text)) return { tickets: [{ key: 'CHITO-18', title: 'Goal checker' }], notes: [], links: [], summary: 'Filed.' };
+      if (/^Test this|^and the bots/.test(a.text)) return { tickets: [{ key: 'CHITO-18', action: 'commented' }], notes: [], links: [], follows: a.recent[0]?.ts ?? null, summary: 'Tied to the goal checker order; asked CHITO-18 to test on a small project first.' };
+      return { tickets: [{ key: 'MC-GENERAL-50', title: 'Dark mode' }], notes: [], links: [], summary: 'Filed.' };
+    },
+  };
+  const t1 = later(1000), t2 = later(1017);
+  slack.top.push({ ts: t1, user: ME, text: 'For chito, add a simple per task goal checker' });
+  await wo.tick(deps);
+  slack.top.push({ ts: t2, user: ME, text: 'Test this on some project first.' });
+  await wo.tick(deps);
+
+  // The second triage got the first order, newest first, with its tickets' states and titles, and the prompt says so.
+  const a = triaged.at(-1);
+  assert.equal(a.recent[0].ts, t1);
+  assert.deepEqual(a.recent[0].tickets, [{ key: 'CHITO-18', state: 'in_progress', title: 'Goal checker' }]);
+  const prompt = wo.triagePrompt(a);
+  assert.match(prompt, new RegExp(`order ${t1.replace('.', '\\.')} \\(0 min ago\\): "For chito, add a simple per task goal checker"`));
+  assert.match(prompt, /CHITO-18 \[in_progress\] Goal checker/);
+  assert.match(prompt, /most likely refers to the latest order/);
+  assert.match(prompt, /"follows":null/);
+  assert.doesNotMatch(wo.triagePrompt({ ...a, recent: [] }), /follows|big picture/);
+
+  // The reply names the earlier order; the ticket stays reported in that order's thread only.
+  const reply = slack.posts.at(-1);
+  assert.equal(reply.thread, t2);
+  assert.match(reply.text, /^\*Updated 1 ticket\*/);
+  assert.match(reply.text, /follow-up of your earlier order “For chito, add a simple per task goal checker” \(CHITO-18\)/);
+  assert.doesNotMatch(reply.text, /reply in this thread/);
+  const st = wo.loadState();
+  assert.equal(st.orders[t2].follows, t1);
+  assert.deepEqual(st.orders[t2].tickets, []);
+
+  // A reply in the tied thread is triaged with the earlier order's tickets.
+  slack.threads[t2] = [{ ts: later(1018), user: ME, text: 'and the bots project too', thread_ts: t2 }];
+  await wo.tick(deps);
+  assert.deepEqual(triaged.at(-1).tickets, ['CHITO-18']);
+  assert.match(slack.posts.at(-1).text, /follow-up of your earlier order/);
+  assert.doesNotMatch(slack.posts.at(-1).text, /reply in this thread/);
+  assert.deepEqual(wo.loadState().orders[t2].tickets, []);
+
+  // A follow-up of the follow-up sees the first order's tickets and ties to the first order.
+  const t2b = later(1019);
+  slack.top.push({ ts: t2b, user: ME, text: 'Test this again later.' });
+  await wo.tick(deps);
+  assert.equal(triaged.at(-1).recent[0].ts, t2);
+  assert.match(triaged.at(-1).recent[0].text, new RegExp(`a follow-up of order ${t1.replace('.', '\\.')}`));
+  assert.deepEqual(triaged.at(-1).recent[0].tickets.map(t => t.key), ['CHITO-18']);
+  assert.equal(wo.loadState().orders[t2b].follows, t1);
+  assert.deepEqual(wo.loadState().orders[t2b].tickets, []);
+
+  // CHITO-18 finishing is posted once, in the order that filed it.
+  const before = slack.posts.length;
+  tickets['CHITO-18'] = { ...tickets['CHITO-18'], state: 'done', result: 'merged' };
+  await wo.tick(deps);
+  assert.deepEqual(slack.posts.slice(before).map(p => p.thread), [t1]);
+
+  // A self-contained order still files its own ticket.
+  const t3 = later(1030);
+  slack.top.push({ ts: t3, user: ME, text: 'Add a dark mode to mapcouch' });
+  await wo.tick(deps);
+  assert.equal(triaged.at(-1).recent[0].ts, t2b);
+  assert.match(slack.posts.at(-1).text, /^\*Filed 1 ticket\*/);
+  assert.doesNotMatch(slack.posts.at(-1).text, /earlier order/);
+  assert.deepEqual(wo.loadState().orders[t3].tickets, ['MC-GENERAL-50']);
+});
+
+test('recentOrders: same person, before this one, within 48h, at most 5, newest first', () => {
+  const o = (ts, user = ME) => ({ ts: String(ts), user });
+  const all = [o(100), o(1000), o(2000, 'UOTHER99'), ...[3, 4, 5, 6, 7, 8].map(i => o(i * 1000)), o(9500)];
+  const r = wo.recentOrders(all, { ts: '9000.000000', user: ME });
+  assert.deepEqual(r.map(x => x.ts), ['8000', '7000', '6000', '5000', '4000']);
+  assert.deepEqual(wo.recentOrders([o(1)], { ts: String(1 + 49 * 3600), user: ME }), []);
+  assert.deepEqual(wo.parseTriage('```json\n{"tickets":[],"follows":"123.456"}\n```').follows, '123.456');
+  assert.equal(wo.parseTriage('```json\n{"tickets":[],"follows":"nope"}\n```').follows, undefined);
+});
