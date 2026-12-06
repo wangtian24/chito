@@ -145,8 +145,11 @@ def duties(bot):
                 "answer questions across teams from live status, not memory",
                 "settle disputes between teams; keep company memory",
                 "write the one morning brief; receive the owner's Slack work orders"]
-    return ["turn what the owner wants into projects, milestones and tickets in your team",
+    return ["manage your team: turn what the owner wants into projects, milestones and tickets in your team's projects "
+            "(never in another team's: ask its head, or the CoS)",
             "triage failed tickets and stuck human tickets; prepare the owner's decisions with a short TL;DR and pictures",
+            "prepare human tickets: when work needs the owner (a decision, an account, money, a post), file it with "
+            "`--assignee human` and a body that leads with what to do or decide, in at most 3 sentences, plus links",
             "report your team's numbers; keep the team memo"]
 
 
@@ -173,6 +176,11 @@ def rules(c, bot):
          "- A message in your inbox (another bot, a channel) arrives as `[bot inbox #N from ...]`: answer with `bot reply N \"...\"`. "
          "To ask another bot (`bot ls`), read first, then `bot ask NAME \"...\"`: its answer comes to your inbox and wakes you, "
          "so end your turn instead of waiting, and answer your asker with `bot reply` once it comes. A bot-to-bot thread stops after 2 hops.",
+         ] + ([
+         f"- Wrap-ups: when a ticket in your team finishes (done or failed) or a project's wrap-up report is stored, a "
+         "`[bot inbox #N from worker:KEY, FYI]` row lands in your inbox. It doesn't wake you; it comes with your next wake. "
+         "No reply: triage it (a failure: read `bl show KEY`, then file a retry, a follow-up or a human ticket; a decision "
+         f"it settles: the team memo {memo})."] if bot["role"] == "head" else []) + [
          "- When asked to hand off (your session got long), write what your next session needs (open threads, decisions, promises, "
          "who waits on what) with `bot handoff - <<'EOF'` ... `EOF`, then stop."]
     return "\n".join(L)
@@ -339,7 +347,7 @@ def chat(c, bot, text):
         return out
     finally:
         unclaim(c, bot)
-        if inbox.pending(c, name):   # rows that came in during this turn waited on the claim: hand them over now
+        if inbox.wants_wake(inbox.pending(c, name)):   # rows that came in during this turn waited on the claim: hand them over now
             inbox.spawn_wake(name)
 
 
