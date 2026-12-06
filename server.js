@@ -123,6 +123,7 @@ const STATIC = {
   '/teams.js': ['public/teams.js', 'text/javascript'],
   '/teams.css': ['public/teams.css', 'text/css'],
   '/org.js': ['public/org.js', 'text/javascript'],
+  '/brief.js': ['public/brief.js', 'text/javascript'],
   '/org.css': ['public/org.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],

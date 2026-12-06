@@ -199,6 +199,13 @@ message lands in the bot's inbox (`bl bot ask NAME - --from channel:slack:<threa
 inbox row and posts the answer in the thread (and a second answer, if the bot asked another bot first), then ✅. Replies
 in that thread keep talking to the same bot (`--thread` = the first inbox id); a reply with another name switches bots.
 
+**The morning brief.** Each morning after the 8 AM MC-PULSE run finishes (8:30 if there is none, 10:00 if it is still
+going) the daemon wakes the Chief of Staff once. It reads every team's status, asks a head only when it needs an answer,
+and writes one brief with `bot brief`: a 3-line TL;DR, one line per team (number, what moved, what waits on you) and the
+decisions waiting on you. It shows at the top of Overview and on the Org page and is posted once to the teams channel.
+`bot brief --check` says when it is due, `bot brief --now` asks for one by hand, `bl config global bot_brief false`
+turns it off.
+
 **The teams channel.** Bots post briefs and updates to a second channel, **Teams channel** in Settings → Work orders
 (#mapcouch-teams): `bot post "…"` from a bot session (the CoS morning brief; a head's milestone, decision needed or weekly
 summary) appears as `*Growth head:* …`, at most 4 posts per bot per day (`bl config global bot_posts_per_day N`), at most

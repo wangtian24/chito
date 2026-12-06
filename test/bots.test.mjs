@@ -234,3 +234,18 @@ test('server: /org and /org/NAME serve the app; org.js and org.css are served', 
   assert.equal((await fetch(BASE + '/org.js')).status, 200);
   assert.equal((await fetch(BASE + '/org.css')).status, 200);
 });
+
+test('server: /api/bots/brief is the CoS morning brief (none, then the one bot brief stored); brief.js is served', async () => {
+  let r = await get('/api/bots/brief');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.brief, null);
+  const text = '*TL;DR*\n- Sign-ups up\n*Teams*\n- Growth: 41/wk · blog live · nothing';
+  const was = env.BL_BOT; env.BL_BOT = 'cos'; env.CHITO_URL = 'http://127.0.0.1:9';
+  try { await bl(['bot', 'brief', '-'], text); } finally { env.BL_BOT = was; delete env.CHITO_URL; }
+  r = await get('/api/bots/brief');
+  assert.equal(r.body.brief.body, text);
+  assert.equal(r.body.brief.bot, 'cos');
+  assert.ok(r.body.brief.post);
+  assert.equal(r.body.fresh, r.body.brief.day === r.body.today);
+  assert.equal((await fetch(BASE + '/brief.js')).status, 200);
+});

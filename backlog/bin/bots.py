@@ -30,6 +30,7 @@ from pathlib import Path
 
 import inbox  # inbox.py: bot ask / reply / inbox / wake (CHITO-BOTS-12)
 import posts  # posts.py: bot post / outbox, the teams Slack channel (CHITO-BOTS-17)
+import brief  # brief.py: the CoS morning brief (CHITO-BOTS-16)
 
 G = {}  # bl's globals, set by bind()
 
@@ -61,7 +62,7 @@ SET_FIELDS = ("team", "model", "roll_tokens", "roll_days")
 ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "log", "graph", "team status", "team show",
                                               "team ls", "add", "comment", "memo", "say", "msg reply", "milestone ls",
                                               "milestone show")] + \
-                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(bot ask:*)", "Bash(bot reply:*)", "Bash(bot inbox:*)", "Bash(bot post:*)",
+                ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(bot ask:*)", "Bash(bot reply:*)", "Bash(bot inbox:*)", "Bash(bot post:*)", "Bash(bot brief:*)",
                  "Bash(git status:*)",
                  "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)", "Bash(gh issue list:*)"]
 DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)", "Bash(bot wake:*)",
@@ -80,6 +81,7 @@ def bind(g):
     G = g
     inbox.bind(g, sys.modules[__name__])
     posts.bind(g, sys.modules[__name__])
+    brief.bind(g, sys.modules[__name__])
 
 
 def migrate(c):
@@ -87,6 +89,7 @@ def migrate(c):
     c.executescript(BOT_SCHEMA)
     inbox.migrate(c)
     posts.migrate(c)
+    brief.migrate(c)
 
 
 def claude_bin():
@@ -180,11 +183,15 @@ def rules(c, bot):
          "To ask another bot (`bot ls`), read first, then `bot ask NAME \"...\"`: its answer comes to your inbox and wakes you, "
          "so end your turn instead of waiting, and answer your asker with `bot reply` once it comes. A bot-to-bot thread stops after 2 hops.",
          "- Slack: `bot post \"...\"` puts a short update in the teams channel (#mapcouch-teams) under your title. Only for "
-         + ("the morning brief and what the owner must see today" if bot["role"] == "cos" else
+         + ("what the owner must see today and can't wait for the brief" if bot["role"] == "cos" else
             "a milestone reached, a decision needed from the owner, or your weekly summary")
          + ": at most 8 lines, at most a few posts a day, detail behind chito/arti links. A reply in its thread comes to your "
          "inbox (from channel:slack:...): answer with `bot reply N`, which chito posts back in that thread. Nowhere else.",
          ] + ([
+         "- The morning brief: after the 8 AM pulse an `[bot inbox #N from event]` row asks for it. Read every team's status, "
+         "ask a head only when you need an answer, then send it with `bot brief - <<'EOF'` ... `EOF` (TL;DR in 3 lines, one "
+         "line per team, the decisions waiting on the owner). It shows in chito and posts to Slack once; don't `bot post` it."
+         ] if bot["role"] == "cos" else []) + ([
          f"- Wrap-ups: when a ticket in your team finishes (done or failed) or a project's wrap-up report is stored, a "
          "`[bot inbox #N from worker:KEY, FYI]` row lands in your inbox; so do team events (`from event`: a milestone "
          "showcased, a ticket failed twice, a human ticket unblocked). They don't wake you one by one: they come with your "
@@ -536,6 +543,7 @@ ROLL_JOB = {"proc": None, "t0": 0.0, "last": 0.0}
 
 def daemon_tick(c, me, every_minutes):
     """bl daemon: every few minutes, a detached `bl bot roll --due` (one at a time) if any bot exists."""
+    brief.daemon_tick(c)   # the morning brief: an inbox row for the CoS when it is due; the inbox wake below runs it
     inbox.daemon_tick(c)
     j = ROLL_JOB
     if j["proc"] is not None:
@@ -676,6 +684,8 @@ def cmd_bot(a):
         inbox.cmd(c, a)
     elif act in ("post", "outbox"):
         posts.cmd(c, a)
+    elif act == "brief":
+        brief.cmd(c, a)
     elif act == "handoff":
         if name == "-":   # bot handoff - <<'EOF'
             name, a.message = "", "-"
@@ -699,7 +709,7 @@ def cmd_bot(a):
 def add_parser(P):
     p = P("bot", cmd_bot, help="bots: the CoS and team heads, each an identity with a rolling session (also: the `bot` command)")
     p.add_argument("action", choices=["add", "ls", "show", "set", "seed", "start", "open", "chat", "handoff", "roll",
-                                         "ask", "reply", "inbox", "wake", "post", "outbox"])
+                                         "ask", "reply", "inbox", "wake", "post", "outbox", "brief"])
     p.add_argument("name", nargs="?", help="bot name (handoff: optional inside a bot session; reply: the inbox id)")
     p.add_argument("fields", nargs="*", help="set: field=value; ask/reply: the message")
     p.add_argument("--role", choices=ROLES); p.add_argument("--team"); p.add_argument("--model", help="add: default sonnet")
@@ -709,5 +719,6 @@ def add_parser(P):
     p.add_argument("--force", action="store_true", help="roll NAME: even if its transcript was written in the last few minutes")
     inbox.add_args(p)
     posts.add_args(p)
+    brief.add_args(p)
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="open: print the command and cwd instead of running it")
     return p

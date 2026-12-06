@@ -1258,4 +1258,10 @@ export default {
   "Head: none yet": "负责人：暂无",
   "Head: …": "负责人：…",
   "Org: talk to the bots": "组织：和机器人对话",
+  "Morning brief": "晨报",
+  "not today’s": "不是今天的",
+  "in Slack": "已发到 Slack",
+  "Slack post failed": "Slack 发送失败",
+  "Slack post queued": "Slack 待发送",
+  "No morning brief yet. The Chief of Staff writes one after the 8 AM pulse.": "还没有晨报。幕僚长会在早上 8 点的 pulse 之后写。",
 };

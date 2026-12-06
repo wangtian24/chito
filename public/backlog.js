@@ -6,6 +6,7 @@ import DOMPurify from '/vendor/purify.js';
 import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
 import { WORKER_MODELS } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
+import { briefSection } from '/brief.js';
 import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav, refreshTeams } from '/teams.js';
 
 const $ = s => document.querySelector(s);
@@ -1523,6 +1524,8 @@ function renderLanes(root) {
     return;
   }
   if (tab === 'overview') {
+    const br = briefSection({ md, linkTo, rerender: () => { if (currentTab() === 'overview' && !$('#backlog')?.hidden && !midEdit()) renderBacklog(); } });
+    if (br) root.append(br);   // the CoS's morning brief (public/brief.js)
     const q = daemonQuota(); if (q) root.append(q);
     const gl = goalNudgeLine(); if (gl) root.append(gl);
     const ny = needsYouPanel(all); if (ny) root.append(ny);
