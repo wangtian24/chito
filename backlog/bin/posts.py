@@ -68,8 +68,9 @@ def _since(hours=24):
 
 
 def used(c, name):
-    """Posts this bot made (or has queued) in the last 24 hours; failed sends don't count."""
-    return c.execute("SELECT count(*) FROM bot_posts WHERE bot=? AND created>=? AND error IS NULL",
+    """Posts this bot made (or has queued) in the last 24 hours; failed sends and the morning brief (brief.py) don't count."""
+    return c.execute("SELECT count(*) FROM bot_posts WHERE bot=? AND created>=? AND error IS NULL "
+                     "AND id NOT IN (SELECT post FROM briefs WHERE post IS NOT NULL)",
                      (name, _since())).fetchone()[0]
 
 
@@ -89,13 +90,18 @@ def check(c, name, text, thread):
               "Save it for the next brief, or put it in the team memo.")
 
 
+def _insert(c, bot, text, thread=None, lbl=None):
+    """Queue a post inside the caller's transaction, unchecked (the morning brief, brief.py, has its own limits)."""
+    pid = c.execute("INSERT INTO bot_posts(bot,label,text,thread_ts,created) VALUES(?,?,?,?,?)",
+                    (bot["name"], lbl or label(c, bot), text, thread, B.now())).lastrowid
+    B.event(c, "bot", body=f"bot {bot['name']}: post #{pid} queued for Slack" + (f" (thread {thread})" if thread else ""))
+    return pid
+
+
 def queue(c, bot, text, thread=None):
     with B.tx(c):   # the check inside the write lock: posts run in parallel can't pass the limit together
         check(c, bot["name"], text, thread)
-        cur = c.execute("INSERT INTO bot_posts(bot,label,text,thread_ts,created) VALUES(?,?,?,?,?)",
-                        (bot["name"], label(c, bot), text, thread, B.now()))
-        B.event(c, "bot", body=f"bot {bot['name']}: post #{cur.lastrowid} queued for Slack" + (f" (thread {thread})" if thread else ""))
-    return cur.lastrowid
+        return _insert(c, bot, text, thread)
 
 
 def poke():

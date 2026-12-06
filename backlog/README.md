@@ -18,6 +18,7 @@ bot open ops                  # claude --resume <its current session> in its hom
 bot roll --check              # each bot's session size/age and whether it is due to roll; bot roll ops = hand off + fresh session now
 bot ask ops "Is main green?" --wait 300   # inbox row + wake; prints the answer (bot reply ID "…"); bot inbox ops lists them
 bot post "Milestone M2 showcased: <link>"   # (inside a bot session) a short update in #mapcouch-teams; ≤4/day, ≤8 lines; replies in its thread reach the bot
+bot brief --check                         # when the CoS morning brief is due (after the 8 AM pulse); bot brief show = the latest; --now wakes the CoS for it
 ```
 
 | Path | What |
@@ -27,6 +28,7 @@ bot post "Milestone M2 showcased: <link>"   # (inside a bot session) a short upd
 | `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/chat/handoff/roll` (rolling: daemon runs `bot roll --due`) (= `bl bot …`), tables `bots`, `bot_sessions` |
 | `bin/inbox.py` | Bot inbox: `bot ask/reply/inbox/wake`, table `inbox`, wake (terminal hook or headless resume, one run per bot), 2-hop loop guard; daemon runs `bot wake --due`; wrap-ups (finished tickets, project reports) and team events (failed twice, human ticket unblocked, milestone showcased) as quiet FYI rows to the owning team's head, delivered as one digest turn at most every `bot_wake_minutes` (`bot_wakes` off switch) |
 | `bin/posts.py` | Bot posts: `bot post "…" [--thread TS]` (table `bot_posts`, `bot_posts_per_day` 4, ≤8 lines) queued for chito, which posts them to the teams Slack channel and records the ts (`bot outbox ID --ts`); `bot outbox [NAME] [--pending]` lists them |
+| `bin/brief.py` | The CoS morning brief: due after the 8 AM MC-PULSE run (8:30 without one; `brief_*` settings), the daemon puts one request in the CoS's inbox a day; `bot brief -` (CoS only) stores it in `briefs` (one per PT day; chito's Overview and Org page show it) and posts it once to the teams channel |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |

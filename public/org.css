@@ -64,3 +64,21 @@
 /* team page: the head's section */
 .org-team-head { margin-top: var(--space-xl); }
 .org-team-head .org-pane { margin: var(--space-sm) 0 0; max-width: none; }
+
+/* the CoS's morning brief (public/brief.js): top of Overview and of the Org page */
+.brief { max-width: 900px; margin: 0 0 var(--space-lg); padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-rule-sheet);
+  border-left: 3px solid var(--color-accent); border-radius: var(--radius-box); background: var(--color-sheet); }
+.brief-old { border-left-color: var(--color-rule-2); }
+.brief-none { color: var(--color-muted); font: 400 13px/1.4 var(--font-body); border-left-color: var(--color-rule-2); }
+.brief-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-sm) var(--space-md); margin-bottom: var(--space-xs); }
+.brief-title { font: 700 15.5px/1.2 var(--font-display); letter-spacing: -0.015em; color: var(--color-ink); }
+.brief-day, .brief-slack { font: 500 12.5px var(--font-display); color: var(--color-muted); }
+.brief-stale { font: 600 12px var(--font-display); color: var(--bl-amber); }
+.brief-slack.err { color: var(--bl-failed); }
+.brief-who { margin-left: auto; font: 500 12.5px var(--font-display); color: var(--color-ink-2); text-decoration: none; }
+.brief-who:hover { color: var(--color-ink); text-decoration: underline; text-decoration-color: var(--color-accent); }
+.brief-body { font: 400 14px/1.5 var(--font-body); }
+.brief-body > :first-child { margin-top: 0; }
+.brief-body > :last-child { margin-bottom: 0; }
+.brief-body p { margin: var(--space-sm) 0 var(--space-xs); }
+.brief-body ul { margin: 0 0 var(--space-xs); padding-left: 1.2em; }

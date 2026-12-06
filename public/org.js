@@ -5,6 +5,7 @@
 // The team page (public/teams.js) embeds the same pane for its head. Data: /api/bots, /api/bots/NAME (lib/bots.js).
 // Rendered inside the Projects view like /teams; the board's helpers come in as K (teams.js passes its kit).
 import { t as tr, tp as trp } from '/i18n.js';
+import { briefSection } from '/brief.js';
 
 let R = null;   // { renderItem } from app.js: the session viewer's message renderer
 export function setOrgRenderer(r) { R = r; }
@@ -118,6 +119,8 @@ export function renderOrg(root, route, K) {
   document.title = `${tr('Org')} · chito`;
   const d = botsData(K);
   root.append(K.head(tr('Org'), [el('span', null, tr('Talk to the Chief of Staff and the team heads. Bots plan and file tickets; workers build.'))]));
+  const br = briefSection({ md: K.md, linkTo: K.linkTo, rerender: K.rerender, empty: true });
+  if (br) root.append(br);
   if (!d) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
   chartRoute = route;
   chartEl = buildChart(K, route);
