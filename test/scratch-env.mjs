@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { missingDeps } from '../scripts/ensure-deps.mjs';
 
 const BACKLOG_DB = process.env.CHITO_BACKLOG_DB || process.env.BL_DB || path.join(process.env.BL_HOME || path.join(os.homedir(), '.backlog'), 'backlog.db');
 
@@ -22,6 +23,9 @@ async function someTicket() {
 }
 
 export async function scratchEnv() {
+  // Without node_modules the page script never loads and browser tests sit out 30s locator timeouts (CHITO-20).
+  const missing = missingDeps();
+  if (missing.length) throw new Error(`chito deps missing (${missing.join(', ')}): run npm install (npm test does it for you)`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chito-srv-'));
   process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
   const sub = n => { const p = path.join(dir, n); fs.mkdirSync(p, { recursive: true }); return p; };
