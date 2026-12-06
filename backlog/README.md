@@ -24,7 +24,7 @@ bot ask ops "Is main green?" --wait 300   # inbox row + wake; prints the answer 
 | `bin/bl` | CLI, `bl run` orchestrator, `bl daemon` (stdlib Python 3.11+, SQLite 3.35+) |
 | `bin/teams.py` | Teams: `bl team …`, project team/desk, team memo in worker prompts |
 | `bin/bots.py`, `bin/bot` | Bots: `bot add/ls/show/set/seed/start/open/chat/handoff/roll` (rolling: daemon runs `bot roll --due`) (= `bl bot …`), tables `bots`, `bot_sessions` |
-| `bin/inbox.py` | Bot inbox: `bot ask/reply/inbox/wake`, table `inbox`, wake (terminal hook or headless resume, one run per bot), 2-hop loop guard; daemon runs `bot wake --due`; wrap-ups (finished tickets, project reports) as quiet FYI rows to the owning team's head |
+| `bin/inbox.py` | Bot inbox: `bot ask/reply/inbox/wake`, table `inbox`, wake (terminal hook or headless resume, one run per bot), 2-hop loop guard; daemon runs `bot wake --due`; wrap-ups (finished tickets, project reports) and team events (failed twice, human ticket unblocked, milestone showcased) as quiet FYI rows to the owning team's head, delivered as one digest turn at most every `bot_wake_minutes` (`bot_wakes` off switch) |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |

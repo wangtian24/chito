@@ -103,6 +103,7 @@ class HeadsTest(unittest.TestCase):
         self.assertTrue(all(r["quiet"] == 1 for r in rows))
 
     def test_quiet_rows_dont_wake_but_ride_along(self):
+        self.bl("config", "global", "bot_wakes", "false")   # no hourly digest here (test_bots_wakes covers it)
         self.bl("add", "APP", "Blog post")
         self.finish("APP-1")
         self.assertIn("(nothing waiting)", self.bot("wake", "--due"))

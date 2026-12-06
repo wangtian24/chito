@@ -7,6 +7,12 @@
 - `bot inbox [NAME] [--unread] [--json]`: the rows to NAME (inside a bot session: your own; else every bot's).
 - `bot wake NAME | --due`: hand the unread rows over (what ask starts in the background; the daemon runs --due).
 
+Event wakes (CHITO-BOTS-15): finished work (wrap-ups) and team events (a milestone showcased, a ticket failed twice, a
+human ticket unblocked) land as quiet FYI rows in the owning head's inbox. A quiet row never wakes a bot by itself; a bot
+whose unread rows are all quiet gets one batched digest turn at most every `bot_wake_minutes` (60) while `bot_wakes`
+is on (events_due; `bot wake --due` and the daemon run it). Rows that come in meanwhile wait for the next one, or ride
+along with any earlier wake.
+
 Delivery (wake): a process holding the bot's current session (a terminal, a chito background run) gets the rows as
 `messages` rows, which bl's hook hands over on its next tool call or when its turn ends. Otherwise one headless
 resume of the current session (a seeded start first if it has none) with every unread row in the prompt, under the
@@ -46,8 +52,8 @@ CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(thread);
 """
 # Beyond the design's columns: reply_to (this row answers that one), reply + answered_at (the answer, whoever sent it;
 # answered_by is the answer's row in a bot sender's inbox), via (resume | terminal) and msg (the messages row a
-# terminal delivery was queued as). quiet=1: an FYI row (a worker's wrap-up) that never wakes the bot on its own; it
-# rides along with the bot's next wake (batched event wakes are M4).
+# terminal delivery was queued as). quiet=1: an FYI row (a worker's wrap-up, a team event) that never wakes the bot on
+# its own; it rides along with the bot's next wake, or the batched event wake (events_due).
 COLUMNS = {"reply_to": "INTEGER", "reply": "TEXT", "answered_at": "TEXT", "via": "TEXT", "msg": "INTEGER", "quiet": "INTEGER"}
 MAX_HOPS = 2
 TERMINAL_STALE_MINUTES = 10   # a row queued into a terminal that never took it: hand it over headless instead
@@ -156,6 +162,12 @@ def frame(r):
 
 def prompt(rows):
     n = len(rows)
+    if rows and all(r["quiet"] for r in rows):   # an event wake: the batched digest
+        return (f"Team digest: {n} event{'s' if n > 1 else ''} since your last wake (they are marked read now). "
+                "Act on what needs it: retry or follow up on failures, file or triage tickets, prepare a human ticket "
+                "(`--assignee human`, what to do first, at most 3 sentences) when the owner must act, put decisions in the "
+                "team memo. No replies. If nothing needs doing, say so in one line and stop.\n\n"
+                + "\n\n".join(frame(r) for r in rows))
     return ("You have " + (f"{n} new inbox messages" if n > 1 else "a new inbox message") + ".\n\n"
             + "\n\n".join(frame(r) for r in rows))
 
@@ -288,17 +300,21 @@ def backing_off(bot):
     return age is not None and age * 1440 < FAIL_BACKOFF_MINUTES
 
 
-def wake(c, name, terminal_only=False, respect_backoff=False):
+def wake(c, name, terminal_only=False, respect_backoff=False, events=False):
     """Hand bot NAME its unread rows. Returns how: 'terminal', 'resume', 'queued' (someone else holds it), 'failed',
-    'backing off' or 'none'. terminal_only: only queue into an open session (bot ask's inline path, never a run)."""
+    'backing off' or 'none'. terminal_only: only queue into an open session (bot ask's inline path, never a run).
+    events: an event wake (events_due): FYI rows alone are enough, for one turn; it stamps meta.event_wake_at."""
     how = "none"
     while True:
         bot = BOTS.bot_row(c, name)
         rows = pending(c, name)
-        if not wants_wake(rows):
+        if not (wants_wake(rows) or events and rows):
             return how
         if BOTS.live_pids(bot["current_session"]) and not BOTS.busy_claim(bot):
             to_terminal(c, bot, rows)
+            if events:
+                with B.tx(c):
+                    BOTS._set_meta(c, bot, event_wake_at=B.now())
             return "terminal"
         if terminal_only:
             return "none"
@@ -309,7 +325,7 @@ def wake(c, name, terminal_only=False, respect_backoff=False):
         try:
             while True:
                 rows = pending(c, name)
-                if not wants_wake(rows):
+                if not (wants_wake(rows) or events and rows):
                     break
                 try:
                     ok = run(c, BOTS.bot_row(c, name), rows)
@@ -323,7 +339,8 @@ def wake(c, name, terminal_only=False, respect_backoff=False):
                     return "failed"
                 how = "resume"
                 with B.tx(c):
-                    BOTS._set_meta(c, bot, inbox_failed=None)
+                    BOTS._set_meta(c, bot, inbox_failed=None, **({"event_wake_at": B.now()} if events else {}))
+                events = False   # one digest per wake: FYI rows that came in during it wait for the next one
         finally:
             BOTS.unclaim(c, bot)
         # an ask that came in while we held the claim saw it taken and left its row: look again before going
@@ -374,14 +391,43 @@ def run(c, bot, rows):
     return True
 
 
+def wake_minutes(c):
+    try:
+        return max(1.0, float(B.setting(c, "bot_wake_minutes")))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def wakes_on(c):
+    return B.setting(c, "bot_wakes") not in (False, 0, "off", "false", "0", "no", None)
+
+
+def events_due(c):
+    """Bots owed an event wake: event wakes on, unread FYI rows nobody took, and no event wake in the last
+    bot_wake_minutes (meta.event_wake_at). A bot with a non-quiet unread row is woken anyway (wake_due) and takes its
+    FYI rows along."""
+    if not wakes_on(c):
+        return []
+    mins = wake_minutes(c)
+    out = []
+    for r in c.execute("SELECT DISTINCT b.name, b.meta FROM inbox i JOIN bots b ON b.name=i.to_bot "
+                       "WHERE i.read_at IS NULL AND i.quiet=1 AND i.msg IS NULL ORDER BY b.name").fetchall():
+        last = json.loads(r["meta"] or "{}").get("event_wake_at")
+        age = BOTS._age_days(last) if last else None
+        if age is None or age * 1440 >= mins:
+            out.append(r["name"])
+    return out
+
+
 def wake_due(c):
-    """Every bot with rows nobody took: wake them one by one (the daemon's `bot wake --due`)."""
+    """Every bot with rows nobody took, then every bot owed an event wake: one by one (the daemon's `bot wake --due`)."""
     done = {}
-    for (name,) in c.execute("SELECT DISTINCT i.to_bot FROM inbox i JOIN bots b ON b.name=i.to_bot "
-                                "WHERE i.read_at IS NULL AND i.quiet IS NULL ORDER BY i.to_bot").fetchall():
+    asked = [n for (n,) in c.execute("SELECT DISTINCT i.to_bot FROM inbox i JOIN bots b ON b.name=i.to_bot "
+                                       "WHERE i.read_at IS NULL AND i.quiet IS NULL ORDER BY i.to_bot").fetchall()]
+    for name, events in [(n, False) for n in asked] + [(n, True) for n in events_due(c) if n not in asked]:
         if BOTS.bot_row(c, name, required=False):
             try:
-                done[name] = wake(c, name, respect_backoff=True)
+                done[name] = wake(c, name, respect_backoff=True, events=events) + (" (events)" if events else "")
             except SystemExit:
                 done[name] = "failed"
     return done
@@ -398,7 +444,8 @@ def daemon_tick(c, every_minutes=1):
         return
     j["last"] = time.monotonic()
     try:
-        if not c.execute("SELECT 1 FROM inbox i JOIN bots b ON b.name=i.to_bot WHERE i.read_at IS NULL AND i.quiet IS NULL LIMIT 1").fetchone():
+        if not c.execute("SELECT 1 FROM inbox i JOIN bots b ON b.name=i.to_bot WHERE i.read_at IS NULL AND i.quiet IS NULL LIMIT 1").fetchone() \
+                and not events_due(c):
             return
         B.LOGS.mkdir(parents=True, exist_ok=True)
         with open(B.LOGS / "bot-wake.log", "a") as f:
@@ -441,7 +488,40 @@ def ticket_finished(c, key, state):
         + (" · human ticket" if t["assignee"] == "human" else "") + f": {t['title']}"
     res = (t["result"] or "").strip()
     body = head + (f"\nResult: {B._clip(res, WRAP_BODY_CHARS)}" if res else "") + f"\n(bl show {t['key']})"
-    return _wrap(c, t["project"], f"worker:{t['key']}", body, ticket=t["key"])
+    rid = _wrap(c, t["project"], f"worker:{t['key']}", body, ticket=t["key"])
+    if state == "done":
+        try:
+            human_unblocked(c, t["key"])
+        except Exception as e:   # noqa: BLE001 (never break the transition)
+            print(f"(unblocked-human event skipped: {e})", file=sys.stderr)
+    return rid
+
+
+def human_unblocked(c, key):
+    """KEY just got done: every human ticket it was the last open blocker of now waits on the owner."""
+    for t in c.execute("SELECT t.key, t.project, t.title FROM deps d JOIN tickets t ON t.key=d.ticket "
+                       "WHERE d.blocker=? AND t.assignee='human' AND t.state='todo' AND NOT EXISTS ("
+                       "SELECT 1 FROM deps d2 JOIN tickets b ON b.key=d2.blocker WHERE d2.ticket=t.key "
+                       "AND b.state NOT IN ('done','canceled'))", (key,)).fetchall():
+        _wrap(c, t["project"], "event", f"Human ticket {t['key']} is unblocked and waits on the owner: {t['title']}\n"
+              f"(Make sure it says what to do first in at most 3 sentences; bl show {t['key']})", ticket=t["key"])
+
+
+def ticket_retrying(c, key, attempts):
+    """release_ticket: an attempt failed and the ticket went back to todo. From the second failure on: an FYI."""
+    if attempts < 2:
+        return None
+    t = c.execute("SELECT key, project, title FROM tickets WHERE key=?", (key,)).fetchone()
+    if not t:
+        return None
+    return _wrap(c, t["project"], "event", f"{t['key']} failed {attempts} times and goes back to todo: {t['title']}\n"
+                 f"(bl show {t['key']}: let it retry, split it, or make it a human ticket)", ticket=t["key"])
+
+
+def milestone_showcased(c, m):
+    """refresh_milestones: milestone M reached showcased (it now waits on the owner's accept)."""
+    return _wrap(c, m["project"], "event", f"Milestone {m['key']} is showcased and waits on the owner's accept: {m['title']}\n"
+                 f"(bl milestone show {m['key']}; nudge the owner only if something blocks on it)")
 
 
 def report_stored(c, project, tldr):
