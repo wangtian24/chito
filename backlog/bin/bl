@@ -42,6 +42,8 @@ DEFAULTS = {
     "wrapup_window_days": 7,    # only finishes this recent get one automatically (and show under Recently finished)
     "bot_rolls": True,          # the daemon rolls a bot's session (handoff + fresh seeded session) once it is over roll_tokens/roll_days and idle
     "bot_roll_check_minutes": 5,
+    "bot_wakes": True,          # event wakes: a head with unread FYI rows (wrap-ups, events) gets one headless digest turn...
+    "bot_wake_minutes": 60,     # ...at most this often (bots/inbox.py events_due)
     "notify_human_cmd": "",     # how to tell the human a handoff is ready; empty = a macOS notification ($BL_MSG, $BL_TICKET, $BL_URL)
     "board_url": "http://localhost:8791/projects",
     "quota_backoff_minutes": 30, # when a worker hits a usage limit and no reset time is given
@@ -530,6 +532,8 @@ def refresh_milestones(c, project=None):
             c.execute("UPDATE milestones SET status=?, reached=CASE WHEN ? IN ('reached','showcased') THEN coalesce(reached, ?) ELSE reached END, "
                       "updated=? WHERE key=?", (new, new, now(), now(), m["key"]))
             event(c, "milestone", project=m["project"], body=f"{m['key']} {m['status']} → {new}: {m['title']}", actor="backlog")
+            if new == "showcased":
+                bots.inbox.milestone_showcased(c, m)
 
 def assign_milestone(c, tkey, mkey):
     if mkey:
@@ -666,6 +670,8 @@ def release_ticket(c, t, reason, count_failure=False, actor=None, keep_staged=Fa
               (new, att, now(), new, now(), t["key"]))
     event(c, "state", t["key"], body=f"in_progress → {new}: {reason}", actor=actor)
     bots.inbox.ticket_finished(c, t["key"], new)
+    if count_failure and new == "todo":
+        bots.inbox.ticket_retrying(c, t["key"], att)   # failed twice, retrying: an FYI for the owning head
     return new
 
 QUOTA_RE = re.compile(r"(usage limit (?:reached|hit)|limit reached\||hit your (?:\w+ )?limit|out of (?:extra )?usage|rate_limit_error|overloaded_error|too many requests|\bstatus(?: code)?:? ?429\b|\b429 too many)", re.I)

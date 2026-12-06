@@ -178,7 +178,9 @@ def rules(c, bot):
          "so end your turn instead of waiting, and answer your asker with `bot reply` once it comes. A bot-to-bot thread stops after 2 hops.",
          ] + ([
          f"- Wrap-ups: when a ticket in your team finishes (done or failed) or a project's wrap-up report is stored, a "
-         "`[bot inbox #N from worker:KEY, FYI]` row lands in your inbox. It doesn't wake you; it comes with your next wake. "
+         "`[bot inbox #N from worker:KEY, FYI]` row lands in your inbox; so do team events (`from event`: a milestone "
+         "showcased, a ticket failed twice, a human ticket unblocked). They don't wake you one by one: they come with your "
+         "next wake, or as one team digest at most once an hour. "
          "No reply: triage it (a failure: read `bl show KEY`, then file a retry, a follow-up or a human ticket; a decision "
          f"it settles: the team memo {memo})."] if bot["role"] == "head" else []) + [
          "- When asked to hand off (your session got long), write what your next session needs (open threads, decisions, promises, "
