@@ -134,7 +134,7 @@ def move(c, key, proj, milestone=None):
         for sql in ("UPDATE deps SET ticket=? WHERE ticket=?", "UPDATE deps SET blocker=? WHERE blocker=?",
                     "UPDATE tickets SET parent=? WHERE parent=?", "UPDATE notes SET ticket=? WHERE ticket=?",
                     "UPDATE messages SET ticket=? WHERE ticket=?", "UPDATE milestones SET gate=? WHERE gate=?",
-                    "UPDATE schedules SET last_ticket=? WHERE last_ticket=?",
+                    "UPDATE schedules SET last_ticket=? WHERE last_ticket=?", "UPDATE inbox SET ticket=? WHERE ticket=?",
                     "UPDATE ticket_aliases SET new_key=? WHERE new_key=?"):   # older aliases follow, one hop deep
             c.execute(sql, (new, old))
         c.execute("UPDATE events SET ticket=?, project=? WHERE ticket=?", (new, dest, old))
