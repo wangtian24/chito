@@ -1104,6 +1104,9 @@ a.bl-d-key:hover { color: var(--color-ink); text-decoration: underline; text-dec
 .bl-exec.ex-queue { background: var(--bl-in_review-wash); color: var(--bl-in_review); }
 .bl-quota { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); padding: var(--space-sm) 10px; margin-top: var(--space-xs); border-radius: var(--radius-box); background: var(--bl-failed-wash); color: var(--bl-failed); font: 400 13px/1.4 var(--font-body); }
 .bl-quota .bl-act { margin-left: auto; }
+.bl-goal-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs) var(--space-sm); margin: 0 0 var(--space-md); color: var(--color-muted); font: 400 13px/1.4 var(--font-body); }
+.bl-goal-line b { font-weight: 600; color: var(--color-ink); }
+.bl-goal-fact::before { content: '·'; margin-right: var(--space-sm); }
 .bl-usage-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px var(--space-lg); margin: calc(var(--space-xs) * -1) 0 var(--space-md); font: 400 12.5px var(--font-body); color: var(--color-muted); }
 .bl-usage { display: inline-flex; align-items: baseline; gap: 6px; }
 .bl-usage b { font: 600 14px var(--font-mono); color: var(--color-ink); }

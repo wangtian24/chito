@@ -724,6 +724,19 @@ function daemonQuota() {
   return q;
 }
 
+// One line on the Overview: the goal checker's nudge budget (bl goal status shows the same numbers).
+function goalNudgeLine() {
+  const g = bl.data.goal;
+  if (!g || g.mode === 'off') return null;
+  const line = el('div', 'bl-goal-line');
+  line.title = tr('After a worker says a ticket is done, a Sonnet check compares it with the goal; when it looks unfinished, the worker session gets one push to recheck. The budget caps nudges per finished ticket over the window.');
+  line.append(el('b', null, tr('Goal nudges ({h}h):', { h: g.hours })),
+    tr(' {n} / {allowed} allowed ({rate} per ticket, {finished} finished)', { n: g.nudges, allowed: g.allowed, rate: g.rate, finished: g.finished }),
+    el('span', 'bl-goal-fact', tr('checks {n}, flagged {f}', { n: g.checks, f: g.flagged })),
+    el('span', 'bl-goal-fact', g.mode === 'on' ? tr('nudging on') : tr('shadow mode: logged only')));
+  return line;
+}
+
 function executorOf(t) {
   const c = t.claimed_by || '';
   if (c.startsWith('daemon:')) return [tr('Queue worker'), 'ex-queue'];
@@ -1511,6 +1524,7 @@ function renderLanes(root) {
   }
   if (tab === 'overview') {
     const q = daemonQuota(); if (q) root.append(q);
+    const gl = goalNudgeLine(); if (gl) root.append(gl);
     const ny = needsYouPanel(all); if (ny) root.append(ny);
     const oh = el('div', 'bl-open-head'); oh.append(el('h2', 'bl-h2', tr('Open projects')), projSortControl('openSort', 'blOpenSort'));
     root.append(oh, openProjects(sortProjects(projects, all, ui.openSort), all));

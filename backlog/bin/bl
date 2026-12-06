@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import teams  # noqa: E402  teams.py: bl team, projects.team/desk, team memo (CHITO-BOTS)
 import moves  # noqa: E402  moves.py: bl move-project, ticket_aliases (old keys keep working)
 import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOTS)
+import goalcheck  # noqa: E402  goalcheck.py: bl goal, the post-finish goal checker and its nudges (CHITO-18)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
 DB = Path(os.environ.get("BL_DB", HOME / "backlog.db"))
@@ -65,6 +66,7 @@ DEFAULTS = {
         'Follow the backlog-worker skill; see the project with bl area. Finish with bl done, bl fail or bl release."'
     ),
 }
+DEFAULTS.update(goalcheck.DEFAULTS)
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -163,6 +165,7 @@ def connect():
     teams.migrate(c)
     moves.migrate(c)
     bots.migrate(c)
+    goalcheck.migrate(c)
     if c.execute("SELECT 1 FROM projects WHERE status='active' LIMIT 1").fetchone():
         try:
             c.execute("UPDATE projects SET status='executing' WHERE status='active'")
@@ -647,6 +650,8 @@ def unstage_on_release(c, t, reason):
                                           "Don't merge until it is done; rebase onto whatever it finally merges.")
 
 def release_ticket(c, t, reason, count_failure=False, actor=None, keep_staged=False):
+    if goalcheck.restore(c, t, reason, actor):   # a goal-check recheck that ended without a report: back to done as it was
+        return "done"
     if not keep_staged:   # parking keeps its staged branch: its code stands, only the merge waits
         unstage_on_release(c, t, reason)
     maxa = t["max_attempts"] or setting(c, "max_attempts", t["project"], json.loads(t["labels"]))
@@ -1065,6 +1070,7 @@ def cmd_done(a):
     gate = merge_gate(ticket(c, a.key), a.message, getattr(a, "force_merge", False))   # outside the write lock
     with tx(c):
         t = ticket(c, a.key)
+        goalcheck.forget(c, t["key"])
         if t["state"] == "in_review":
             new = "done"
         else:
@@ -1093,6 +1099,8 @@ def cmd_fail(a):
     c = connect()
     with tx(c):
         t = ticket(c, a.key); own_check(t, a)
+        goalcheck.forget(c, t["key"])
+        t = ticket(c, a.key)
         tl = check_tldr(a.tldr) if a.tldr else None
         if tl or a.message:
             set_tldr(c, t["key"], tl, "worker")
@@ -2364,6 +2372,7 @@ def cmd_daemon(a):
     briefs = {}  # ticket -> (Popen, agent, t0, logfile) for briefing sessions
     tldrs = {}   # ticket -> (Popen, t0, outfile, ticket.updated) writing a TL;DR
     wraps = {}   # project -> (Popen, t0) writing a wrap-up report
+    goals = {}   # "kind:key" -> (Popen, t0) running a goal check (goalcheck.py)
     with tx(c):
         for t in c.execute("SELECT key, meta FROM tickets WHERE meta LIKE '%\"pending\": true%'").fetchall():
             m = json.loads(t["meta"]); m.pop("brief", None)
@@ -2395,7 +2404,7 @@ def cmd_daemon(a):
                 with tx(c):
                     event(c, "daemon", body="bl changed on disk: reloading (workers are re-adopted; waiting only for orchestrators, briefings, TL;DR jobs)", actor=me)
                 print(f"[{now()}] bl changed on disk: reloading", flush=True)
-            if DRAIN["draining"] and not (orchs or briefs or tldrs or wraps):
+            if DRAIN["draining"] and not (orchs or briefs or tldrs or wraps or goals):
                 with tx(c):
                     c.execute("UPDATE runs SET ended=?, status='reloaded' WHERE id=?", (now(), run_id))
                     event(c, "daemon", body="daemon reloading with the new bl", actor=me)
@@ -2449,6 +2458,15 @@ def cmd_daemon(a):
                 brief_humans(c, briefs, me)
                 tldr_backfill(c, tldrs)
                 wrapup_reports(c, wraps, me)
+                if setting(c, "goal_check") != "off" and spawning(c) and not quota_until(c) and not DRAIN["draining"]:
+                    def next_ag():
+                        nonlocal seq
+                        seq += 1
+                        return f"{me}:{seq}"
+                    try:
+                        goalcheck.daemon_tick(c, goals, children, me, next_ag, cap)
+                    except Exception as e:   # never take the daemon down over a goal check
+                        print(f"[{now()}] goal check tick failed: {e}", flush=True)
                 if setting(c, "bot_rolls") and spawning(c) and not quota_until(c):
                     bots.daemon_tick(c, me, setting(c, "bot_roll_check_minutes"))
             beat_children(c, children)
@@ -2495,7 +2513,8 @@ SELF = Path(__file__).resolve()
 def _mtime():
     """bl and the modules it imports (teams.py, moves.py, bots.py, inbox.py); a missing file is skipped so a rollback still triggers a reload."""
     m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
-                                   Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve()) if f.exists())
+                                   Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve(),
+                                   Path(goalcheck.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -3745,6 +3764,7 @@ def main():
     p.add_argument("minutes", nargs="?", type=int)
     p = P("daemon", cmd_daemon); p.add_argument("action", choices=["run", "status", "pause", "resume", "install", "uninstall"])
     p = P("hook", cmd_hook); p.add_argument("event", choices=["session-start", "stop", "beat", "pre-tool"])
+    goalcheck.add_parser(P)
     p = P("main", cmd_main, help="is the repo's main green? status (exit 1 when red), wait, or record red/green")
     p.add_argument("action", nargs="?", default="status", choices=["status", "wait", "red", "green"])
     p.add_argument("--repo"); p.add_argument("--sha"); p.add_argument("--green-sha", dest="green_sha")
@@ -3763,6 +3783,7 @@ def main():
 teams.bind(globals())
 moves.bind(globals())
 bots.bind(globals())
+goalcheck.bind(globals())
 
 if __name__ == "__main__":
     main()
