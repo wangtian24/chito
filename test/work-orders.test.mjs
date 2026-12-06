@@ -10,6 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chito-wo-'));
 process.env.CHITO_WO_SETTINGS = path.join(dir, 'settings.json');
 process.env.CHITO_WO_STATE = path.join(dir, 'state.json');
 process.env.CHITO_WO_FILES = path.join(dir, 'files');
+process.env.CHITO_BL = path.join(dir, 'no-bl');   // never the real backlog: no bots, so nothing routes to one
 const wo = await import('../lib/work-orders.js');
 const { runCommand, isCommand } = await import('../lib/work-orders-commands.js');
 

@@ -191,6 +191,21 @@ their paths) into the ticket. The bot token comes from `CHITO_SLACK_TOKEN` (or t
 `~/.config/chito/work-orders.json` inside `~/.extra_secrets`) and never reaches the browser; it needs
 `channels:history`, `chat:write`, `reactions:write` and `files:read`.
 
+**Talking to a bot from Slack.** A post (or thread reply) that starts with a bot's name or team key goes to that bot
+instead of the triage: `to growth: …`, `growth: …`, `@growth …`, `cos: …` (any case; a team without a head goes to
+the Chief of Staff). Without a name the triage decides: work becomes tickets as before; a question or a discussion goes
+to the head of the team it belongs to (the CoS when it spans teams or is unclear) and the thread says who has it. The
+message lands in the bot's inbox (`bl bot ask NAME - --from channel:slack:<thread ts>`, which wakes it), chito polls the
+inbox row and posts the answer in the thread (and a second answer, if the bot asked another bot first), then ✅. Replies
+in that thread keep talking to the same bot (`--thread` = the first inbox id); a reply with another name switches bots.
+
+**Asking a bot over HTTP** (channel-agnostic, for other front ends such as yupp-agent):
+
+| Call | Body / answer |
+|---|---|
+| `POST /api/bots/<name>/ask` (header `x-chito: 1`) | `{"text": "…", "from": "channel:<id>", "thread": <inbox id>}` → `{"id", "thread", "how"}`. `from` is `human` or `channel:<id>` (default `channel:api`); `thread` (optional) continues an earlier ask's conversation. 404 for an unknown bot. |
+| `GET /api/bots/inbox/<id>` | `{"id", "to", "from", "thread", "answer": "…" \| null, "answered_at"}`; poll until `answer` is set. A later answer (after the bot asked another bot) is appended to `answer`. |
+
 ## Sessions list
 
 Sessions from the last 48 hours show first; scroll to the bottom (or click the divider) for older ones. Search always covers everything. **Pin** a session with the pin button in the header (`f`) or by dragging it into the Pinned area at the top; drag to reorder, or drag out to unpin. Pins are stored per browser.

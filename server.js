@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, botOfSession } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, inboxAnswer, botOfSession } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
@@ -381,7 +381,7 @@ function openInTerminal(cmd) {
 }
 
 const BOT_DEPS = {
-  run: blRun, liveSessions, liveTty, getMeta, loadTranscript, sessionMessages, inboxUnread, teamsList: () => teamsList(blRun),
+  run: blRun, liveSessions, liveTty, getMeta, loadTranscript, sessionMessages, inboxUnread, inboxAnswer, teamsList: () => teamsList(blRun),
   bgRuns, startBackground, focusExisting, openInTerminal, bgEnv, bl: BL, send, readBody,
   blEnv: Object.fromEntries(['BL_HOME', 'BL_DB', 'BL_CLAUDE_BIN', 'BL_CLAUDE_PROJECTS'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
 };
