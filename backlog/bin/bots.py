@@ -60,7 +60,7 @@ SET_FIELDS = ("team", "model", "roll_tokens", "roll_days")
 # Nothing that edits, deploys or spends: no `bl run`/daemon (paid workers), no `bot start|open|set`, no git (diff/log
 # --output writes files, fetch --upload-pack runs commands), and no Write/Edit. Bots plan, workers build.
 ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "log", "graph", "team status", "team show",
-                                              "team ls", "add", "comment", "memo", "say", "msg reply", "milestone ls",
+                                              "team ls", "add", "set", "comment", "memo", "say", "msg reply", "milestone ls",
                                               "milestone show")] + \
                 ["Bash(bot handoff:*)", "Bash(bot ls:*)", "Bash(bot show:*)", "Bash(bot seed:*)", "Bash(bot ask:*)", "Bash(bot reply:*)", "Bash(bot inbox:*)", "Bash(bot post:*)", "Bash(bot brief:*)",
                  "Bash(git status:*)",
@@ -68,6 +68,7 @@ ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "lo
 DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)", "Bash(bot wake:*)",
                     "Bash(bot outbox:*)", "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
                     "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
+BOT_SET_FIELDS = ("title", "body", "assignee", "priority")   # what `bl set` may change from a bot session (set_guard)
 START_TIMEOUT = 900
 ROLL_IDLE_MINUTES = 15     # a transcript written this recently is a session in use: don't roll it
 ROLL_RETRY_MINUTES = 60    # after a failed roll, wait this long before the daemon tries the bot again
@@ -105,6 +106,20 @@ def bot_row(c, name, required=True):
     if not r and required:
         B.die(f"no bot {name} (bot ls)")
     return r
+
+
+def set_guard(c, fields):
+    """`bl set` from a bot session may only prepare a ticket: title, body, priority, and assignee=human. Never unassign
+    (that would hand a human ticket to the daemon's workers); state, results, attempts, executor, review and meta stay
+    with workers and the owner. No-op outside a bot session."""
+    if not inbox.me_bot(c):
+        return
+    for kv in fields:
+        k, _, v = kv.partition("=")
+        if k not in BOT_SET_FIELDS:
+            B.die(f"a bot may only set {', '.join(BOT_SET_FIELDS)} (not {k})")
+        if k == "assignee" and v != "human":
+            B.die("a bot may only set assignee=human")
 
 
 def current_row(c, bot):
@@ -155,7 +170,8 @@ def duties(bot):
             "(never in another team's: ask its head, or the CoS)",
             "triage failed tickets and stuck human tickets; prepare the owner's decisions with a short TL;DR and pictures",
             "prepare human tickets: when work needs the owner (a decision, an account, money, a post), file it with "
-            "`--assignee human` and a body that leads with what to do or decide, in at most 3 sentences, plus links",
+            "`--assignee human` and a body that leads with what to do or decide, in at most 3 sentences, plus links; "
+            "an existing ticket: `bl set KEY assignee=human body=\"...\"` (bots may set only title, body, priority, assignee)",
             "report your team's numbers; keep the team memo"]
 
 

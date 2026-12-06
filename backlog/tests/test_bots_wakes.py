@@ -44,6 +44,9 @@ class WakesTest(unittest.TestCase):
         self.assertIn("Team digest: 2 events", p)
         self.assertIn("[bot inbox #1 from worker:APP-1, ticket APP-1, FYI]", p)
         self.assertIn("--assignee human", p)
+        self.assertIn("bl set KEY assignee=human", p)   # an existing ticket can be prepared too (CHITO-BOTS-21)
+        argv = turns[0]["argv"]
+        self.assertIn("Bash(bl set:*)", argv[argv.index("--allowedTools") + 1].split(","))
         self.assertTrue(all(r["read_at"] and r["reply"] is None for r in self.rows("growth")))
 
         self.bl("add", "APP", "Pricing page")           # APP-3: within the hour, it waits

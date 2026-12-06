@@ -1152,6 +1152,7 @@ def cmd_move(a):
 def cmd_set(a):
     c = connect()
     allowed = {"title", "body", "priority", "estimate", "assignee", "doc_slug", "parent", "max_attempts", "result"}
+    bots.set_guard(c, a.fields)
     with tx(c):
         t = ticket(c, a.key)
         meta = json.loads(t["meta"])

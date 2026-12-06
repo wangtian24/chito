@@ -165,7 +165,8 @@ def prompt(rows):
     if rows and all(r["quiet"] for r in rows):   # an event wake: the batched digest
         return (f"Team digest: {n} event{'s' if n > 1 else ''} since your last wake (they are marked read now). "
                 "Act on what needs it: retry or follow up on failures, file or triage tickets, prepare a human ticket "
-                "(`--assignee human`, what to do first, at most 3 sentences) when the owner must act, put decisions in the "
+                "(new: `bl add ... --assignee human`; existing: `bl set KEY assignee=human body=\"...\"`; the body leads with "
+                "what to do first, at most 3 sentences) when the owner must act, put decisions in the "
                 "team memo. No replies. If nothing needs doing, say so in one line and stop.\n\n"
                 + "\n\n".join(frame(r) for r in rows))
     return ("You have " + (f"{n} new inbox messages" if n > 1 else "a new inbox message") + ".\n\n"
