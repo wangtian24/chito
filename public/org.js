@@ -33,9 +33,14 @@ function botsData(K) {
 }
 export function refreshBots() { st.at = 0; }
 // The Org page's cards redraw in place (the board skips re-rendering while the chat box has focus); anything else re-renders.
-let chartEl = null, chartRoute = null, sumEl = null;
-function redraw(K) {
+let chartEl = null, chartRoute = null, sumEl = null, orgK = null, mainSel = null;   // orgK: the Org page's kit (with tiles, teamsData)
+const defaultSel = d => (d.bots.find(b => b.role === 'cos') || d.bots[0])?.name || null;
+function redraw(fetchK) {
+  const K = (chartEl?.isConnected && orgK) || fetchK;   // a fetch started on the team page carries that page's plainer kit
   if (!chartEl?.isConnected) { K.rerender(); return; }
+  // the right column shows a placeholder (loading, no bots, no such bot) or another default bot now: draw the page again
+  const want = chartRoute.bot || defaultSel(st.value);
+  if (!mainSel || want !== mainSel || !st.value.bots.some(b => b.name === mainSel)) { K.rerender(); return; }
   const c = buildTree(K, chartRoute); chartEl.replaceWith(c); chartEl = c;
   if (sumEl?.isConnected) { const x = buildSummary(K, chartRoute); sumEl.replaceWith(x); sumEl = x; }
 }
@@ -165,7 +170,8 @@ export function renderOrg(root, route, K) {
   page.append(side, main);
   if (!d) { side.append(el('div', 'prs-empty', tr('Loading…'))); return; }
   // nothing picked: the Chief of Staff (else the first bot)
-  const sel = route.bot || (d.bots.find(b => b.role === 'cos') || d.bots[0])?.name || null;
+  const sel = route.bot || defaultSel(d);
+  orgK = K; mainSel = null;
   chartRoute = { ...route, sel };
   chartEl = buildTree(K, chartRoute);
   side.append(chartEl);
@@ -186,6 +192,7 @@ export function renderOrg(root, route, K) {
   }
   head.append(tabs);
   main.append(head);
+  mainSel = sel;
   if (route.tab === 'summary') { sumEl = buildSummary(K, chartRoute); main.append(sumEl); }
   else main.append(chatPane(K, sel));
 }
@@ -202,7 +209,7 @@ export function chatPane(K, name) {
 }
 
 function makePane(K, name) {
-  const p = { K, name, data: null, sig: '', msgSig: '', chainSig: '', at: 0, loading: null, watchUntil: 0, sending: false };
+  const p = { K, name, pending: [], data: null, sig: '', msgSig: '', chainSig: '', at: 0, loading: null, watchUntil: 0, sending: false };
   const box = el('section', 'org-pane');
   const head = el('div', 'org-pane-head');
   const hname = el('b', 'org-pane-name', name), hst = el('span'), hsess = el('span', 'org-pane-sess');
@@ -230,33 +237,37 @@ function makePane(K, name) {
     if (!text || p.sending) return;
     p.sending = true; sendBtn.disabled = true;
     ta.value = '';
-    p.pending = { text, at: Date.now() };
-    p.drawEcho(tr('Sending…'));
+    const mine = { text, at: Date.now(), note: tr('Sending…') };
+    p.pending.push(mine);
+    p.drawEcho();
     try {
       const j = await post(`/api/bots/${encodeURIComponent(name)}/send`, { text });
-      if (j.action === 'queued') { p.pending = null; p.drawEcho(); }   // a terminal session: the queued list below shows it
-      else p.drawEcho(j.action === 'typed' ? tr('Typed into its terminal') : tr('Sent'));
+      // queued to a terminal session: it stays until the queued list below shows it
+      mine.queued = j.action === 'queued';
+      mine.note = { typed: tr('Typed into its terminal'), queued: tr('Queued: its terminal session gets it on its next tool call') }[j.action] || tr('Sent');
+      p.drawEcho();
       p.K.ctx.toast({ typed: tr('Typed into its terminal'), queued: tr('Queued: its terminal session gets it on its next tool call'),
         starting: tr('Starting its first session, then sending (a minute or two)'), background: tr('Sent; it is thinking') }[j.action] || tr('Sent'));
       p.watchUntil = Date.now() + 15 * 60e3;
       p.at = 0; p.load(); kickBots(p.K);
-    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) ta.value = text; p.pending = null; p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
+    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) ta.value = text; p.pending = p.pending.filter(x => x !== mine); p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
   });
   const chain = el('details', 'org-chain');
   box.append(head, convo, msgs, err, state, form, chain);
   p.el = box;
 
-  p.drawEcho = note => {
+  // what you sent, shown at once; each one goes when the transcript (or, for a terminal, the queued list) has it
+  p.drawEcho = () => {
     echo.textContent = '';
-    if (!p.pending) return;
-    const it = { kind: 'user', uuid: 'org-pending', text: p.pending.text, ts: new Date(p.pending.at).toISOString() };
-    let m; try { m = R ? R.renderItem(it, -1, 0) : null; } catch { m = null; }
-    if (!m) { m = el('div', 'msg user'); m.append(el('div', 'bubble', p.pending.text)); }
-    m.classList.add('org-pending');
-    if (note) p.pendingNote = note;
-    if (p.pendingNote) m.append(el('div', 'org-pending-note', p.pendingNote));
-    echo.append(m);
-    requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
+    for (const x of p.pending) {
+      const it = { kind: 'user', uuid: `org-pending-${x.at}`, text: x.text, ts: new Date(x.at).toISOString() };
+      let m; try { m = R ? R.renderItem(it, -1, 0) : null; } catch { m = null; }
+      if (!m) { m = el('div', 'msg user'); m.append(el('div', 'bubble', x.text)); }
+      m.classList.add('org-pending');
+      m.append(el('div', 'org-pending-note', x.note));
+      echo.append(m);
+    }
+    if (p.pending.length) requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
   };
   p.load = () => {
     if (p.loading || Date.now() - p.at < 2500) return;
@@ -283,8 +294,13 @@ function makePane(K, name) {
       for (let i = 0; i < items.length; i++) { try { thread.append(R ? R.renderItem(items[i], i, items.length) : el('div', 'note', items[i].text || '')); } catch { } }
       if (atBottom) requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
     }
-    if (p.pending && items.some(x => x.kind === 'user' && Date.parse(x.ts) >= p.pending.at - 5000)) { p.pending = null; p.drawEcho(); }
-    else if (p.pending && Date.now() - p.pending.at > 10 * 60e3) { p.pending = null; p.drawEcho(); }
+    if (p.pending.length) {
+      const key = x => x.text.trim().slice(0, 80);
+      const left = p.pending.filter(x => !(Date.now() - x.at > 10 * 60e3
+        || (x.queued ? (s?.messages || []).some(m => m.dir === 'in' && String(m.body || '').includes(key(x)))
+          : items.some(u => u.kind === 'user' && Date.parse(u.ts) >= x.at - 5000 && String(u.text || '').includes(key(x))))));
+      if (left.length !== p.pending.length) { p.pending = left; p.drawEcho(); }
+    }
     renderMsgs(msgs, s?.messages || [], p);
     err.hidden = !b.error;
     err.textContent = b.error ? tr('Last send failed: {error}', { error: b.error.text }) : '';
