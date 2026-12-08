@@ -225,6 +225,14 @@ function makePane(K, name) {
   const state = el('div', 'org-state muted');
   const form = el('form', 'org-composer');
   const ta = el('textarea', 'org-chat-in'); ta.rows = 2; ta.placeholder = tr('Message {name}… (Enter sends, Shift+Enter for a new line)', { name });
+  // the box grows with the draft (no scrollbar) up to 12 lines, then scrolls; back to 2 lines once sent
+  const fit = () => {
+    ta.style.height = 'auto';
+    const max = parseFloat(getComputedStyle(ta).lineHeight) * 12 + 16;
+    ta.style.height = `${Math.min(ta.scrollHeight + 2, max)}px`;
+    ta.style.overflowY = ta.scrollHeight + 2 > max ? 'auto' : 'hidden';
+  };
+  ta.addEventListener('input', fit);
   ta.addEventListener('keydown', e => {
     e.stopPropagation();   // the board's keys stay out of the draft
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
@@ -236,7 +244,7 @@ function makePane(K, name) {
     const text = ta.value.trim();
     if (!text || p.sending) return;
     p.sending = true; sendBtn.disabled = true;
-    ta.value = '';
+    ta.value = ''; fit();
     const mine = { text, at: Date.now(), note: tr('Sending…') };
     p.pending.push(mine);
     p.drawEcho();
@@ -250,7 +258,7 @@ function makePane(K, name) {
         starting: tr('Starting its first session, then sending (a minute or two)'), background: tr('Sent; it is thinking') }[j.action] || tr('Sent'));
       p.watchUntil = Date.now() + 15 * 60e3;
       p.at = 0; p.load(); kickBots(p.K);
-    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) ta.value = text; p.pending = p.pending.filter(x => x !== mine); p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
+    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) { ta.value = text; fit(); } p.pending = p.pending.filter(x => x !== mine); p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
   });
   const chain = el('details', 'org-chain');
   box.append(head, convo, msgs, err, state, form, chain);
