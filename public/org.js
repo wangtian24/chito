@@ -11,13 +11,13 @@ let R = null;   // { renderItem } from app.js: the session viewer's message rend
 export function setOrgRenderer(r) { R = r; }
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-export const orgPath = name => `/org${name ? '/' + encodeURIComponent(name) : ''}`;
+export const orgPath = (name, tab) => `/org${name ? '/' + encodeURIComponent(name) : ''}${name && tab === 'summary' ? '/summary' : ''}`;
 export function parseOrgPath(p) {
-  const m = p.match(/^\/org(?:\/([^/]+))?\/?$/);
+  const m = p.match(/^\/org(?:\/([^/]+)(\/summary)?)?\/?$/);
   if (!m) return null;
   let bot = null;
   try { bot = m[1] ? decodeURIComponent(m[1]).toLowerCase() : null; } catch { bot = m[1].toLowerCase(); }   // a malformed %-escape: no such bot
-  return { org: true, bot };
+  return { org: true, bot, tab: m[2] ? 'summary' : 'chat' };
 }
 
 // ---- data: the cards (every 10 s while shown; the board re-renders only when the answer changed) ----
@@ -33,9 +33,11 @@ function botsData(K) {
 }
 export function refreshBots() { st.at = 0; }
 // The Org page's cards redraw in place (the board skips re-rendering while the chat box has focus); anything else re-renders.
-let chartEl = null, chartRoute = null;
+let chartEl = null, chartRoute = null, sumEl = null;
 function redraw(K) {
-  if (chartEl?.isConnected) { const c = buildChart(K, chartRoute); chartEl.replaceWith(c); chartEl = c; } else K.rerender();
+  if (!chartEl?.isConnected) { K.rerender(); return; }
+  const c = buildTree(K, chartRoute); chartEl.replaceWith(c); chartEl = c;
+  if (sumEl?.isConnected) { const x = buildSummary(K, chartRoute); sumEl.replaceWith(x); sumEl = x; }
 }
 function kickBots(K) { st.at = 0; if (st.loading) st.again = true; else botsData(K); }   // a fetch in flight may predate the change
 
@@ -64,78 +66,129 @@ async function openTerminal(K, name) {
   } catch (e) { K.ctx.toast(e.message); }
 }
 
-function card(K, b, active) {
-  const c = K.linkTo(el('a', `org-card org-${b.role}${active ? ' on' : ''}`), orgPath(b.name));
-  const top = el('div', 'org-card-top');
-  top.append(el('span', 'org-card-name', title(b)), el('span', 'num org-card-bot', b.name), statusChip(b.status));
-  c.append(top);
-  // its numbers: the pulse's tiles when it has values, else the team's numbers in words
-  if (b.tiles?.some(x => x.value != null) && K.tiles) c.append(K.tiles(b.tiles.filter(x => x.value != null), true));
-  else if (b.numbers) { const n = el('div', 'org-card-numbers', b.numbers); n.title = b.numbers; c.append(n); }
+// ---- the org tree (left): You → Chief of Staff → team heads, one row each, like a file tree ----
+const tileText = b => (b.tiles || []).filter(x => x.value != null).map(x => `${x.name} ${x.value}`).join(' · ') || b.numbers || '';
+function treeRow(K, { depth, last, href, name, sub, status, waiting, unread, on, empty }) {
+  const r = K.linkTo(el('a', `org-tr d${depth}${last ? ' last' : ''}${on ? ' on' : ''}${empty ? ' empty' : ''}`), href);
+  const line = el('div', 'org-tr-line');
+  if (status) { const dot = el('i', `org-dot org-st-${status}`); dot.title = (STATUS[status] || (() => status))(); line.append(dot); }
+  line.append(el('span', 'org-tr-name', name));
+  if (sub) line.append(el('span', 'num org-tr-bot', sub));
+  line.append(el('span', 'org-sp'));
+  if (unread) { const u = el('span', 'org-badge unread', String(unread)); u.title = trp(unread, '{n} unread', '{n} unread'); line.append(u); }
+  if (waiting) { const w = el('span', 'org-badge wait', String(waiting)); w.title = trp(waiting, '{n} waiting on you', '{n} waiting on you'); line.append(w); }
+  r.append(line);
+  return r;
+}
+function buildTree(K, route) {
+  const d = st.value;
+  const tree = el('nav', 'org-tree');
+  tree.setAttribute('aria-label', tr('Org'));
+  tree.append(treeRow(K, { depth: 0, href: '/projects', name: tr('You'), waiting: d.you?.waiting }));
+  const cos = d.bots.filter(b => b.role === 'cos');
+  const heads = d.bots.filter(b => b.role === 'head');
+  for (const b of cos) tree.append(treeRow(K, { depth: 1, last: true, href: orgPath(b.name, route.tab), name: tr('Chief of Staff'), sub: b.name, status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name }));
+  if (!cos.length) tree.append(treeRow(K, { depth: 1, last: true, href: '/org', name: tr('No Chief of Staff yet: bot add cos --role cos'), empty: true }));
+  const kids = [...heads.map(b => ({ b })), ...(d.headless || []).map(key => ({ key }))];
+  kids.forEach((k, i) => {
+    const last = i === kids.length - 1;
+    if (k.b) {
+      const b = k.b;
+      const row = treeRow(K, { depth: 2, last, href: orgPath(b.name, route.tab), name: b.teamName || b.team || b.name, sub: b.name, status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name });
+      const tt = tileText(b);
+      if (tt) row.append(el('div', 'org-tr-nums', tt));
+      tree.append(row);
+    } else {
+      const t = d.teams.find(x => x.key === k.key);
+      tree.append(treeRow(K, { depth: 2, last, href: `/teams/${encodeURIComponent(k.key)}`, name: t?.name || k.key, sub: tr('no head'), empty: true }));
+    }
+  });
+  return tree;
+}
+
+// ---- the Summary tab (right): a head's team, or every team for the Chief of Staff ----
+function factsLine(K, b) {
   const facts = el('div', 'org-card-facts');
   facts.append(el('span', `tm-wait${b.waiting ? ' on' : ''}`, b.waiting ? trp(b.waiting, '{n} waiting on you', '{n} waiting on you') : tr('nothing waiting on you')));
   if (b.unread != null) facts.append(el('span', b.unread ? 'org-unread' : 'muted', trp(b.unread, '{n} unread', '{n} unread')));
   const sp = el('span', 'num muted', tr('{cost} today', { cost: money(b.spendToday) })); sp.title = tr('Estimated spend of its sessions today (list prices)');
-  facts.append(sp);
-  c.append(facts);
-  const acts = el('div', 'org-card-acts');
-  const chat = K.linkTo(el('a', 'btn', tr('Chat')), orgPath(b.name));
-  const term = el('button', 'btn', tr('Open in terminal')); term.type = 'button';
-  term.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openTerminal(K, b.name); });
-  acts.append(chat, term);
-  c.append(acts);
-  if (b.error) c.append(el('div', 'org-card-err', tr('Last send failed: {error}', { error: b.error.text.slice(-200) })));
-  return c;
+  facts.append(sp, statusChip(b.status));
+  return facts;
 }
-
-// ---- /org and /org/NAME ----
-function buildChart(K, route) {
+function buildSummary(K, route) {
   const d = st.value;
-  const chart = el('div', 'org-chart');
-  const you = K.linkTo(el('a', 'org-card org-you'), '/projects');
-  const ytop = el('div', 'org-card-top'); ytop.append(el('span', 'org-card-name', tr('You')));
-  you.append(ytop, el('div', `tm-wait${d.you?.waiting ? ' on' : ''}`, d.you?.waiting ? trp(d.you.waiting, '{n} waiting on you', '{n} waiting on you') : tr('nothing waiting on you')));
-  chart.append(el('div', 'org-row'));
-  chart.lastChild.append(you);
-  const cos = d.bots.filter(b => b.role === 'cos');
-  const heads = d.bots.filter(b => b.role === 'head');
-  const row2 = el('div', 'org-row');
-  for (const b of cos) row2.append(card(K, b, route.bot === b.name));
-  if (!cos.length) row2.append(el('div', 'org-card org-empty', tr('No Chief of Staff yet: bot add cos --role cos')));
-  chart.append(row2);
-  const row3 = el('div', 'org-row org-heads');
-  for (const b of heads) row3.append(card(K, b, route.bot === b.name));
-  for (const key of d.headless || []) {
-    const t = d.teams.find(x => x.key === key);
-    const e = K.linkTo(el('a', 'org-card org-empty'), `/teams/${encodeURIComponent(key)}`);
-    e.append(el('span', 'org-card-name', t?.name || key), el('div', 'muted', tr('No head yet: bot add NAME --role head --team {key}', { key })));
-    row3.append(e);
+  const b = d.bots.find(x => x.name === route.sel);
+  const box = el('div', 'org-sum');
+  if (!b) return box;
+  box.append(factsLine(K, b));
+  if (b.error) box.append(el('div', 'org-card-err', tr('Last send failed: {error}', { error: b.error.text.slice(-200) })));
+  if (b.role === 'head') {
+    const t = K.teamsData?.()?.teams?.find(x => x.key === b.team);
+    const tl = t?.tiles?.length ? t.tiles : b.tiles;
+    if (tl?.length && K.tiles) box.append(K.tiles(tl));
+    else if (b.numbers) box.append(el('div', 'org-card-numbers', b.numbers));
+    if (t?.charter) { const c = el('div', 'org-sum-charter'); c.append(el('b', null, tr('Charter')), K.md(t.charter)); box.append(c); }
+    if (b.team) box.append(K.linkTo(el('a', 'btn', tr('Team page →')), `/teams/${encodeURIComponent(b.team)}`));
+    return box;
   }
-  if (row3.children.length) chart.append(row3);
-  return chart;
+  // Chief of Staff: one row per team
+  const list = el('div', 'org-sum-teams');
+  for (const t of d.teams) {
+    const h = d.bots.find(x => x.role === 'head' && x.team === t.key);
+    const full = K.teamsData?.()?.teams?.find(x => x.key === t.key);
+    const r = el('div', 'org-sum-team');
+    const top = el('div', 'org-sum-team-top');
+    top.append(K.linkTo(el('a', 'org-sum-team-name', t.name), `/teams/${encodeURIComponent(t.key)}`));
+    if (h) top.append(statusChip(h.status));
+    top.append(el('span', `tm-wait${t.waiting ? ' on' : ''}`, t.waiting ? trp(t.waiting, '{n} waiting on you', '{n} waiting on you') : tr('nothing waiting on you')));
+    if (h) top.append(K.linkTo(el('a', 'org-sum-chat', tr('Chat')), orgPath(h.name)));
+    r.append(top);
+    const tl = full?.tiles?.length ? full.tiles : h?.tiles;
+    if (tl?.some(x => x.value != null) && K.tiles) r.append(K.tiles(tl.filter(x => x.value != null), true));
+    if (full?.charter) r.append(el('div', 'org-sum-team-charter', full.charter.split('\n')[0]));
+    list.append(r);
+  }
+  if (!d.teams.length) list.append(el('div', 'prs-empty', tr('No teams yet.')));
+  box.append(list);
+  return box;
 }
 
+// ---- /org, /org/NAME and /org/NAME/summary: the tree and the brief on the left, the picked bot on the right ----
 export function renderOrg(root, route, K) {
   document.title = `${tr('Org')} · chito`;
   const d = botsData(K);
-  root.append(K.head(tr('Org'), [el('span', null, tr('Talk to the Chief of Staff and the team heads. Bots plan and file tickets; workers build.'))]));
+  root.classList.add('org-wide');   // backlog.js takes it off again on any other page
+  const page = el('div', 'org-page');
+  root.append(page);
+  const side = el('aside', 'org-side');
+  const main = el('div', 'org-main');
+  page.append(side, main);
+  if (!d) { side.append(el('div', 'prs-empty', tr('Loading…'))); return; }
+  // nothing picked: the Chief of Staff (else the first bot)
+  const sel = route.bot || (d.bots.find(b => b.role === 'cos') || d.bots[0])?.name || null;
+  chartRoute = { ...route, sel };
+  chartEl = buildTree(K, chartRoute);
+  side.append(chartEl);
   const br = briefSection({ md: K.md, linkTo: K.linkTo, rerender: K.rerender, empty: true });
-  if (br) root.append(br);
-  if (!d) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
-  chartRoute = route;
-  chartEl = buildChart(K, route);
-  root.append(chartEl);
-  if (route.bot) {
-    const b = d.bots.find(x => x.name === route.bot);
-    if (!b && !d.error) root.append(el('div', 'prs-empty', tr('No bot {name}.', { name: route.bot })));
-    else {
-      const pane = chatPane(K, route.bot);
-      root.append(pane);
-      if (lastShown !== route.bot) { lastShown = route.bot; panes.get(route.bot).scrollOnRender = true; }
-    }
-  } else lastShown = null;
+  if (br) { br.classList.add('brief-side'); side.append(br); }
+  sumEl = null;
+  if (!sel) { main.append(el('div', 'prs-empty', tr('No bots yet: bot add cos --role cos'))); return; }
+  const b = d.bots.find(x => x.name === sel);
+  if (!b) { main.append(el('div', 'prs-empty', d.error ? tr('Loading…') : tr('No bot {name}.', { name: sel }))); return; }
+  const head = el('div', 'org-main-head');
+  head.append(el('b', 'org-main-name', title(b)), el('span', 'num org-card-bot', b.name));
+  const tabs = el('div', 'org-tabs');
+  tabs.setAttribute('role', 'tablist');
+  for (const [tab, label] of [['chat', tr('Chat')], ['summary', b.role === 'cos' ? tr('Team summary') : tr('Summary')]]) {
+    const a = K.linkTo(el('a', `org-tab${route.tab === tab ? ' on' : ''}`, label), orgPath(sel, tab));
+    a.setAttribute('role', 'tab'); a.setAttribute('aria-selected', String(route.tab === tab));
+    tabs.append(a);
+  }
+  head.append(tabs);
+  main.append(head);
+  if (route.tab === 'summary') { sumEl = buildSummary(K, chartRoute); main.append(sumEl); }
+  else main.append(chatPane(K, sel));
 }
-let lastShown = null;   // the pane scrolls into view once each time a bot is picked
 
 // ---- the chat pane: one persistent element per bot, re-attached on every board render so the draft, the scroll and the
 // rendered thread survive; it polls its own data (every 3 s while a run or terminal holds the bot, else every 10 s) ----
@@ -158,7 +211,8 @@ function makePane(K, name) {
   head.append(hname, hst, hsess, el('span', 'org-sp'), term);
   const convo = el('div', 'org-convo');
   const thread = el('div', 'org-thread'); thread.dataset.tools = 'count'; thread.dataset.work = 'hide';
-  convo.append(thread);
+  const echo = el('div', 'org-thread org-echo');   // what you just sent, until the session's transcript has it
+  convo.append(thread, echo);
   const msgs = el('div', 'msg-thread org-msgs'); msgs.hidden = true;
   const err = el('div', 'org-err'); err.hidden = true;
   const state = el('div', 'org-state muted');
@@ -175,19 +229,35 @@ function makePane(K, name) {
     const text = ta.value.trim();
     if (!text || p.sending) return;
     p.sending = true; sendBtn.disabled = true;
+    ta.value = '';
+    p.pending = { text, at: Date.now() };
+    p.drawEcho(tr('Sending…'));
     try {
       const j = await post(`/api/bots/${encodeURIComponent(name)}/send`, { text });
-      ta.value = '';
+      if (j.action === 'queued') { p.pending = null; p.drawEcho(); }   // a terminal session: the queued list below shows it
+      else p.drawEcho(j.action === 'typed' ? tr('Typed into its terminal') : tr('Sent'));
       p.K.ctx.toast({ typed: tr('Typed into its terminal'), queued: tr('Queued: its terminal session gets it on its next tool call'),
         starting: tr('Starting its first session, then sending (a minute or two)'), background: tr('Sent; it is thinking') }[j.action] || tr('Sent'));
       p.watchUntil = Date.now() + 15 * 60e3;
       p.at = 0; p.load(); kickBots(p.K);
-    } catch (e2) { p.K.ctx.toast(e2.message); } finally { p.sending = false; sendBtn.disabled = false; }
+    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) ta.value = text; p.pending = null; p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
   });
   const chain = el('details', 'org-chain');
   box.append(head, convo, msgs, err, state, form, chain);
   p.el = box;
 
+  p.drawEcho = note => {
+    echo.textContent = '';
+    if (!p.pending) return;
+    const it = { kind: 'user', uuid: 'org-pending', text: p.pending.text, ts: new Date(p.pending.at).toISOString() };
+    let m; try { m = R ? R.renderItem(it, -1, 0) : null; } catch { m = null; }
+    if (!m) { m = el('div', 'msg user'); m.append(el('div', 'bubble', p.pending.text)); }
+    m.classList.add('org-pending');
+    if (note) p.pendingNote = note;
+    if (p.pendingNote) m.append(el('div', 'org-pending-note', p.pendingNote));
+    echo.append(m);
+    requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
+  };
   p.load = () => {
     if (p.loading || Date.now() - p.at < 2500) return;
     p.loading = fetch(`/api/bots/${encodeURIComponent(name)}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))).then(d => { p.at = Date.now(); p.render(d); })
@@ -213,6 +283,8 @@ function makePane(K, name) {
       for (let i = 0; i < items.length; i++) { try { thread.append(R ? R.renderItem(items[i], i, items.length) : el('div', 'note', items[i].text || '')); } catch { } }
       if (atBottom) requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
     }
+    if (p.pending && items.some(x => x.kind === 'user' && Date.parse(x.ts) >= p.pending.at - 5000)) { p.pending = null; p.drawEcho(); }
+    else if (p.pending && Date.now() - p.pending.at > 10 * 60e3) { p.pending = null; p.drawEcho(); }
     renderMsgs(msgs, s?.messages || [], p);
     err.hidden = !b.error;
     err.textContent = b.error ? tr('Last send failed: {error}', { error: b.error.text }) : '';
@@ -220,10 +292,6 @@ function makePane(K, name) {
       : b.status === 'terminal' ? tr('Open in a terminal: messages are queued to it (or typed in when it is idle).') : '';
     renderChain(chain, d.chain, p);
     if (p.data && wasThinking !== (b.status === 'thinking')) kickBots(p.K);
-    if (p.scrollOnRender && p.el.isConnected) {   // just picked: bring the pane into view once it has its height (instant: a board
-      p.scrollOnRender = false;                   // re-render keeps scrollTop, which would cut a smooth scroll short)
-      requestAnimationFrame(() => p.el.scrollIntoView({ block: 'start' }));
-    }
     clearTimeout(p.timer);
     if (p.el.isConnected) p.timer = setTimeout(() => { if (p.el.isConnected && !document.hidden) p.load(); else p.timer = setTimeout(p.load, 3000); },
       b.status !== 'asleep' || Date.now() < p.watchUntil ? 3000 : 10000);

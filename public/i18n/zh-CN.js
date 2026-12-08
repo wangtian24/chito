@@ -1264,4 +1264,10 @@ export default {
   "Slack post failed": "Slack 发送失败",
   "Slack post queued": "Slack 待发送",
   "No morning brief yet. The Chief of Staff writes one after the 8 AM pulse.": "还没有晨报。幕僚长会在早上 8 点的 pulse 之后写。",
+  "no head": "没有负责人",
+  "Charter": "职责",
+  "No teams yet.": "还没有团队。",
+  "No bots yet: bot add cos --role cos": "还没有机器人：bot add cos --role cos",
+  "Team summary": "团队概况",
+  "Summary": "概况",
 };
