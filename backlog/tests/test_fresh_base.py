@@ -93,9 +93,14 @@ class FreshBaseTest(unittest.TestCase):
     def test_fetch_retries_then_falls_back_to_last_fetched(self):
         git(self.repo, "remote", "set-url", "origin", str(Path(self.tmp.name) / "gone.git"))
         sleeps = []
-        self.assertEqual(fresh_base.start_point(self.repo, sleep=sleeps.append), "origin/main")
+        self.assertEqual(fresh_base.start_point(self.repo, sleep=sleeps.append), "refs/remotes/origin/main")
         self.assertEqual(len(sleeps), fresh_base.TRIES - 1)
         self.assertEqual(git(self.repo, "rev-parse", "origin/main"), self.old)
+
+    def test_a_local_branch_named_origin_main_does_not_win(self):
+        git(self.repo, "branch", "origin/main", self.feature)
+        wt = self.bl["worktree_for"](self.c, self.ticket("P-1"))
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), self.new)
 
     def test_no_origin_means_no_start_point(self):
         git(self.repo, "remote", "remove", "origin")
