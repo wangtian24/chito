@@ -282,6 +282,7 @@ function renderBacklogInner(root) {
   bl.rowOrder = []; bl.needsOrder = [];   // what ← → step through; the lists rendered below fill them
   const route = parseBacklogPath(location.pathname) || {};
   root.textContent = '';
+  root.classList.remove('org-wide');   // the Org page's wide split view (public/org.js)
   syncTeamsNav();
   if (bl.error) { root.append(el('div', 'board-status', tr('Could not load the backlog: {error}', { error: bl.error }))); return; }
   if (!bl.data) {

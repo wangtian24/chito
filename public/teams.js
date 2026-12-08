@@ -120,7 +120,7 @@ export function groupHead(g) {
 
 // ---- /teams and /teams/KEY ----
 export function renderTeamsRoute(root, route) {
-  if (route.org) return renderOrg(root, route, { ...K, tiles });
+  if (route.org) return renderOrg(root, route, { ...K, tiles, teamsData });
   if (route.team) return renderTeam(root, route.team);
   document.title = `${tr('Teams')} · chito`;
   const d = teamsData();

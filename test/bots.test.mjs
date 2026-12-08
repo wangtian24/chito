@@ -230,7 +230,7 @@ test('server: /api/bots cards, first chat starts a session via bl bot chat, conv
 });
 
 test('server: /org and /org/NAME serve the app; org.js and org.css are served', async () => {
-  for (const p of ['/org', '/org/cos']) { const x = await fetch(BASE + p); assert.equal(x.status, 200); assert.match(await x.text(), /org\.css/); }
+  for (const p of ['/org', '/org/cos', '/org/cos/summary']) { const x = await fetch(BASE + p); assert.equal(x.status, 200); assert.match(await x.text(), /org\.css/); }
   assert.equal((await fetch(BASE + '/org.js')).status, 200);
   assert.equal((await fetch(BASE + '/org.css')).status, 200);
 });

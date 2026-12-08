@@ -1,25 +1,77 @@
-/* Org page (public/org.js): You → Chief of Staff → team heads as cards, and a bot's chat pane (also on the team page). */
+/* Org page (public/org.js): the org tree and the morning brief on the left, the picked bot's Chat / Summary on the right;
+   the chat pane is also on the team page. */
 
-.org-chart { display: grid; gap: var(--space-lg); justify-items: center; margin-bottom: var(--space-xl); position: relative; }
-.org-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-lg); width: 100%; position: relative; }
-.org-row + .org-row::before { content: ""; position: absolute; top: calc(-1 * var(--space-lg)); left: 50%; height: var(--space-lg); border-left: 1px solid var(--color-rule-2); }
-.org-heads { padding-top: var(--space-sm); border-top: 1px solid var(--color-rule-2); }
+/* split layout: wider than the board's 940px column */
+#backlog-inner.org-wide { max-width: 1440px; padding-left: var(--space-xl); padding-right: var(--space-xl); }
+.org-page { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: var(--space-xl); align-items: start; }
+.org-side { position: sticky; top: 0; max-height: calc(100vh - 120px); overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-lg); align-content: start; }
+.org-main { min-width: 0; }
+@media (max-width: 1000px) { .org-page { grid-template-columns: minmax(0, 1fr); } .org-side { position: static; max-height: none; } }
 
-.org-card { display: grid; gap: var(--space-sm); align-content: start; width: 300px; padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-rule-sheet);
-  border-radius: var(--radius-box); background: var(--color-sheet); color: var(--color-ink); text-decoration: none; }
-.org-card:hover { border-color: var(--color-ink-2); }
-.org-card.on { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
-.org-you { width: 220px; }
-.org-cos { width: 360px; }
-.org-empty { border-style: dashed; color: var(--color-muted); font: 400 12.5px/1.4 var(--font-body); }
-.org-card-top { display: flex; align-items: baseline; gap: var(--space-sm); flex-wrap: wrap; }
-.org-card-name { font: 700 15.5px/1.2 var(--font-display); letter-spacing: -0.015em; }
+/* the tree: You → Chief of Staff → heads, with file-tree guide lines */
+.org-tree { display: grid; grid-template-columns: minmax(0, 1fr); padding: var(--space-sm) 0; border: 1px solid var(--color-rule-sheet); border-radius: var(--radius-box); background: var(--color-sheet); }
+.org-tr { position: relative; display: block; padding: 6px var(--space-md) 6px calc(var(--space-md) + var(--ind, 0px)); color: var(--color-ink); text-decoration: none; }
+.org-tr.d1 { --ind: 20px; } .org-tr.d2 { --ind: 40px; }
+.org-tr:hover { background: var(--color-well); }
+.org-tr.on { background: color-mix(in srgb, var(--color-accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--color-accent); }
+.org-tr.empty { color: var(--color-muted); font-style: italic; }
+/* guide lines: an elbow into each row, and the parent's line running past rows that are not last */
+.org-tr.d1::before, .org-tr.d2::before { content: ""; position: absolute; left: calc(var(--space-md) + var(--ind) - 13px); top: 0; height: 18px; width: 9px;
+  border-left: 1px solid var(--color-rule-2); border-bottom: 1px solid var(--color-rule-2); }
+.org-tr.d2:not(.last)::after { content: ""; position: absolute; left: calc(var(--space-md) + var(--ind) - 13px); top: 18px; bottom: 0; border-left: 1px solid var(--color-rule-2); }
+.org-tr-line { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+.org-tr-name { font: 600 14px/1.3 var(--font-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.org-tr.d0 .org-tr-name { font-weight: 700; }
+.org-tr-bot { font: 400 11px var(--font-mono); color: var(--color-muted); white-space: nowrap; }
+.org-tr-nums { margin-top: 2px; font: 400 11.5px/1.35 var(--font-mono); color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.org-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-rule-2); }
+.org-dot.org-st-thinking { background: var(--bl-amber); animation: org-pulse 1.2s ease-in-out infinite; }
+.org-dot.org-st-terminal { background: var(--bl-done); }
+.org-badge { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; text-align: center; font: 600 11px/18px var(--font-display); }
+.org-badge.wait { background: color-mix(in srgb, var(--bl-amber) 20%, transparent); color: var(--color-ink); }
+.org-badge.unread { background: var(--color-accent); color: var(--color-sheet); }
+
+/* the brief in the side column: smaller type */
+.brief.brief-side { max-width: none; margin: 0; padding: var(--space-sm) var(--space-md); }
+.brief-side .brief-body { font-size: 13px; line-height: 1.45; }
+.brief-side .brief-body .md, .brief-side .md { max-width: none; }
+
+/* right column: the bot's name and the Chat / Summary tabs */
+.org-main-head { display: flex; align-items: baseline; gap: var(--space-sm) var(--space-md); flex-wrap: wrap; margin-bottom: var(--space-sm); border-bottom: 1px solid var(--color-rule-sheet); }
+.org-main-name { font: 700 18px var(--font-display); letter-spacing: -0.015em; }
+.org-tabs { display: flex; gap: var(--space-xs); margin-left: auto; align-self: flex-end; }
+.org-tab { padding: 6px var(--space-md); font: 600 13px var(--font-display); color: var(--color-muted); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.org-tab:hover { color: var(--color-ink); }
+.org-tab.on { color: var(--color-ink); border-bottom-color: var(--color-accent); }
+.org-main .org-pane { max-width: none; margin: 0; display: flex; flex-direction: column; height: max(460px, calc(100vh - 210px)); }
+.org-main .org-pane-name { display: none; }
+.org-main .org-convo { flex: 1; max-height: none; min-height: 0; }
+
+/* Summary tab */
+.org-sum { display: grid; gap: var(--space-md); align-content: start; }
+.org-sum .org-st { margin-left: 0; }
+.org-sum > .btn { justify-self: start; }
+.org-sum-charter { font: 400 14px/1.5 var(--font-body); }
+.org-sum-charter > b { font: 600 12px var(--font-display); color: var(--color-muted); }
+.org-sum-teams { display: grid; gap: var(--space-sm); }
+.org-sum-team { display: grid; gap: var(--space-xs); padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule-sheet); border-radius: var(--radius-box); background: var(--color-sheet); }
+.org-sum-team-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); font: 500 12.5px var(--font-display); }
+.org-sum-team-name { font: 700 15px var(--font-display); color: var(--color-ink); text-decoration: none; }
+.org-sum-team-name:hover { text-decoration: underline; text-decoration-color: var(--color-accent); }
+.org-sum-chat { margin-left: auto; color: var(--color-accent-text); }
+.org-sum-team-charter { font: 400 12.5px/1.4 var(--font-body); color: var(--color-ink-2); }
+
+/* what you just sent, before the session's transcript has it */
+.org-pending { opacity: .75; }
+.org-pending-note { text-align: right; font: var(--meta-style) 400 12px var(--font-body); color: var(--color-muted); margin-top: 2px; }
+
+
+
 .org-card-bot { font: 400 11.5px var(--font-mono); color: var(--color-muted); }
 .org-card-numbers { font: 400 12.5px/1.4 var(--font-body); color: var(--color-ink-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .org-card-facts { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); font: 500 12.5px var(--font-display); }
 .org-card-facts .muted { color: var(--color-muted); }
 .org-unread { color: var(--color-accent-text); font-weight: 600; }
-.org-card-acts { display: flex; gap: var(--space-sm); }
 .org-card-err, .org-err { font: 400 12.5px/1.4 var(--font-body); color: var(--bl-failed); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* status: a dot and a word */
