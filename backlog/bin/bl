@@ -13,6 +13,7 @@ import teams  # noqa: E402  teams.py: bl team, projects.team/desk, team memo (CH
 import moves  # noqa: E402  moves.py: bl move-project, ticket_aliases (old keys keep working)
 import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOTS)
 import goalcheck  # noqa: E402  goalcheck.py: bl goal, the post-finish goal checker and its nudges (CHITO-18)
+import fresh_base  # noqa: E402  fresh_base.py: new worktrees start from freshly fetched origin/<default> (MC-OPS-227)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
 DB = Path(os.environ.get("BL_DB", HOME / "backlog.db"))
@@ -1882,12 +1883,11 @@ def worktree_for(c, t):
     if not wt.exists():
         wt.parent.mkdir(parents=True, exist_ok=True)
         branch = f"bl/{t['key'].lower()}"
-        start = []
+        # start from origin, fetched now: never the shared checkout's HEAD or local main (MC-OPS-227)
         bases = speculative_bases(c, t["key"])
-        if bases:   # speculative start: on top of the first staged blocker's branch (the prompt says to merge any others)
-            f = subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin", bases[0][1]], capture_output=True, text=True)
-            if f.returncode == 0:
-                start = [f"origin/{bases[0][1]}"]
+        # speculative start: on top of the first staged blocker's branch (the prompt says to merge any others)
+        ref = (bases and fresh_base.start_point(repo, bases[0][1])) or fresh_base.start_point(repo)
+        start = ["--no-track", ref] if ref else []
         r = subprocess.run(["git", "-C", str(repo), "worktree", "add", str(wt), "-b", branch, *start],
                            capture_output=True, text=True)
         if r.returncode:
