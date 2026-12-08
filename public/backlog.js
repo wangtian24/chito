@@ -170,7 +170,12 @@ const isBlocked = t => t.state === 'todo' && (bl.blockers.get(t.key) || []).some
 const isReady = t => t.state === 'todo' && !isBlocked(t) && t.assignee !== 'human';
 // An approved review is the agent's to merge; if it is still unmerged two hours later, it is back on the human's plate.
 const approvedRecently = t => !!t.meta?.approved?.at && Date.now() - new Date(t.meta.approved.at).getTime() < 2 * 3600e3;
-const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t));
+// You answered the handoff and its session is acting on it ("discussing"): not on your plate until the phase changes
+// (the session closes it, asks again, or chito brings it back when the run did nothing). Two hours without a change
+// and it counts as yours again, so a session that went quiet mid-discussion can't hide it.
+const handling = t => t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && t.meta?.handoff?.phase === 'discussing'
+  && Date.now() - new Date(t.meta.handoff.answered_at || t.meta.handoff.updated || 0).getTime() < 2 * 3600e3;
+const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && !handling(t));
 
 // One request at a time, shared by every caller. The server answers 304 when nothing changed since the last
 // answer (ETag), and then the board keeps the data it has. After a change of yours, fresh: true waits out a request
@@ -517,16 +522,19 @@ function runBadge(project) {
 
 // ---- controls (each one runs an allowlisted `bl` command on the server) ----
 async function act(action, key, value) {
+  let ok = false;
   try {
     const r = await fetch('/api/backlog/action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ action, key, value }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
     ctx.toast(j.out ? `${key ? key + ': ' : ''}${j.out.split('\n')[0]}` : tr('Done'));
+    ok = true;
   } catch (e) { ctx.toast(tr('Failed: {error}', { error: e.message })); }
   refreshTeams();   // memo, ownership: the team data may have changed too
   await loadBacklog({ fresh: true });
   if (bl.ticketKey) bl.ticket = null;
   renderBacklog();
+  return ok;
 }
 
 function actBtn(label, action, key, value, { confirm = false, confirmText = null, primary = false, title } = {}) {
@@ -1239,10 +1247,17 @@ function nextMilestone(p) {
   return (bl.data.milestones || []).filter(m => m.project === p.key && ['planned', 'active', 'reached'].includes(m.status)).sort((a, b) => a.seq - b.seq)[0];
 }
 
+// "Sent": you answered this handoff and its session is on it; hover says when.
+function handlingTag(t) {
+  const s = el('span', 'bl-handling-tag', tr('Sent'));
+  s.title = tr('You answered {ago}; the session is acting on it. It comes back to you if it needs you again.', { ago: ctx.fmtRelAgo(t.meta.handoff.answered_at || t.meta.handoff.updated) });
+  return s;
+}
 // ---- needs you: what is asked and where to answer ----
 const PHASE = { preparing: tr('Preparing your handoff'), awaiting: tr('Ready for you'), discussing: tr('In discussion') };
 function needReason(t) {
   const ph = t.meta?.handoff?.phase;
+  if (handling(t)) return tr('Sent · agent on it');
   if (t.assignee === 'human' && PHASE[ph]) return PHASE[ph];
   if (t.state === 'failed') return tr('Failed, decide: retry, fix the spec or cancel');
   if (t.state === 'in_review') return tr('Review the PR, then approve');
@@ -1356,12 +1371,13 @@ function needRow(t) {
   const title = linkTo(el('a', 'bl-needs-title'), openPath(t));
   title.append(el('span', 'num', t.key), el('span', null, t.title));
   // Just how long it has waited; what it is (ready, in discussion, failed, review) is on hover.
-  const why = el('span', 'bl-needs-why', t.created ? ctx.fmtRelAgo(t.created) : '');
-  why.title = `${needReason(t)}${t.created ? ' · ' + tr('created {ago}', { ago: ctx.fmtDateTime(t.created) }) : ''}`;
+  const sent = handling(t) ? t.meta.handoff.answered_at || t.meta.handoff.updated : null;
+  const why = el('span', 'bl-needs-why', sent ? tr('Answered {ago} · agent on it', { ago: ctx.fmtRelAgo(sent) }) : t.created ? ctx.fmtRelAgo(t.created) : '');
+  why.title = sent ? tr('You answered; the session is acting on it. It comes back here if it needs you again.') : `${needReason(t)}${t.created ? ' · ' + tr('created {ago}', { ago: ctx.fmtDateTime(t.created) }) : ''}`;
   const act = el('div', 'bl-needs-act');
   const b = t.meta?.brief;
   const sess = answerSession(t);
-  if (t.meta?.handoff?.packet) act.append(linkTo(el('a', 'btn primary bl-open-handoff', tr('Open handoff')), openPath(t)));
+  if (t.meta?.handoff?.packet) act.append(linkTo(el('a', `btn${handling(t) ? '' : ' primary'} bl-open-handoff`, tr('Open handoff')), openPath(t)));
   else if (b?.pending) act.append(el('span', 'bl-needs-pending', tr('Preparing a briefing')));
   if (sess) {
     // Two small icons: read the session in chito (a screen), answer it in a terminal (the prompt bubble).
@@ -1399,8 +1415,9 @@ function needsYouPanel(tks) {
   const items = all.filter(t => !isDis(t.key, needSig(t)));
   const ms = allMs.filter(m => !isDis(m.key, msSig(m)));
   const gone = [...all.filter(t => isDis(t.key, needSig(t))).map(t => ['t', t]), ...allMs.filter(m => isDis(m.key, msSig(m))).map(m => ['m', m])];
-  bl.needsOrder = items;
-  if (!all.length && !allMs.length) return null;
+  const busy = tks.filter(handling);
+  bl.needsOrder = [...items, ...busy];   // ← → step through the answered ones too
+  if (!all.length && !allMs.length && !busy.length) return null;
   const open = store.get('blNeedsOpen', true);
   const box = el('div', `bl-needs${open ? '' : ' folded'}${items.length + ms.length ? '' : ' clear'}`);
   // The header is the toggle: folding keeps the count in view, so nothing hides silently.
@@ -1415,6 +1432,8 @@ function needsYouPanel(tks) {
   for (const t of items) { const row = needRow(t); row.append(dismissBtn(t.key, needSig(t))); box.append(row); }
   for (const m of ms) { const row = msRow(m); row.append(dismissBtn(m.key, msSig(m))); box.append(row); }
   if (!items.length && !ms.length) box.append(el('div', 'bl-needs-row bl-needs-none', tr('Nothing new waiting on you.')));
+  // Answered: kept in view, muted and not counted, so you can see it's in hand and don't answer twice.
+  for (const t of busy) { const row = needRow(t); row.classList.add('handling'); row.append(el('span')); box.append(row); }
   if (gone.length) {
     const showDis = store.get('blNeedsShowDismissed', false);
     const foot = el('button', 'bl-needs-dis-toggle'); foot.type = 'button';
@@ -1437,6 +1456,7 @@ const LANE_COLS = ['backlog', 'todo', 'in_progress', 'in_review', 'failed', 'don
 
 // 'needs-you' (red), or 'needs-you dismissed' (lighter red) once dismissed from the Waiting on you panel.
 function needsCls(t) {
+  if (handling(t)) return ' handling';
   if (!needsYou(t)) return '';
   return dismissedMap()[t.key] === needSig(t) ? ' needs-you dismissed' : ' needs-you';
 }
@@ -1452,6 +1472,7 @@ function card(t, inPlace = false) {
   const bs = (bl.directBlockers.get(t.key) || []).filter(b => !FINAL.has(bl.byKey.get(b)?.state ?? 'done'));
   if (t.state === 'todo') {
     if (bs.length) meta.append(el('span', 'wait', tr('Waits on {keys}', { keys: bs.map(b => b.startsWith(t.project + '-') ? b.slice(t.project.length + 1) : b).join(', ') })));
+    else if (handling(t)) meta.append(handlingTag(t));
     else if (t.assignee === 'human') meta.append(el('span', 'bad', tr('Needs you')));
     else meta.append(el('span', 'ok', tr('Ready')));
   }
@@ -1661,7 +1682,8 @@ function compactLane(p, tks, shown, nameRow, inPlace = false) {
   const groups = [
     ['flight', run],
     ['done', ui.closed === 'none' ? [] : q.filter(t => (t.state === 'done' || t.state === 'canceled') && closedRecently(t)).sort((a, b) => closedAt(b) - closedAt(a))],
-    ['you', q.filter(t => needsYou(t) && t.state !== 'failed').sort(byTime)],
+    // Answered ones stay listed (muted, last) until their state changes, so it's clear they're in hand.
+    ['you', [...q.filter(t => needsYou(t) && t.state !== 'failed').sort(byTime), ...q.filter(handling).sort(byTime)]],
     ['failed', q.filter(t => t.state === 'failed').sort(byTime)],
   ].filter(([k, list]) => ui.rows.has(k) && list.length);
   if (groups.length || hasSummary(p)) {
@@ -2070,7 +2092,7 @@ function table(tks, all = false) {
       if (g.kids) { const st = el('i', 'bl-stem'); st.style.left = `${x(g.depth)}px`; tcell.append(st); }
       const dot = el('i', `bl-node-dot bl-${t.state}`); dot.style.left = `${x(g.depth) - DOT}px`; tcell.append(dot);
     }
-    td('c-state', statePill(t.state), ...(needsYou(t) ? [el('span', 'bl-needs-tag', tr('Needs you'))] : isReady(t) ? [el('span', 'bl-ready', tr('ready'))] : isBlocked(t) ? [el('span', 'bl-blocked', tr('blocked'))] : []));
+    td('c-state', statePill(t.state), ...(needsYou(t) ? [el('span', 'bl-needs-tag', tr('Needs you'))] : handling(t) ? [handlingTag(t)] : isReady(t) ? [el('span', 'bl-ready', tr('ready'))] : isBlocked(t) ? [el('span', 'bl-blocked', tr('blocked'))] : []));
     if (on('deps')) td('c-deps', ...(bl.directBlockers.get(t.key) || []).map(k => depChip(k, t.project)));
     if (on('blocks')) td('c-blocks', ...(bl.directDependents.get(t.key) || []).map(k => depChip(k, t.project)));
     if (on('priority')) td(`c-priority num p${t.priority}`, String(t.priority));
@@ -2594,7 +2616,7 @@ function drawDrawer(box, t) {
 export function initBacklog(c) {
   ctx = c;
   setTeamsKit({ ctx, data: () => bl.data, rerender: () => { if (!$('#backlog')?.hidden && !midEdit()) renderBacklog(); }, head, md, linkTo, openPath, progress,
-    needRow, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
+    needRow, handling, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
   // With a ticket open, Left / Right step through the tickets in the table's order.
   document.addEventListener('keydown', e => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -2721,9 +2743,13 @@ function ticketActions(t) {
   if (t.assignee === 'human' && !FINAL.has(t.state)) {
     // Answers sent and the session still acting on them: closing now would hide it if the session gets stuck (CHITO-14).
     const pending = t.meta?.handoff?.phase === 'discussing';
+    // A handoff with a session to answer: you answer (Send), the session acts and closes it. Mark done is only for
+    // settling it yourself without the session, so it is not the main button there.
+    const viaSession = !!t.meta?.handoff?.packet && !!answerSession(t);
     box.append(actBtn(tr('Mark done'), 'ticket-resolve', t.key, null, pending
-      ? { primary: true, confirm: true, confirmText: tr('The session is still acting on your answers. Mark done anyway?'), title: tr('Your answers are kept in the history; if the session ends without acting, the ticket comes back to you') }
-      : { primary: true, title: tr('Close this human ticket as done (bl resolve)') }));
+      ? { confirm: true, confirmText: tr('The session is still acting on your answers. Mark done anyway?'), title: tr('Your answers are kept in the history; if the session ends without acting, the ticket comes back to you') }
+      : viaSession ? { confirm: true, confirmText: tr('Close it without the session acting?'), title: tr('Not needed after you answer: the session closes the ticket itself. Use this only if you settled it yourself and nothing should follow.') }
+      : { primary: true, title: tr('You did it yourself: close this ticket as done (bl resolve)') }));
   }
   if (t.state === 'in_review' && approvedRecently(t)) {
     const s = el('span', 'bl-approved', tr('Approved {ago}: the agent is merging', { ago: ctx.fmtRelAgo(t.meta.approved.at) }));
@@ -2770,6 +2796,16 @@ function tickList(key, items, render) {
   return ul;
 }
 
+// After answering one: the next ticket waiting on you in the same project, in the "Waiting on you" order when the
+// page shows that panel, else by priority and age. Dismissed ones are skipped.
+function nextWaiting(t) {
+  const dis = dismissedMap();
+  const ok = x => x.key !== t.key && x.project === t.project && needsYou(x) && dis[x.key] !== needSig(x);
+  const fresh = k => bl.byKey.get(k);
+  const inPanel = (bl.needsOrder || []).map(x => fresh(x.key)).filter(x => x && ok(x));
+  if (inPanel.length) return inPanel[0];
+  return (bl.data?.tickets || []).filter(ok).sort((a, b) => a.priority - b.priority || String(a.created).localeCompare(String(b.created)))[0] || null;
+}
 // ---- the handoff packet: a short doc shaped to the ticket, plus what is asked ----
 function handoffView(t) {
   const h = t.meta?.handoff;
@@ -2893,8 +2929,14 @@ function handoffView(t) {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || r.statusText);
         ta.value = ''; for (const a of answers) { a.v = ''; a.raw = ''; } delete ui.hoDraft[t.key];
-        await act('ticket-handoff', t.key, 'discussing');   // its own toast first, so the one saying where the message went stays up
-        ctx.toast(j.action === 'typed' ? tr('Typed into the live session') : j.action === 'queued' ? tr('Sent to the running session; it picks it up on its next step') : tr('Sent: the session is answering in the background (no window); its reply shows in the session'));
+        // Its own toast first, so the one saying where the message went stays up. If marking it answered failed,
+        // stay on the ticket and leave that error in view.
+        if (!await act('ticket-handoff', t.key, 'discussing')) { send.disabled = false; return; }
+        const where = j.action === 'typed' ? tr('Typed into the live session') : j.action === 'queued' ? tr('Sent to the running session; it picks it up on its next step') : tr('Sent: the session is answering in the background (no window); its reply shows in the session');
+        // Answered: move on to the next thing waiting on you in this project, or close the panel.
+        const next = nextWaiting(t);
+        if (next) go(openPath(next)); else closeDrawer();
+        ctx.toast(`${where}. ${next ? tr('Next: {key}', { key: next.key }) : tr('Nothing else waiting on you in {project}.', { project: t.project })}`);
       } catch (err) { ctx.toast(tr('Not sent: {error}', { error: err.message })); }
       send.disabled = false;
     });

@@ -1683,6 +1683,14 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .bl-compact-row.needs-you .bl-compact-title { color: var(--bl-failed); font-weight: 600; }
 .bl-compact-row.needs-you.dismissed { background: color-mix(in srgb, var(--bl-failed) 6%, var(--color-sheet)); }
 .bl-compact-row.needs-you.dismissed .bl-compact-title { color: color-mix(in srgb, var(--bl-failed) 55%, var(--color-sheet)); font-weight: inherit; }
+/* Answered handoffs: in hand, so muted, with a small "Sent" mark in the in-progress color, until their state changes. */
+.bl-handling-tag { margin-left: var(--space-sm); font: 600 11.5px var(--font-body); color: var(--bl-in_progress); }
+.bl-card-meta .bl-handling-tag { margin-left: 0; }
+.bl-compact-row.handling .bl-compact-title, .bl-table tr.handling td.c-title .bl-tt-text { color: var(--color-muted); }
+.bl-compact-row.handling .bl-compact-why { color: var(--bl-in_progress); }
+.bl-needs-row.handling { opacity: .7; }
+.bl-needs-row.handling .bl-needs-why { color: var(--bl-in_progress); }
+.bl-card.handling { border-style: dashed; }
 
 /* ---- Factory tab: the software factory floor ---- */
 .fx-top { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); gap: var(--space-sm); align-items: stretch; margin: var(--space-md) 0 var(--space-xs); }
