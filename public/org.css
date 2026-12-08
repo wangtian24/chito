@@ -100,7 +100,7 @@
 .org-state { font: var(--meta-style) 400 12.5px var(--font-body); }
 .org-state:empty { display: none; }
 .org-composer { display: flex; gap: var(--space-sm); align-items: flex-end; }
-.org-chat-in { flex: 1; resize: vertical; min-height: 44px; padding: var(--space-sm); font: 400 14px/1.45 var(--font-body); color: var(--color-ink);
+.org-chat-in { flex: 1; resize: none; overflow-y: hidden; box-sizing: border-box; min-height: 44px; padding: var(--space-sm); font: 400 14px/1.45 var(--font-body); color: var(--color-ink);
   background: var(--color-paper, var(--color-sheet)); border: 1px solid var(--color-rule-2); border-radius: var(--radius); }
 .org-chat-in:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 
