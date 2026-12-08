@@ -173,7 +173,7 @@ const approvedRecently = t => !!t.meta?.approved?.at && Date.now() - new Date(t.
 // You answered the handoff and its session is acting on it ("discussing"): not on your plate until the phase changes
 // (the session closes it, asks again, or chito brings it back when the run did nothing). Two hours without a change
 // and it counts as yours again, so a session that went quiet mid-discussion can't hide it.
-const handling = t => t.assignee === 'human' && !FINAL.has(t.state) && t.meta?.handoff?.phase === 'discussing'
+const handling = t => t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && t.meta?.handoff?.phase === 'discussing'
   && Date.now() - new Date(t.meta.handoff.answered_at || t.meta.handoff.updated || 0).getTime() < 2 * 3600e3;
 const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && !handling(t));
 
@@ -522,16 +522,19 @@ function runBadge(project) {
 
 // ---- controls (each one runs an allowlisted `bl` command on the server) ----
 async function act(action, key, value) {
+  let ok = false;
   try {
     const r = await fetch('/api/backlog/action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ action, key, value }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
     ctx.toast(j.out ? `${key ? key + ': ' : ''}${j.out.split('\n')[0]}` : tr('Done'));
+    ok = true;
   } catch (e) { ctx.toast(tr('Failed: {error}', { error: e.message })); }
   refreshTeams();   // memo, ownership: the team data may have changed too
   await loadBacklog({ fresh: true });
   if (bl.ticketKey) bl.ticket = null;
   renderBacklog();
+  return ok;
 }
 
 function actBtn(label, action, key, value, { confirm = false, confirmText = null, primary = false, title } = {}) {
@@ -1413,7 +1416,7 @@ function needsYouPanel(tks) {
   const ms = allMs.filter(m => !isDis(m.key, msSig(m)));
   const gone = [...all.filter(t => isDis(t.key, needSig(t))).map(t => ['t', t]), ...allMs.filter(m => isDis(m.key, msSig(m))).map(m => ['m', m])];
   const busy = tks.filter(handling);
-  bl.needsOrder = items;
+  bl.needsOrder = [...items, ...busy];   // ← → step through the answered ones too
   if (!all.length && !allMs.length && !busy.length) return null;
   const open = store.get('blNeedsOpen', true);
   const box = el('div', `bl-needs${open ? '' : ' folded'}${items.length + ms.length ? '' : ' clear'}`);
@@ -2613,7 +2616,7 @@ function drawDrawer(box, t) {
 export function initBacklog(c) {
   ctx = c;
   setTeamsKit({ ctx, data: () => bl.data, rerender: () => { if (!$('#backlog')?.hidden && !midEdit()) renderBacklog(); }, head, md, linkTo, openPath, progress,
-    needRow, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
+    needRow, handling, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
   // With a ticket open, Left / Right step through the tickets in the table's order.
   document.addEventListener('keydown', e => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -2926,7 +2929,9 @@ function handoffView(t) {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || r.statusText);
         ta.value = ''; for (const a of answers) { a.v = ''; a.raw = ''; } delete ui.hoDraft[t.key];
-        await act('ticket-handoff', t.key, 'discussing');   // its own toast first, so the one saying where the message went stays up
+        // Its own toast first, so the one saying where the message went stays up. If marking it answered failed,
+        // stay on the ticket and leave that error in view.
+        if (!await act('ticket-handoff', t.key, 'discussing')) { send.disabled = false; return; }
         const where = j.action === 'typed' ? tr('Typed into the live session') : j.action === 'queued' ? tr('Sent to the running session; it picks it up on its next step') : tr('Sent: the session is answering in the background (no window); its reply shows in the session');
         // Answered: move on to the next thing waiting on you in this project, or close the panel.
         const next = nextWaiting(t);

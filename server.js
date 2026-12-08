@@ -256,7 +256,12 @@ async function afterHandoffRun(key, sessionId, since, code, log, harness) {
   const reply = bgReply(log);
   // Codex and pi print the whole turn, not just the last message, so only Claude's reply is read for a block.
   const blocked = harness === 'claude' && BLOCKED_RE.test(reply) && t.state !== 'done';
-  if (act.acted && !blocked) return;
+  if (act.acted && !blocked) {
+    // It acted but left the ticket open and still "discussing" (a follow-up question, or fixes filed with --blocks):
+    // it is the human's again, now or when the fixes land, so the board stops showing it as in hand.
+    if (t.state !== 'done' && t.meta?.handoff?.phase === 'discussing') await blRun(['handoff', key, '--phase', 'awaiting', '--force'], null, 60000).catch(e => console.error('chito: handoff', key, e.message));
+    return;
+  }
   const why = act.acted ? 'reported that bl was refused' : `ended without acting on your answers (exit ${code})`;
   const step = (args, label) => blRun(args, null, 60000).catch(e => console.error(`chito: ${label}`, key, e.message));
   await step(['comment', key, `The background session ${sessionId.slice(0, 8)} ${why}, so this is back with you. Its last message:\n${reply || '(none)'}`], 'comment');

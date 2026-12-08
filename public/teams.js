@@ -55,7 +55,7 @@ function teamDetail(key) {
 
 // ---- shared pieces ----
 const deskFirst = (a, b) => (b.desk ? 1 : 0) - (a.desk ? 1 : 0);
-const humanWaiting = tks => tks.filter(t => t.state === 'todo' && t.assignee === 'human' && !K.isBlocked(t));
+const humanWaiting = tks => tks.filter(t => t.state === 'todo' && t.assignee === 'human' && !K.isBlocked(t) && !K.handling(t));   // answered ones are in hand
 const fmtNum = v => (typeof v === 'number' ? (Math.abs(v) >= 1000 ? v.toLocaleString() : String(Math.round(v * 100) / 100)) : String(v));
 // A number tile: its last value and the change vs 7 days ago, green when it moved the good way; n/a when the pulse has none.
 function tile(x, small = false) {

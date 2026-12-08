@@ -1529,7 +1529,8 @@ Do not mark the ticket done and do not change other tickets in this first turn.
 
 When the human answers (in this session, later):
 - First run `bl handoff {key} --phase discussing` so the board shows you are on it.
-- Interview briefly if their answer is ambiguous; one question at a time.
+- Interview briefly if their answer is ambiguous; one question at a time. Each time you stop to wait for them,
+  run `bl handoff {key} --phase awaiting` first, so the board shows it is back with them.
 - Turn every problem they report into a ticket: `bl add {p['key']} "<fix>" -b "<what they saw, where, what they expect>" --blocks {key}`
   (so this decision waits for the fixes), or `--after {key}` when it can follow.
 - Record their words: `bl comment {key} "<decision and reasons>"`.
