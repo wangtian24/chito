@@ -2523,11 +2523,11 @@ def human_ready(c):
 # without killing running workers (a plain restart terminates its children).
 SELF = Path(__file__).resolve()
 def _mtime():
-    """bl and the modules it imports (teams.py, moves.py, bots.py, inbox.py); a missing file is skipped so a rollback still triggers a reload."""
+    """bl and the modules it imports (teams.py, moves.py, bots.py, inbox.py, fresh_base.py, ...); a missing file is skipped so a rollback still triggers a reload."""
     m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
                                    Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve(),
                                    Path(bots.posts.__file__).resolve(), Path(bots.brief.__file__).resolve(),
-                                   Path(goalcheck.__file__).resolve()) if f.exists())
+                                   Path(goalcheck.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
