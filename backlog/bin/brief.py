@@ -52,8 +52,8 @@ DEFAULTS = {
     "brief_max_wait_minutes": 120,        # a run still going this long after brief_at: brief without it
     "brief_until": "20:00",               # a missed morning still briefs later the same day, until this time
 }
-BRIEF_LINES = 18
-BRIEF_CHARS = 2200
+BRIEF_LINES = 32                          # lines with words on them (blank lines between sections are free)
+BRIEF_CHARS = 3000                        # as written: links are added when it is shown (public/linkify.js)
 PULSE_CHARS = 2500
 TICK = {"last": 0.0}
 
@@ -185,13 +185,17 @@ def prompt(c, s):
             "2. Ask a head only if the brief needs an answer you can't read (a decision they owe, a blocker with no ticket): "
             "`bot ask NAME \"…\" --wait 300`, one short question, at most one per head. Usually none.\n"
             "3. Write it and send it with `bot brief - <<'EOF'` … `EOF` (Slack-style Markdown, at most "
-            f"{BRIEF_LINES} lines and {BRIEF_CHARS} characters):\n"
-            "*TL;DR*\n- (3 lines at most: what moved, what is at risk, what you need from the owner)\n"
-            "*Teams*\n- Growth: <its number and trend> · <what moved> · waiting on you: <ticket KEY and what, or nothing>\n"
-            "- (one line per team)\n"
-            "*Decisions waiting on you*\n- KEY: the decision in a few words (or: none)\n"
+            f"{BRIEF_LINES} non-blank lines and {BRIEF_CHARS} characters), in exactly these sections, a blank line between them:\n"
+            "*TL;DR*\n- (3 bullets at most: what moved, what is at risk, what you need from the owner)\n\n"
+            "*Growth* · <its number and trend>\n- Moved: <what moved, in a few words>\n"
+            "- Waiting on you: <KEY what>, <KEY what> (or: nothing)\n\n"
+            "(the same 3-line block for every team)\n\n"
+            "*Decisions waiting on you*\n1. KEY: <the decision> → <the one thing to do: reply A/B, approve, set X>\n"
+            "2. … (one per line, most urgent first; or: none)\n"
+            "Links are added for you: write every ticket key in full (MC-GROWTH-27, never '-27' or 'MC-GROWTH-52/-27'), the "
+            "pulse by its run's key, and PRs and arti pages as their full https URL (shown by name); no <url|text> or [text](url). "
             "`bot brief` stores it (chito shows it at the top of Overview and on the Org page) and posts it to the teams "
-            "Slack channel; don't `bot post` it too. Plain words, no preamble, ticket keys for anything to click. Then reply 'done'.\n\n"
+            "Slack channel; don't `bot post` it too. Plain words, no preamble. Then reply 'done'.\n\n"
             + pulse)
 
 
@@ -242,10 +246,10 @@ def write(c, bot, text):
         B.die("bot brief: only the Chief of Staff writes the morning brief (a head reports through the CoS)")
     if not text:
         B.die("usage: bot brief - <<'EOF' … EOF   (from the Chief of Staff's session)")
-    lines = text.splitlines()
+    lines = [x for x in text.splitlines() if x.strip()]
     if len(lines) > BRIEF_LINES or len(text) > BRIEF_CHARS:
-        B.die(f"bot brief: keep it to {BRIEF_LINES} lines and {BRIEF_CHARS} characters (this is {len(lines)} lines, "
-              f"{len(text)} characters): TL;DR 3 lines, one line per team, the decisions. Detail goes in tickets.")
+        B.die(f"bot brief: keep it to {BRIEF_LINES} non-blank lines and {BRIEF_CHARS} characters (this is {len(lines)} lines, "
+              f"{len(text)} characters): TL;DR 3 lines, 3 lines per team, the decisions. Detail goes in tickets.")
     s = state(c)
     meta = json.loads(bot["meta"] or "{}")
     with B.tx(c):

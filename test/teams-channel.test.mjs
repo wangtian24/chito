@@ -92,7 +92,7 @@ test('the check sends queued posts as "*Growth head:* …" and records each ts o
   const slack = fakeSlack();
   const r = await tc.teamsTick(wo.loadSettings(), slack, { ...fakeBots().deps });
   assert.equal(r.posts, 5);
-  assert.equal(slack.posts[0].text, '*Growth head:* Milestone 1 reached: see http://localhost:8791/projects/MC-GROWTH');
+  assert.equal(slack.posts[0].text, '*Growth head:* Milestone 1 reached: see <http://localhost:8791/projects/MC-GROWTH|MC-GROWTH>');
   assert.equal(slack.posts[0].thread, undefined);
   const rows = JSON.parse(execFileSync(BL, ['bot', 'outbox', 'growth', '--json'], { env: process.env, encoding: 'utf8' }));
   assert.ok(rows.every(x => x.ts && x.channel === 'CTEAMS'));
@@ -105,6 +105,11 @@ test('the check sends queued posts as "*Growth head:* …" and records each ts o
   assert.deepEqual(slack.posts.at(-1).thread, postTs); assert.equal(slack.posts.at(-1).text, '*Chief of Staff:* Update: half done');
   // escaped: a post can't ping the channel
   assert.equal(tc.formatPost({ label: 'Ops head', text: 'hey <!channel> & co' }), '*Ops head:* hey &lt;!channel&gt; &amp; co');
+  // ticket keys go out as links to chito, shorthand spelled out; a key of no known project (UTF-8) stays text
+  assert.equal(bl(['bot', 'post', 'Need MC-GROWTH-52/-27 in UTF-8', '--thread', postTs], { BL_BOT: 'cos' }).status, 0);
+  await tc.teamsTick(wo.loadSettings(), slack, { ...fakeBots().deps });
+  assert.equal(slack.posts.at(-1).text, '*Chief of Staff:* Need <http://localhost:8791/projects/MC-GROWTH/MC-GROWTH-52|MC-GROWTH-52>, '
+    + '<http://localhost:8791/projects/MC-GROWTH/MC-GROWTH-27|MC-GROWTH-27> in UTF-8');
 });
 
 test('a reply in a post\'s thread goes to that bot with the post quoted; its answer comes back in the thread', async () => {
