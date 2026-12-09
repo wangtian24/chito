@@ -3,8 +3,10 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
@@ -15,7 +17,7 @@ import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
-import { handleBots, sendToBot, openBot } from './lib/bots.js';
+import { handleBots, sendToBot, openBot, invalidateBots, warmBots } from './lib/bots.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders, flushTeamsPosts } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -393,32 +395,111 @@ const BOT_DEPS = {
   blEnv: Object.fromEntries(['BL_HOME', 'BL_DB', 'BL_CLAUDE_BIN', 'BL_CLAUDE_PROJECTS'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
 };
 
+// Answers go out gzipped when they are big enough to matter (CHITO-23): compression runs on libuv's thread pool, never
+// on the event loop, and the gzip of a tagged body is kept by its ETag, so a body the server already compressed (the
+// backlog summary, a static file) costs nothing the next time.
+const GZIP_MIN = 2048;
+const acceptsGzip = res => /\bgzip\b/.test(res.req?.headers?.['accept-encoding'] || '');
+const gzCache = new Map();   // etag -> Promise<Buffer>, newest last
+function gzipOf(buf, etag = null, level = 4) {
+  if (etag && gzCache.has(etag)) return gzCache.get(etag);
+  const p = new Promise((resolve, reject) => zlib.gzip(buf, { level }, (e, out) => e ? reject(e) : resolve(out)));
+  if (etag) {
+    gzCache.set(etag, p);
+    p.catch(() => gzCache.delete(etag));
+    while (gzCache.size > 40) gzCache.delete(gzCache.keys().next().value);
+  }
+  return p;
+}
+function writeBody(res, status, headers, body, etag = null, gz = null) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  if (res.req?.method === 'HEAD' || buf.length < GZIP_MIN || !acceptsGzip(res)) {
+    res.writeHead(status, { ...headers, ...(buf.length >= GZIP_MIN ? { vary: 'accept-encoding' } : {}) });
+    return res.end(buf);
+  }
+  (gz ? Promise.resolve(gz) : gzipOf(buf, etag)).then(out => {
+    res.writeHead(status, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    res.end(out);
+  }, () => { res.writeHead(status, headers); res.end(buf); });
+}
+
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   const buf = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
-  res.end(buf);
+  writeBody(res, status, { 'content-type': type, 'cache-control': 'no-store' }, buf);
 }
 
 // Large JSON the page polls: an ETag lets an unchanged answer go back as a bodiless 304.
 const etagOf = body => `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20)}"`;
-function sendTagged(req, res, body, etag = etagOf(body)) {
+function sendTagged(req, res, body, etag = etagOf(body), gz = null) {
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'no-cache' }); return res.end(); }
-  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag });
-  res.end(body);
+  writeBody(res, 200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag }, body, etag, gz);
+}
+
+// The page and its scripts: read once per file version, sent with an ETag (a reload asks "changed?" and gets a 304) and
+// gzipped once. no-cache, not a max-age: an edited file shows on the next load.
+const staticCache = new Map();   // file -> { sig, buf, etag }
+function sendStatic(req, res, file, type) {
+  const st = fs.statSync(file), sig = `${st.mtimeMs}:${st.size}`;
+  let c = staticCache.get(file);
+  if (!c || c.sig !== sig) {
+    const buf = fs.readFileSync(file);
+    c = { sig, buf, etag: etagOf(buf) };
+    staticCache.set(file, c);
+  }
+  if (req.headers['if-none-match'] === c.etag) { res.writeHead(304, { etag: c.etag, 'cache-control': 'no-cache' }); return res.end(); }
+  writeBody(res, 200, { 'content-type': type, 'cache-control': 'no-cache', etag: c.etag }, c.buf, c.etag);
 }
 
 // The backlog summary is the biggest answer (thousands of tickets) and every open page asks for it, so its JSON is
 // kept until the backlog database or the session list changes, and for at most 10 seconds (run liveness and quota
-// windows depend on the clock). Callers that arrive while it is being built share the one build.
+// windows depend on the clock). Callers that arrive while it is being built share the one build. It is built in a
+// worker thread (lib/backlog-worker.js), off the event loop; if the worker can't run, here as before.
 let backlogCache = null, backlogBuilding = null;
 const fileSig = f => { try { const st = fs.statSync(f); return `${st.mtimeMs}:${st.size}`; } catch { return '-'; } };
+const SLIM_KEYS = ['id', 'source', 'title', 'lastTime', 'startTime', 'agent', 'prLinks', 'firstPrompt', 'usage', 'subUsage', 'activeMs'];
+let blWorker = null, blWorkerSent = new Map(), blWorkerSeq = 0;
+const blWorkerWaiting = new Map();
+function backlogWorker() {
+  if (blWorker) return blWorker;
+  const w = new Worker(new URL('./lib/backlog-worker.js', import.meta.url));
+  w.unref();
+  w.on('message', m => { const p = blWorkerWaiting.get(m.id); blWorkerWaiting.delete(m.id); if (p) m.error ? p.reject(new Error(m.error)) : p.resolve(m); });
+  const dead = e => {
+    if (blWorker !== w) return;
+    blWorker = null; blWorkerSent = new Map();
+    for (const p of blWorkerWaiting.values()) p.reject(e || new Error('backlog worker exited'));
+    blWorkerWaiting.clear();
+  };
+  w.on('error', dead); w.on('exit', () => dead());
+  return (blWorker = w);
+}
+async function buildInWorker() {
+  const w = backlogWorker();
+  const list = scan(), upserts = [], seen = new Set();
+  for (const m of list) {
+    seen.add(m.id);
+    if (blWorkerSent.get(m.id) === m) continue;
+    blWorkerSent.set(m.id, m);
+    upserts.push(Object.fromEntries(SLIM_KEYS.map(k => [k, m[k]])));
+  }
+  const removes = [...blWorkerSent.keys()].filter(id => !seen.has(id));
+  for (const id of removes) blWorkerSent.delete(id);
+  const id = ++blWorkerSeq;
+  const r = await new Promise((resolve, reject) => { blWorkerWaiting.set(id, { resolve, reject }); w.postMessage({ id, upserts, removes, extra: { artiBase: ARTI_BASE } }); });
+  return { body: Buffer.from(r.body.buffer, r.body.byteOffset, r.body.byteLength), gz: Buffer.from(r.gz.buffer, r.gz.byteOffset, r.gz.byteLength), etag: r.etag };
+}
 async function backlogBody() {
   const key = `${fileSig(BACKLOG_DB)}|${fileSig(BACKLOG_DB + '-wal')}|${scanGeneration()}`;
   if (backlogCache && backlogCache.key === key && Date.now() - backlogCache.at < 10000) return backlogCache;
   if (!backlogBuilding) backlogBuilding = (async () => {
     try {
-      const body = JSON.stringify({ ...(await backlogSummary()), artiBase: ARTI_BASE });
-      return (backlogCache = { key, at: Date.now(), body, etag: etagOf(body) });
+      let built;
+      try { built = await buildInWorker(); } catch (e) {
+        console.error('[chito] backlog worker:', e.message);
+        const body = JSON.stringify({ ...(await backlogSummary()), artiBase: ARTI_BASE });
+        built = { body, gz: null, etag: etagOf(body) };
+      }
+      return (backlogCache = { key, at: Date.now(), ...built });
     } finally { backlogBuilding = null; }
   })();
   return backlogBuilding;
@@ -463,7 +544,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/') || p === '/org' || p.startsWith('/org/')) {
-      return send(res, 200, fs.readFileSync(path.join(ROOT, 'public/index.html')), 'text/html; charset=utf-8');
+      return sendStatic(req, res, path.join(ROOT, 'public/index.html'), 'text/html; charset=utf-8');
     }
     // Self-hosted theme fonts (scripts/fetch-fonts.mjs): content-named, so they never change and cache for good.
     if (/^\/fonts\/[a-z0-9-]+\.woff2$/.test(p)) {
@@ -473,7 +554,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (STATIC[p]) {
       const [file, type] = STATIC[p];
-      return send(res, 200, fs.readFileSync(path.join(ROOT, file)), type);
+      return sendStatic(req, res, path.join(ROOT, file), type);
     }
     if (p === '/api/sessions' && req.method === 'GET') {
       const list = scan();
@@ -544,7 +625,7 @@ const server = http.createServer(async (req, res) => {
       try { await blRun(args); return send(res, 200, { ok: true, ...(await daemonSettings()) }); } catch (e) { return send(res, 400, { error: e.message }); }
     }
     if (p === '/api/stats' && req.method === 'GET') return send(res, 200, await statsSummary({ refresh: url.searchParams.get('refresh') === '1' }));
-    if (p === '/api/backlog' && req.method === 'GET') { const { body, etag } = await backlogBody(); return sendTagged(req, res, body, etag); }
+    if (p === '/api/backlog' && req.method === 'GET') { const { body, etag, gz } = await backlogBody(); return sendTagged(req, res, body, etag, gz); }
     // Teams (lib/teams.js): the board's grouping and /teams read these; bl team ... --json underneath.
     if (p === '/api/teams' && req.method === 'GET') return send(res, 200, await teamsList(blRun));
     const tm = p.match(/^\/api\/teams\/([A-Za-z0-9_-]{1,31})$/);
@@ -580,7 +661,7 @@ const server = http.createServer(async (req, res) => {
       const args = blArgs(body);
       if (!args) return send(res, 400, { error: 'action not allowed' });
       return execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout: 20000 }, (err, stdout, stderr) =>
-        { clearTeamsCache(); return err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }); });
+        { clearTeamsCache(); invalidateBots(); return err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }); });
     }
     let bm = p.match(/^\/api\/backlog\/ticket\/([A-Za-z0-9_.-]{1,80})$/);
     if (bm && req.method === 'GET') {
@@ -681,7 +762,8 @@ const server = http.createServer(async (req, res) => {
       const live = meta.source ? null : liveSessions().get(id) || null;
       const tickets = await sessionTickets(meta).catch(() => []);
       const messages = meta.source ? [] : await sessionMessages(id).catch(() => []);
-      return send(res, 200, { meta: { ...meta, live, bg: bgInfo(id), tickets, messages, resumeCommand: resumeCommand(meta), cwdExists: !!meta.cwd && fs.existsSync(meta.cwd) }, items });
+      // Tagged: the open view polls this every 3 s, and an unchanged session goes back as a 304.
+      return sendTagged(req, res, JSON.stringify({ meta: { ...meta, live, bg: bgInfo(id), tickets, messages, resumeCommand: resumeCommand(meta), cwdExists: !!meta.cwd && fs.existsSync(meta.cwd) }, items }));
     }
     send(res, 404, { error: 'not found' });
   } catch (e) {
@@ -696,6 +778,8 @@ console.log(`[chito] indexed ${n} sessions in ${Date.now() - t0}ms from ${PROJEC
 server.listen(PORT, HOST, () => console.log(`[chito] http://localhost:${PORT}`));
 // Only the long-running instance on the default port runs the deploy schedule (not test servers on other ports).
 if (PORT === 8791 || process.env.CHITO_DEPLOY_SCHEDULE === '1') startDeploySchedule();
+// The live instance builds the slow answers once at startup, so the first page after a restart doesn't wait on them.
+if (PORT === 8791 || process.env.CHITO_PREWARM === '1') server.once('listening', () => { warmBots(BOT_DEPS); backlogBody().catch(() => { }); });
 // Same for the Slack work-orders check (Settings → Work orders).
 if (PORT === 8791 || process.env.CHITO_WORK_ORDERS === '1') startWorkOrders({
   // Live interactive sessions for ?sessions / ?ask: newest first, not daemon workers or other headless runs.

@@ -291,6 +291,13 @@ function renderBacklogInner(root) {
   root.classList.remove('org-wide');   // the Org page's wide split view (public/org.js)
   syncTeamsNav();
   if (bl.error) { root.append(el('div', 'board-status', tr('Could not load the backlog: {error}', { error: bl.error }))); return; }
+  // The Org page reads only the bots (/api/bots), so it draws without waiting for the board's summary (CHITO-23).
+  if (route.teams?.org && (!bl.data || bl.data.available)) {
+    ui.page = 'teams';
+    renderTeamsRoute(root, route.teams);
+    renderDrawer(queryTicket() ? queryTicket().toUpperCase() : null);
+    return;
+  }
   if (!bl.data) {
     root.append(el('div', 'prs-empty', tr('Loading…')));
     // The panel needs only its own ticket (a small request), so it opens without waiting for the whole board.
