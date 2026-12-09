@@ -286,6 +286,7 @@ export function renderBacklog() {
 function renderBacklogInner(root) {
   bl.rowOrder = []; bl.needsOrder = [];   // what ← → step through; the lists rendered below fill them
   const route = parseBacklogPath(location.pathname) || {};
+  if (ctx) ctx.chatHadFocus = !!document.activeElement?.matches?.('.org-chat-in');   // the Org page puts it back (org.js focusChat)
   root.textContent = '';
   root.classList.remove('org-wide');   // the Org page's wide split view (public/org.js)
   syncTeamsNav();
@@ -2658,7 +2659,9 @@ export function initBacklog(c) {
 // True while the person is in a field or form the auto-refresh would rebuild under them.
 function midEdit() {
   const a = document.activeElement;
-  return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply, .tm-memo-in, .org-chat-in');
+  // the Org chat box is focused on its own when the page opens, so it holds re-renders only once it has a draft
+  if (document.querySelector('.org-chain-dlg[open]')) return true;   // a re-render would drop the session-chain pop-up out of its modal layer
+  return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply, .tm-memo-in') || !!(a?.matches?.('.org-chat-in') && a.value);
 }
 export function startBacklogPolling() {
   stopBacklogPolling();
@@ -2668,7 +2671,8 @@ export function startBacklogPolling() {
     await loadBacklog();
     if (midEdit()) return; // don't steal focus mid-typing
     const scroller = $('#backlog'); const y = scroller.scrollTop;
-    renderBacklog();
+    ctx.autoRefresh = true;   // the Org page doesn't move the cursor on a timed refresh (public/org.js focusChat)
+    try { renderBacklog(); } finally { ctx.autoRefresh = false; }
     scroller.scrollTop = y;
   }, ui.refresh * 1000);
 }
