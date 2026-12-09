@@ -1624,6 +1624,8 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .bl-tk-state.on { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
 .bl-tk-state.empty { opacity: .5; }
 .bl-tk-state:hover { border-color: var(--color-rule-2); }
+.bl-tk-pstates { margin-bottom: 6px; }
+.bl-tk-rowcap { font: 600 12px var(--font-display); color: var(--color-muted); min-width: 52px; }
 .bl-tk-all { border: 0; background: none; cursor: pointer; font: 500 12.5px var(--font-display); color: var(--color-accent-text); text-decoration: underline; text-underline-offset: .2em; }
 .bl-tk-all:disabled { color: var(--color-muted); text-decoration: none; cursor: default; }
 .bl-tk-pagebar { margin-left: auto; display: flex; align-items: center; flex-wrap: nowrap; }

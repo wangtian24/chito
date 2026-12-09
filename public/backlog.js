@@ -559,6 +559,7 @@ const ROLE = { worker: tr('worker'), created: tr('created'), touched: tr('touche
 const EVENT = { created: tr('created'), state: tr('state'), claim: tr('claim'), comment: tr('comment'), edit: tr('edit'), dep: tr('dep'), spawn: tr('spawn'), handoff: tr('handoff'), brief: tr('brief'), run: tr('run'), quota: tr('quota'), milestone: tr('milestone'), project: tr('project'), daemon: tr('daemon'), orchestrator: tr('orchestrator') };
 const SESS_KIND = { 'Handoff session': tr('Handoff session'), Briefing: tr('Briefing'), 'Worker session': tr('Worker session'), 'Orchestrator session': tr('Orchestrator session') };
 const PRIO = [tr('Urgent'), tr('High'), tr('Normal'), tr('Low'), tr('None')];
+const PROJECT_STATUSES = ['planning', 'executing', 'paused', 'done'];
 const PSTATE = { planning: tr('Planning'), executing: tr('Executing'), paused: tr('Paused'), done: tr('Done'), archived: tr('Archived'), active: tr('Executing') };
 function projState(p) {
   const orphan = isOrphan(p);
@@ -2120,8 +2121,8 @@ function table(tks, all = false) {
 // ---- Tickets tab: one big table of every ticket, newest first; search, filter by state, project and who ----
 const TK_KEY = 'blTicketsFilter';
 ui.tkSort = (() => { const v = store.get('blTicketsSort', null); return v && typeof v.col === 'string' && (v.dir === 1 || v.dir === -1) ? v : { col: 'created', dir: -1 }; })();
-ui.tk = (() => { const v = store.get(TK_KEY, {}) || {}; return { q: '', states: Array.isArray(v.states) ? v.states : [], project: v.project || '', who: v.who || '' }; })();
-const saveTk = () => store.set(TK_KEY, { states: ui.tk.states, project: ui.tk.project, who: ui.tk.who });
+ui.tk = (() => { const v = store.get(TK_KEY, {}) || {}; return { q: '', states: Array.isArray(v.states) ? v.states : [], pstates: Array.isArray(v.pstates) ? v.pstates : [], project: v.project || '', who: v.who || '' }; })();
+const saveTk = () => store.set(TK_KEY, { states: ui.tk.states, pstates: ui.tk.pstates, project: ui.tk.project, who: ui.tk.who });
 function colsChooser() {
   const d = el('details', 'bl-cols');
   if (ui.tkColsOpen) d.open = true;
@@ -2382,7 +2383,10 @@ function renderTicketsTab(root, all, projects) {
   const q = f.q.trim().toLowerCase();
   const textOk = t => !q || q.split(/\s+/).every(w => `${t.key} ${t.title} ${(t.labels || []).join(' ')} ${t.project}`.toLowerCase().includes(w));
   const whoOk = t => !f.who || (f.who === 'human' ? t.assignee === 'human' : f.who === 'agents' ? t.assignee !== 'human' : f.who === 'you' ? needsYou(t) : true);
-  const pre = base.filter(t => textOk(t) && whoOk(t) && (!f.project || t.project === f.project));
+  // A project's status, for the project-status chips (archived projects are not on this tab).
+  const pstatus = new Map(projects.map(p => [p.key, p.status === 'active' ? 'executing' : p.status]));
+  const pre0 = base.filter(t => textOk(t) && whoOk(t) && (!f.project || t.project === f.project));
+  const pre = pre0.filter(t => !f.pstates.length || f.pstates.includes(pstatus.get(t.project)));
   const shown = pre.filter(t => !f.states.length || f.states.includes(t.state));
 
   const ctl = el('div', 'board-controls bl-tk-controls');
@@ -2404,8 +2408,26 @@ function renderTicketsTab(root, all, projects) {
   ctl.append(sel(tr('Who'), f.who, [['', tr('Anyone')], ['agents', tr('Agents')], ['human', tr('Human')], ['you', tr('Needs you')]], v => { f.who = v; }));
   root.append(ctl);
 
+  // Project-status chips: tickets of projects that are planning, executing, paused or done; none picked = all.
+  const pchips = el('div', 'bl-tk-states bl-tk-pstates'); pchips.setAttribute('role', 'group'); pchips.setAttribute('aria-label', tr('Filter by project status'));
+  pchips.append(el('span', 'bl-tk-rowcap', tr('Project')));
+  for (const ps of PROJECT_STATUSES) {
+    const n = pre0.filter(t => pstatus.get(t.project) === ps).length;
+    const on = f.pstates.includes(ps);
+    const b = el('button', `bl-tk-state${on ? ' on' : ''}`); b.type = 'button'; b.setAttribute('aria-pressed', String(on));
+    b.append(el('span', `bl-pstate ps-${ps}`, PSTATE[ps]), el('span', 'num', String(n)));
+    if (!n && !on) b.classList.add('empty');
+    b.addEventListener('click', () => { f.pstates = on ? f.pstates.filter(x => x !== ps) : [...f.pstates, ps]; saveTk(); renderBacklog(); });
+    pchips.append(b);
+  }
+  const allP = el('button', 'bl-tk-all', f.pstates.length ? tr('All projects') : tr('Showing all projects')); allP.type = 'button'; allP.disabled = !f.pstates.length;
+  allP.addEventListener('click', () => { f.pstates = []; saveTk(); renderBacklog(); });
+  pchips.append(allP);
+  root.append(pchips);
+
   // State chips, every state with its count under the other filters; none picked = all.
   const chips = el('div', 'bl-tk-states'); chips.setAttribute('role', 'group'); chips.setAttribute('aria-label', tr('Filter by state'));
+  chips.append(el('span', 'bl-tk-rowcap', tr('Ticket')));
   for (const st of STATES) {
     const n = pre.filter(t => t.state === st).length;
     const on = f.states.includes(st);
@@ -2422,7 +2444,7 @@ function renderTicketsTab(root, all, projects) {
   pbar.append(el('span', 'bl-tk-count num', tr('{n} of {total} tickets', { n: shown.length, total: base.length })));
   chips.append(pbar);
   // Pages of TK_PER; any change of filter or sort goes back to page 1.
-  const sig = JSON.stringify([f.q, f.project, f.who, f.states, ui.tkSort]);
+  const sig = JSON.stringify([f.q, f.project, f.who, f.pstates, f.states, ui.tkSort]);
   if (sig !== ui.tkPageSig) { ui.tkPageSig = sig; ui.tkPage = 0; }
   const pages = Math.max(1, Math.ceil(shown.length / TK_PER));
   ui.tkPage = Math.min(ui.tkPage, pages - 1);
