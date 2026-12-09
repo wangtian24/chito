@@ -2420,7 +2420,7 @@ function renderTicketsTab(root, all, projects) {
     b.addEventListener('click', () => { f.pstates = on ? f.pstates.filter(x => x !== ps) : [...f.pstates, ps]; saveTk(); renderBacklog(); });
     pchips.append(b);
   }
-  const allP = el('button', 'bl-tk-all', f.pstates.length ? tr('All projects') : tr('Showing all projects')); allP.type = 'button'; allP.disabled = !f.pstates.length;
+  const allP = el('button', 'bl-tk-all', f.pstates.length ? tr('Any project status') : tr('Showing every project status')); allP.type = 'button'; allP.disabled = !f.pstates.length;
   allP.addEventListener('click', () => { f.pstates = []; saveTk(); renderBacklog(); });
   pchips.append(allP);
   root.append(pchips);
