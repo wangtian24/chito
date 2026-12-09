@@ -759,6 +759,7 @@ export default {
   "Search key, title, label or project": "搜索编号、标题、标签或项目",
   "Anyone": "任何人",
   "Filter by state": "按状态筛选",
+  "Project paused: its tickets wait until it resumes": "项目已暂停：工单等它恢复后再执行",
   "All states": "全部状态",
   "Showing all states": "显示全部状态",
   "Filter by project status": "按项目状态筛选",
