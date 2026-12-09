@@ -141,9 +141,8 @@
 
 /* the CoS's morning brief (public/brief.js): top of Overview and of the Org page */
 .brief { max-width: 900px; margin: 0 0 var(--space-lg); padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-rule-sheet);
-  border-left: 3px solid var(--color-accent); border-radius: var(--radius-box); background: var(--color-sheet); }
-.brief-old { border-left-color: var(--color-rule-2); }
-.brief-none { color: var(--color-muted); font: 400 13px/1.4 var(--font-body); border-left-color: var(--color-rule-2); }
+  border-radius: var(--radius-box); background: var(--color-sheet); }
+.brief-none { color: var(--color-muted); font: 400 13px/1.4 var(--font-body); }
 .brief-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-sm) var(--space-md); margin-bottom: var(--space-xs); }
 .brief-title { font: 700 15.5px/1.2 var(--font-display); letter-spacing: -0.015em; color: var(--color-ink); }
 .brief-day, .brief-slack { font: 500 12.5px var(--font-display); color: var(--color-muted); }
