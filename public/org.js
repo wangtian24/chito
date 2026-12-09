@@ -194,7 +194,19 @@ export function renderOrg(root, route, K) {
   main.append(head);
   mainSel = sel;
   if (route.tab === 'summary') { sumEl = buildSummary(K, chartRoute); main.append(sumEl); }
-  else main.append(chatPane(K, sel));
+  else { main.append(chatPane(K, sel)); focusChat(K, panes.get(sel)); }
+}
+
+// Put the cursor in the chat box when the page opens or another bot is picked, so you can type at once, and keep it
+// there across a re-render. Not on the board's timed refresh, not while you're typing in another field, and not on touch screens (it would pop the keyboard).
+function focusChat(K, p) {
+  if (!p?.ta) return;
+  if (K.ctx?.chatHadFocus) { if (document.activeElement !== p.ta) p.ta.focus({ preventScroll: true }); return; }   // a re-render took it away
+  if (K.ctx?.autoRefresh) return;
+  const a = document.activeElement;
+  if (a && a !== p.ta && a !== document.body && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  if (matchMedia?.('(pointer: coarse)').matches) return;
+  p.ta.focus({ preventScroll: true });
 }
 
 // ---- the chat pane: one persistent element per bot, re-attached on every board render so the draft, the scroll and the
@@ -215,7 +227,20 @@ function makePane(K, name) {
   const hname = el('b', 'org-pane-name', name), hst = el('span'), hsess = el('span', 'org-pane-sess');
   const term = el('button', 'btn', tr('Open in terminal')); term.type = 'button';
   term.addEventListener('click', () => openTerminal(p.K, name));
-  head.append(hname, hst, hsess, el('span', 'org-sp'), term);
+  // the session chain opens in a pop-up from the header
+  const chainBtn = el('button', 'org-chain-btn'); chainBtn.type = 'button'; chainBtn.hidden = true;
+  const dlg = el('dialog', 'org-chain-dlg');
+  const dlgHead = el('div', 'org-chain-dlg-head');
+  const dlgClose = el('button', 'btn', tr('Close')); dlgClose.type = 'button';
+  dlgClose.addEventListener('click', () => dlg.close());
+  dlgHead.append(el('b', null, tr('Session chain')), el('span', 'org-sp'), dlgClose);
+  const chain = el('div', 'org-chain');
+  dlg.append(dlgHead, chain);
+  dlg.addEventListener('keydown', e => e.stopPropagation());   // the board's keys stay out of the pop-up (Escape still closes it)
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // a click on the backdrop
+  chainBtn.addEventListener('click', () => { if (!dlg.open) dlg.showModal(); });
+  chain.addEventListener('click', e => { if (e.target.closest('a')) dlg.close(); });   // a session link leaves the page
+  head.append(hname, hst, hsess, chainBtn, el('span', 'org-sp'), term, dlg);
   const convo = el('div', 'org-convo');
   const thread = el('div', 'org-thread'); thread.dataset.tools = 'count'; thread.dataset.work = 'hide';
   const echo = el('div', 'org-thread org-echo');   // what you just sent, until the session's transcript has it
@@ -260,9 +285,8 @@ function makePane(K, name) {
       p.at = 0; p.load(); kickBots(p.K);
     } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) { ta.value = text; fit(); } p.pending = p.pending.filter(x => x !== mine); p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
   });
-  const chain = el('details', 'org-chain');
-  box.append(head, convo, msgs, err, state, form, chain);
-  p.el = box;
+  box.append(head, convo, msgs, err, state, form);
+  p.el = box; p.ta = ta;
 
   // what you sent, shown at once; each one goes when the transcript (or, for a terminal, the queued list) has it
   p.drawEcho = () => {
@@ -314,7 +338,7 @@ function makePane(K, name) {
     err.textContent = b.error ? tr('Last send failed: {error}', { error: b.error.text }) : '';
     state.textContent = b.status === 'thinking' ? (s ? tr('{name} is thinking… the reply appears above.', { name }) : tr('{name} is starting its first session…', { name }))
       : b.status === 'terminal' ? tr('Open in a terminal: messages are queued to it (or typed in when it is idle).') : '';
-    renderChain(chain, d.chain, p);
+    renderChain(chain, chainBtn, d.chain, p);
     if (p.data && wasThinking !== (b.status === 'thinking')) kickBots(p.K);
     clearTimeout(p.timer);
     if (p.el.isConnected) p.timer = setTimeout(() => { if (p.el.isConnected && !document.hidden) p.load(); else p.timer = setTimeout(p.load, 3000); },
@@ -344,14 +368,14 @@ function renderMsgs(box, list, p) {
 }
 
 // The session chain, newest first: each session's dates, size and the handoff note it ended with.
-function renderChain(box, chain, p) {
+function renderChain(box, btn, chain, p) {
   const sig = JSON.stringify(chain);
   if (sig === p.chainSig) return;
   p.chainSig = sig;
-  const open = box.open;
+  btn.hidden = false;
+  btn.textContent = trp(chain.length, 'Session chain: {n} session', 'Session chain: {n} sessions');
+  btn.title = tr('Show the session chain with its handoff notes');
   box.textContent = '';
-  box.append(el('summary', null, trp(chain.length, 'Session chain: {n} session', 'Session chain: {n} sessions')));
-  box.open = open;
   if (!chain.length) { box.append(el('div', 'muted', tr('No sessions yet.'))); return; }
   for (const s of chain) {
     const r = el('div', `org-link${s.ended ? '' : ' cur'}`);

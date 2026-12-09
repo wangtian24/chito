@@ -1247,6 +1247,8 @@ export default {
   "Open in a terminal: messages are queued to it (or typed in when it is idle).": "已在终端中打开：消息会排队给它（空闲时直接输入）。",
   "Session chain: {n} session": "会话链：{n} 个会话",
   "Session chain: {n} sessions": "会话链：{n} 个会话",
+  "Session chain": "会话链",
+  "Show the session chain with its handoff notes": "查看会话链及其交接说明",
   "No sessions yet.": "还没有会话。",
   "current": "当前",
   "{n}k tokens": "{n}k tokens",
