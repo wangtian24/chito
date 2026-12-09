@@ -397,6 +397,8 @@ export function headSection(K, teamKey, headName) {
   if (!headName) { s.append(el('div', 'prs-empty', tr('No head yet: bot add NAME --role head --team {key}', { key: teamKey }))); return s; }
   h.append(' ', K.linkTo(el('a', 'bl-h2-count', tr('{name} on the Org page →', { name: headName })), orgPath(headName)));
   s.append(chatPane(K, headName));
+  const ta = panes.get(headName)?.ta;
+  if (K.ctx?.chatHadFocus && ta) setTimeout(() => ta.focus({ preventScroll: true }), 0);   // a re-render took the cursor out of the empty box: put it back
   return s;
 }
 export function headOf(K, teamKey) {

@@ -2660,6 +2660,7 @@ export function initBacklog(c) {
 function midEdit() {
   const a = document.activeElement;
   // the Org chat box is focused on its own when the page opens, so it holds re-renders only once it has a draft
+  if (document.querySelector('.org-chain-dlg[open]')) return true;   // a re-render would drop the session-chain pop-up out of its modal layer
   return a?.id === 'blq' || a?.id === 'bltq' || !!a?.closest?.('.bl-approve-notes, .bl-ho-reply, .tm-memo-in') || !!(a?.matches?.('.org-chat-in') && a.value);
 }
 export function startBacklogPolling() {
