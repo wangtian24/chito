@@ -104,8 +104,8 @@ class BriefTest(unittest.TestCase):
     def test_brief_guards(self):
         r = self.bot("brief", "Mine", env={"BL_BOT": "growth"}, ok=False)
         self.assertIn("only the Chief of Staff", r.stderr)
-        r = self.bot("brief", "\n".join(f"line {i}" for i in range(30)), env={"BL_BOT": "cos"}, ok=False)
-        self.assertIn("keep it to 18 lines", r.stderr)
+        r = self.bot("brief", "\n".join(f"line {i}" for i in range(33)), env={"BL_BOT": "cos"}, ok=False)
+        self.assertIn("keep it to 32 non-blank lines", r.stderr)
         r = self.bot("brief", "--now", env={"BL_BOT": "cos"}, ok=False)
         self.assertIn("daemon's or the owner's", r.stderr)
         self.assertIn("(no brief yet)", self.bot("brief", "show"))

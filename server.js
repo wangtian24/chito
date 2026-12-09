@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
-import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, inboxAnswer, botOfSession } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, inboxAnswer, botOfSession, projectKeys } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
@@ -124,6 +124,7 @@ const STATIC = {
   '/teams.css': ['public/teams.css', 'text/css'],
   '/org.js': ['public/org.js', 'text/javascript'],
   '/brief.js': ['public/brief.js', 'text/javascript'],
+  '/linkify.js': ['public/linkify.js', 'text/javascript'],
   '/org.css': ['public/org.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],
@@ -387,7 +388,7 @@ function openInTerminal(cmd) {
 }
 
 const BOT_DEPS = {
-  run: blRun, liveSessions, liveTty, getMeta, loadTranscript, sessionMessages, inboxUnread, inboxAnswer, teamsList: () => teamsList(blRun),
+  run: blRun, liveSessions, liveTty, getMeta, loadTranscript, sessionMessages, inboxUnread, inboxAnswer, teamsList: () => teamsList(blRun), projectKeys,
   bgRuns, startBackground, focusExisting, openInTerminal, bgEnv, bl: BL, send, readBody,
   blEnv: Object.fromEntries(['BL_HOME', 'BL_DB', 'BL_CLAUDE_BIN', 'BL_CLAUDE_PROJECTS'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
 };

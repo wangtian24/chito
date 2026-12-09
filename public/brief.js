@@ -1,7 +1,9 @@
 // The Chief of Staff's morning brief (CHITO-BOTS-16, backlog/bin/brief.py): at the top of the Overview tab and of the
 // Org page. Data: GET /api/bots/brief (lib/bots.js), refreshed every minute while shown. The CoS writes it in Slack's
-// style (*bold*), so single-star bold is turned into Markdown bold before rendering.
+// style (*bold*), so single-star bold is turned into Markdown bold before rendering, and every ticket key (shorthand
+// "-9" spelled out), PR and arti page becomes a link (public/linkify.js; ticket links open in the app).
 import { t as tr } from '/i18n.js';
+import { mdLinkify } from '/linkify.js';
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const st = { text: '', value: null, at: 0, loading: null };
@@ -44,7 +46,8 @@ export function briefSection({ md, linkTo, rerender, empty = false } = {}) {
   const who = el('a', 'brief-who', tr('Chief of Staff'));
   who.href = `/org/${encodeURIComponent(b.bot)}`;
   head.append(linkTo ? linkTo(who, `/org/${encodeURIComponent(b.bot)}`) : who);
-  const body = md ? md(slackBold(b.body)) : el('div', 'md', b.body);
+  const body = md ? md(mdLinkify(slackBold(b.body), { projects: st.value.projects })) : el('div', 'md', b.body);
+  if (linkTo) body.querySelectorAll('a[href^="/"]:not([href^="//"])').forEach(a => linkTo(a, a.getAttribute('href')));
   body.classList.add('brief-body');
   box.append(head, body);
   return box;
