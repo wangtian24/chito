@@ -353,7 +353,7 @@ test('tickets filed from an order get bl go, so a paused project does not hold t
 
 // CHITO-25: a deploy gets its own bold line with an emoji in the order's thread.
 test('deploys: live posts 🚀 once, a failed deploy ⚠️ once, a rollback ↩️; the first pass only seeds', async () => {
-  const now = (Date.now() / 1000).toFixed(6);
+  const now = (Date.now() / 1000 - 1).toFixed(6);   // an order from before this existed
   const st = { orders: { [now]: { ts: now, channel: 'C1', tickets: ['MC-A-1', 'MC-A-2', 'MC-A-3'], states: { 'MC-A-1': 'done', 'MC-A-2': 'done', 'MC-A-3': 'in_progress' } } } };
   const posts = [];
   const post = async (o, text) => { posts.push(text); };
@@ -364,7 +364,7 @@ test('deploys: live posts 🚀 once, a failed deploy ⚠️ once, a rollback ↩
 
   // First pass ever: MC-A-1 is already live, so it is recorded without a post.
   assert.equal(await wo.deployPass(st, { post, states, live }), 0);
-  assert.equal(posts.length, 0); assert.deepEqual(o.deploy, { 'MC-A-1': { live: 'prod/2026-12-09.1' } });
+  assert.equal(posts.length, 0); assert.deepEqual(o.deploy, { 'MC-A-1': { live: 'prod/2026-12-09.1', sha: 'aaaaaaa1111' } });
 
   // A failed deploy that tried to ship MC-A-2: one ⚠️ line, not repeated.
   L = { ...L, failed: { id: '20261209T200011Z-chito', sha: 'bbbbbbb2222', keys: new Set(['MC-A-2', 'MC-A-3']) } };
@@ -393,6 +393,28 @@ test('deploys: live posts 🚀 once, a failed deploy ⚠️ once, a rollback ↩
 
   // A failed post is tried again on the next pass.
   L = { sha: 'fffffff', tag: 'prod/x', keys: new Set(), failed: null };
-  await assert.rejects(wo.deployPass(st, { post: async () => { throw new Error('ratelimited'); }, states, live }));
+  assert.equal(await wo.deployPass(st, { post: async () => { throw new Error('ratelimited'); }, states, live }), 0);
   assert.equal(await wo.deployPass(st, { post, states, live }), 2);
+});
+
+test('deploys: a new order posts at once; a key out of the log window is no rollback; one broken thread blocks no other', async () => {
+  const st = { deploySince: Date.now() - 60e3, orders: {} };
+  const mk = (ts, key) => (st.orders[ts] = { ts, channel: 'C1', tickets: [key], states: { [key]: 'done' } });
+  const a = mk((Date.now() / 1000 - 10).toFixed(6), 'MC-B-1'), b = mk((Date.now() / 1000 - 5).toFixed(6), 'MC-B-2');
+  const posts = [];
+  const post = async (o, text) => { if (o === a && !a.ok) throw new Error('not_in_channel'); posts.push([o.ts, text]); };
+  const states = async keys => Object.fromEntries(keys.map(k => [k, { title: k, project: 'MC-B' }]));
+  let L = { sha: 's1', tag: 'prod/1', keys: new Set(['MC-B-1', 'MC-B-2']), failed: null, contains: async () => true };
+  assert.equal(await wo.deployPass(st, { post, states, live: async () => L }), 1);   // b posts though a throws
+  assert.equal(posts[0][0], b.ts); assert.match(posts[0][1], /^\*🚀 Deployed to mapcouch\.com\*/);
+  a.ok = true;
+  assert.equal(await wo.deployPass(st, { post, states, live: async () => L }), 1);
+  assert.equal(posts[1][0], a.ts);
+  // The keys fell out of the log window but their commit is still in production: nothing to say.
+  L = { ...L, sha: 's2', keys: new Set() };
+  assert.equal(await wo.deployPass(st, { post, states, live: async () => L }), 0);
+  // Really rolled back: the recorded commit is no longer in production.
+  L = { ...L, contains: async c => c !== 's1' };
+  assert.equal(await wo.deployPass(st, { post, states, live: async () => L }), 2);
+  assert.match(posts.at(-1)[1], /^\*↩️ Rolled back\*/);
 });
