@@ -335,3 +335,18 @@ test('recentOrders: same person, before this one, within 48h, at most 5, newest 
   assert.deepEqual(wo.parseTriage('```json\n{"tickets":[],"follows":"123.456"}\n```').follows, '123.456');
   assert.equal(wo.parseTriage('```json\n{"tickets":[],"follows":"nope"}\n```').follows, undefined);
 });
+
+test('tickets filed from an order get bl go, so a paused project does not hold them', async () => {
+  const slack = fakeSlack();
+  const went = [];
+  const ts = later(40);
+  slack.top.push({ ts, user: ME, text: 'add a random look mode' });
+  await wo.tick({
+    slack,
+    states: async keys => Object.fromEntries(keys.filter(k => k !== 'MC-STYLE-404').map(k => [k, { state: 'todo', title: 't', project: 'MC-STYLE' }])),
+    go: async keys => { went.push(...keys); },
+    triage: async () => ({ tickets: [{ key: 'MC-STYLE-87' }, { key: 'MC-STYLE-86', action: 'commented' }, { key: 'MC-STYLE-404' }, { key: 'MC-STYLE-5', action: 'started' }, { key: 'MC-STYLE-6', action: 'updated' }], notes: [], links: [], summary: 'Filed.' }),
+  });
+  assert.deepEqual(went, ['MC-STYLE-87', 'MC-STYLE-5']);   // not commented/updated ones, not the unknown key
+  assert.match(wo.triagePrompt({ text: 'x', thread: '', tickets: [], settings: {}, author: ME }), /bl go/);
+});
