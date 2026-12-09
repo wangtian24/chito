@@ -16,6 +16,7 @@ fs.writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node
 const fs = require('fs');
 const q = process.argv.find(a => a.startsWith('query='));
 fs.appendFileSync(process.env.FAKE_GH_LOG, 'call\\n');
+if (process.env.FAKE_GH_FAIL) { process.stderr.write('gh: not logged in'); process.exit(1); }
 const data = {};
 for (const m of q.matchAll(/(p\\d+): repository\\(owner: "[^"]+", name: "[^"]+"\\) \\{ pullRequest\\(number: (\\d+)\\)/g))
   data[m[1]] = { pullRequest: { title: (process.env.FAKE_GH_TITLE || 'PR ') + m[2], state: 'MERGED', isDraft: false, url: 'u' + m[2] } };
@@ -24,7 +25,7 @@ setTimeout(() => process.stdout.write(JSON.stringify({ data })), +process.env.FA
 
 const lib = path.resolve('lib/github.js');
 // Run prStates in a fresh node process (a "restart") and report timing, states and gh calls made.
-function run({ n, cacheDir, sleep = 0, title, force = false, waitAfter = 0 }) {
+function run({ n, cacheDir, sleep = 0, title, force = false, waitAfter = 0, fail = false }) {
   const log = path.join(dir, `log-${Math.random()}`);
   fs.writeFileSync(log, '');
   const script = `
@@ -35,11 +36,11 @@ function run({ n, cacheDir, sleep = 0, title, force = false, waitAfter = 0 }) {
     const ms = Date.now() - t;
     await new Promise(r => setTimeout(r, ${waitAfter}));
     const v = [...states.values()];
-    console.log(JSON.stringify({ ms, ok: v.filter(s => s.data).length, loading: v.filter(s => s.error === 'loading').length, title: v[0]?.data?.title }));
+    console.log(JSON.stringify({ ms, error: [...states.values()][0]?.error, ok: v.filter(s => s.data).length, loading: v.filter(s => s.error === 'loading').length, title: v[0]?.data?.title }));
     await new Promise(r => setTimeout(r, 2500)); // let the debounced cache write land
   `;
   return new Promise((resolve, reject) => execFile(process.execPath, ['--input-type=module', '-e', script], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CHITO_CACHE_DIR: cacheDir, FAKE_GH_LOG: log, FAKE_GH_SLEEP: String(sleep), FAKE_GH_TITLE: title || '' },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CHITO_CACHE_DIR: cacheDir, FAKE_GH_LOG: log, FAKE_GH_SLEEP: String(sleep), FAKE_GH_TITLE: title || '', ...(fail ? { FAKE_GH_FAIL: '1' } : {}) },
   }, (err, stdout, stderr) => err ? reject(new Error(stderr || err.message)) : resolve({ ...JSON.parse(stdout), calls: fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length })));
 }
 
@@ -82,4 +83,11 @@ test('stale states are served at once and refreshed behind; force waits for fres
   const forced = await run({ n: 3, cacheDir, sleep: 200, title: 'forced ', force: true });
   assert.equal(forced.title, 'forced 1');
   assert.equal(forced.calls, 1);
+});
+
+test('when gh fails the error is reported, not left as loading', async () => {
+  const r = await run({ n: 50, cacheDir: path.join(dir, 'c4'), fail: true });
+  assert.equal(r.ok, 0);
+  assert.equal(r.loading, 0);
+  assert.match(r.error, /not logged in/);
 });
