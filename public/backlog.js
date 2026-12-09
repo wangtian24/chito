@@ -2051,7 +2051,10 @@ function table(tks, all = false) {
   // The Tickets tab shows one page of the sorted rows (TK_PER per page).
   const pageRows = all ? rows.slice(ui.tkPage * TK_PER, (ui.tkPage + 1) * TK_PER) : rows;
   for (const t of pageRows) {
-    const r = el('tr', `bl-${t.state}${openKey === t.key ? ' sel' : ''}${needsCls(t)}`); r.dataset.key = t.key;
+    // On the Tickets tab, a paused project's tickets are dimmed (all but the state) and the project gets a pause mark.
+    const pausedProj = all && bl.data.projects.find(x => x.key === t.project)?.status === 'paused';
+    const r = el('tr', `bl-${t.state}${openKey === t.key ? ' sel' : ''}${needsCls(t)}${pausedProj ? ' bl-proj-paused' : ''}`); r.dataset.key = t.key;
+    if (pausedProj) r.title = tr('Project paused: its tickets wait until it resumes');
     r.addEventListener('click', e => { if (e.target.closest('a')) return; go(openPath(t)); });
     bl.rowOrder.push(t);
     // Cells are built by column id and laid out in the columns' order (so a tab can reorder or hide them).
@@ -2060,7 +2063,7 @@ function table(tks, all = false) {
     if (on('order')) td('c-order num', String(bl.order.get(t.key) - Math.min(...tks.map(x => bl.order.get(x.key))) + 1));
     const kl = linkTo(el('a', null, fin || all ? t.key : t.key.slice(t.project.length + 1)), openPath(t)); kl.title = t.key;
     td('c-key num', kl);
-    if (on('project')) { const pr = bl.data.projects.find(x => x.key === t.project); const pl = linkTo(el('a', 'bl-proj-cell'), projPath(t.project)); pl.textContent = pr?.name || t.project; pl.title = t.project; td('c-project', pl); }
+    if (on('project')) { const pr = bl.data.projects.find(x => x.key === t.project); const pl = linkTo(el('a', 'bl-proj-cell'), projPath(t.project)); pl.textContent = pr?.name || t.project; pl.title = t.project; if (pausedProj) pl.prepend(el('span', 'bl-paused-mark', '⏸ ')); td('c-project', pl); }
     const ttl = el('div', 'bl-tt');
     // A blocked ticket has nothing to open yet: its title is plain text.
     // The title links only to a session that is the ticket's own (its worker, briefing or handoff), never an orchestrator's.
