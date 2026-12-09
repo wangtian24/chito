@@ -1192,17 +1192,21 @@ function prPill(st) {
   return span;
 }
 
-let prsEtag = null;
+let prsEtag = null, prsRetry = null;
 async function loadPrs(force = false) {
+  clearTimeout(prsRetry);
   try {
     const r = await fetch(`/api/prs${force ? '?refresh=1' : ''}`, { cache: 'no-store', headers: prsEtag && state.prs && !force ? { 'if-none-match': prsEtag } : {} });
-    if (r.status === 304) return;   // nothing changed
+    // PRs chito hasn't seen before are still being fetched from GitHub: ask again soon rather than in a minute.
+    const retry = () => { if (!document.hidden && state.prs?.some(p => p.ghError === 'loading')) prsRetry = setTimeout(() => loadPrs(), 4000); };
+    if (r.status === 304) return retry();   // nothing changed
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     prsEtag = r.headers.get('etag');
     const j = await r.json();
     state.prs = j.prs;
     state.github = j.github;
     state.prMap = new Map(j.prs.map(p => [p.url, p]));
+    retry();
   } catch (e) { state.github = { ok: false, error: e.message }; }
   updateArtCount();
   if (state.view === 'artifacts') renderBoard();
