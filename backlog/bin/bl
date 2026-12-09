@@ -310,10 +310,12 @@ ORDER BY t.priority, t.id
 """
 
 EXEC = "coalesce(json_extract(t.meta,'$.executor'), p.executor, 'session')"
+GO = "coalesce(json_extract(t.meta,'$.go'), 0) IN (1, 'true', '1')"
 MODE_SQL = {
     None: "",
     "session": f"AND p.status='executing' AND {EXEC}!='daemon'",
-    "daemon": f"AND p.status='executing' AND ({EXEC}='daemon' OR (:adopt AND p.executor='session' AND {{orphan}}))",
+    # A ticket with meta.go (`bl go KEY`: the owner's direct order) runs even while its project is paused.
+    "daemon": f"AND (p.status='executing' OR (p.status='paused' AND {GO})) AND ({EXEC}='daemon' OR (:adopt AND p.executor='session' AND {{orphan}}))",
     "auto1": "AND p.status='executing' AND p.executor='auto'",
     "adopt": f"AND p.status='executing' AND p.executor='session' AND {EXEC}!='daemon'",
 }
@@ -806,7 +808,13 @@ def cmd_project(a):
                "archive": "archived", "done": "done"}[a.action]
         with tx(c):
             set_project_status(c, a.key, new, " ".join(([a.name] if a.name else []) + a.fields))
-        msg = new
+            # A pause stops everything, `bl go` tickets too: their go flag is cleared (bl go them again to run one).
+            cleared = [r["key"] for r in c.execute("SELECT key FROM tickets WHERE project=? AND json_extract(meta,'$.go') IS NOT NULL",
+                                                   (a.key.upper(),)).fetchall()] if new != "executing" else []
+            for k in cleared:
+                c.execute("UPDATE tickets SET meta=json_remove(meta,'$.go'), updated=? WHERE key=?", (now(), k))
+                event(c, "go", k, body=f"go flag cleared: project {a.action}")
+        msg = new + (f" (go cleared on {', '.join(cleared)})" if cleared else "")
         if new in ("paused", "planning", "archived") and not getattr(a, "soft", False):
             n, rel = stop_project_work(c, a.key, f"project {a.action}d" if a.action != "plan" else "project back to planning")
             if n or rel:
@@ -1149,6 +1157,39 @@ def cmd_move(a):
             set_project_status(c, t["project"], "executing", f"{t['key']} reopened")
         finalize_projects(c)
     print(a.state)
+
+
+def cmd_go(a):
+    """`bl go KEY...`: run these tickets now even though their project is paused (the owner's direct order, a work order).
+    The daemon picks them like any ready ticket in an executing project; the project's other tickets stay paused.
+    `--off` takes the flag away again."""
+    c = connect()
+    out = []
+    with tx(c):
+        for k in a.keys:
+            t = ticket(c, k)
+            m = json.loads(t["meta"] or "{}")
+            if a.off:
+                m.pop("go", None)
+            else:
+                m["go"] = True
+            c.execute("UPDATE tickets SET meta=?, updated=? WHERE key=?", (json.dumps(m), now(), t["key"]))
+            event(c, "go", t["key"], body="go flag removed" if a.off else "go: runs even while the project is paused")
+            p = project_row(c, t["project"])
+            ex = m.get("executor") or p["executor"] or "session"
+            out.append({"key": t["key"], "go": not a.off, "state": t["state"], "project": t["project"], "project_status": p["status"],
+                        "executor": ex, "blocked": bool(open_blockers(c, t["key"]))})
+    if a.json:
+        print(json.dumps(out)); return
+    for o in out:
+        note = "" if a.off else (" (project executing: runs as usual)" if o["project_status"] == "executing" else
+                                 f" (project {o['project_status']}: start the project, go only overrides a pause)" if o["project_status"] != "paused" else
+                                 f" (executor {o['executor']}: go only works for daemon tickets; bl set the executor or start the project)" if o["executor"] != "daemon" else
+                                 " (project paused: runs anyway once its blockers finish)" if o["blocked"] else
+                                 " (project paused: runs anyway)")
+        if o["state"] in ("done", "canceled"):
+            note += f" (it is {o['state']}: bl reopen it to run again)"
+        print(f"{o['key']} {'go' if o['go'] else 'no go'} [{o['state']}]{note}")
 
 def cmd_set(a):
     c = connect()
@@ -3782,6 +3823,9 @@ def main():
     p.add_argument("action", nargs="?", default="status", choices=["status", "wait", "red", "green"])
     p.add_argument("--repo"); p.add_argument("--sha"); p.add_argument("--green-sha", dest="green_sha")
     p.add_argument("--suites"); p.add_argument("--ticket"); p.add_argument("--timeout", type=int, default=1800)
+
+    p = P("go", cmd_go, help="run these tickets now even though their project is paused (--off to undo)")
+    p.add_argument("keys", nargs="+"); p.add_argument("--off", action="store_true")
 
     # convenience aliases for states
     for st, alias in (("reopen", "todo"), ("cancel", "canceled"), ("approve", "done")):
