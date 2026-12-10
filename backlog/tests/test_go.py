@@ -76,22 +76,25 @@ c = g['connect'](); print([t['key'] for t in g['ready'](c, None, 'daemon:w1', No
         self.bl("project", "pause", "S")
         self.assertIn("go only works for daemon tickets", self.bl("go", "S-1").stdout)
 
-    def test_cos_operates_heads_do_not(self):
+    def test_every_bot_operates(self):
         import bots
         cos_a, cos_d = bots.tool_lists({"role": "cos"})
         head_a, head_d = bots.tool_lists({"role": "head"})
-        for t in ("Bash(bl go:*)", "Bash(bl project:*)", "Bash(bl reopen:*)", "Bash(curl -s localhost:8791/:*)", "WebSearch", "Read"):
-            self.assertIn(t, cos_a)
-            self.assertNotIn(t, head_a)
-        self.assertNotIn("Bash(curl:*)", cos_a)
-        self.assertNotIn("Bash(git log:*)", cos_a)
-        self.assertNotIn("Bash(bl daemon:*)", cos_d)   # a deny would beat the narrower allows below
-        self.assertNotIn("Bash(bl daemon:*)", cos_a)
-        self.assertIn("Bash(bl daemon:*)", head_d)
-        self.assertIn("Bash(bl daemon status:*)", cos_a)
-        for t in ("Write", "Edit", "Bash(git push:*)", "Bash(gh pr merge:*)"):
-            self.assertIn(t, cos_d)   # the CoS still never builds
-
+        for a, d in ((cos_a, cos_d), (head_a, head_d)):
+            for t in ("Bash(bl go:*)", "Bash(bl project:*)", "Bash(bl reopen:*)", "Bash(curl -s localhost:8791/:*)",
+                      "Bash(mc-prod:*)", "WebSearch", "Read", "Bash(bl daemon status:*)"):
+                self.assertIn(t, a)
+            self.assertNotIn("Bash(curl:*)", a)
+            self.assertNotIn("Bash(git log:*)", a)
+            self.assertNotIn("Bash(ssh:*)", a)
+            self.assertNotIn("Bash(bl daemon:*)", d)   # a deny would beat the narrower allows
+            self.assertNotIn("Bash(bl daemon:*)", a)
+            for t in ("Write", "Edit", "Bash(git push:*)", "Bash(gh pr merge:*)"):
+                self.assertIn(t, d)   # bots still never build
+        self.assertIn("Bash(bl daemon pause:*)", cos_a)
+        self.assertNotIn("Bash(bl daemon pause:*)", head_a)   # the whole daemon is the CoS's to pause
+        self.assertIn("mc-prod sql", "\n".join(bots.duties({"role": "head"})))
+        self.assertIn("mc-prod sql", "\n".join(bots.duties({"role": "cos"})))
 
 if __name__ == "__main__":
     unittest.main()
