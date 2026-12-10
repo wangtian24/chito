@@ -718,7 +718,6 @@ body:not(.has-session) .topbar { display: none; }
   font: 500 14px/1 var(--font-display); color: var(--color-muted);
 }
 .view-tab .ic { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
-.app:not(.collapsed) .view-tab.sub { padding-left: calc(var(--space-sm) + 20px); font-size: 13.5px; }
 .view-tab:hover { color: var(--color-ink); background: var(--color-paper-2); }
 .view-tab[aria-current="page"] { background: var(--color-sheet); color: var(--color-ink); box-shadow: var(--shadow-raised); }
 .view-tab[aria-current="page"] .ic { color: var(--color-accent-text); }
@@ -1966,3 +1965,5 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .bl-run-icon.armed { padding: 0 10px; color: var(--bl-amber); border-color: var(--bl-amber); }
 .bl-proj-setup { margin: 0 0 var(--space-md); }
 .bl-proj-setup .bl-archive { margin-left: auto; }
+/* sidebar: Projects / Deployment / Org, a divider, then Sessions / Schedules / Artifacts */
+.views-div { border: 0; border-top: 1px solid var(--color-rule-2); margin: var(--space-xs) var(--space-sm); }
