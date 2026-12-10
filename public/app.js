@@ -1376,7 +1376,8 @@ $('#board-refresh').addEventListener('click', async () => { toast(t('Refreshing 
 document.querySelectorAll('.views .view-tab').forEach(t => t.addEventListener('click', e => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   e.preventDefault();
-  const path = t.dataset.path || { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
+  const path = t.dataset.path?.split(' ')[0] ||   // data-path may list several prefixes (Org: /org /teams); the first is where it goes
+    { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
   if (t.dataset.view === 'schedules') resetSchedules();
   if (location.pathname !== path) history.pushState({}, '', path);
   route();
