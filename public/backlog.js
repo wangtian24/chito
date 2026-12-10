@@ -687,7 +687,6 @@ function lifecycleButtons(p, compact) {
     const lab = el('span', 'bl-cap', tr('Orchestration')); box.append(lab, seg);
     const harness = setting(p.key, 'harness', 'claude');
     box.append(workerPicker(p.key, 'project-worker', harness, setting(p.key, 'model', harness === 'claude' ? 'opus' : '')));
-    box.append(actBtn(tr('Archive'), 'project-archive', p.key, null, { confirm: true }));
   }
   return box;
 }
@@ -1777,20 +1776,13 @@ function renderProject(root, p) {
   back.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
   back.append(tr('All projects'));
   root.append(back);
-  const sub = [];
-  if (p.repo) sub.push(el('span', 'num', p.repo.replace(/^\/Users\/[^/]+/, '~')));
-  sub.push(el('span', null, tr('review {policy}', { policy: setting(p.key, 'review', 'ask') })), parallelControl(p));
-  if (p.doc_slug) {
-    const base = bl.data.artiBase;
-    if (base) { const a = el('a', null, tr('doc: {slug}', { slug: p.doc_slug })); a.href = `${base.replace(/\/$/, '')}/s/${encodeURIComponent(p.doc_slug)}`; a.target = '_blank'; a.rel = 'noopener'; sub.push(a); }
-    else sub.push(el('span', null, tr('doc: {slug}', { slug: p.doc_slug })));
-  }
-  const subWrap = [factRow('', ...sub)];
-  const right = headRight(runBadge(p));
-  const hd = head(`${p.name}`, subWrap, right);
+  const ptab = projTab();
+  const hd = head(`${p.name}`, null, headRight(runBadge(p)));
   const h1 = hd.querySelector('h1'); h1.textContent = '';
   h1.append(nameEditor(p), evergreenToggle(p));
   root.append(hd);
+  root.append(projTabBar(ptab));
+  if (ptab === 'details') { renderProjectDetails(root, p, tks); return; }
   const ctl = el('div', 'bl-proj-ctl'); ctl.append(projState(p), lifecycleButtons(p, false));
   root.append(ctl);
   const exl = execLine(p, false); if (exl) root.append(exl);
@@ -1801,8 +1793,6 @@ function renderProject(root, p) {
     q.append(actBtn(tr('Retry now'), 'quota-clear', p.quota.scope === 'project' ? p.key : null, null, { title: tr('Clear the pause; the next claims try again') }));
     root.append(q);
   }
-  const boxes = el('div', 'bl-proj-boxes'); boxes.append(instructionsBox(p), projectArea(p));
-  root.append(boxes);
   if (tks.some(t => t.state === 'in_progress')) root.append(el('h2', 'bl-h2', tr('In flight')), inFlight(tks));
 
   const stats = el('div', 'bl-stats');
@@ -1844,12 +1834,6 @@ function renderProject(root, p) {
     root.append(rsec);
   }
   else if (ui.milestone) ui.milestone = null;
-  // The graph collapses; the choice is remembered for every project.
-  const gsec = el('details', 'bl-sec'); gsec.open = store.get('graphOpen', true);
-  const gsum = el('summary'); gsum.append(el('h2', 'bl-h2', tr('Dependency graph')));
-  gsec.append(gsum, graph(tks));
-  gsec.addEventListener('toggle', () => store.set('graphOpen', gsec.open));
-  root.append(gsec);
   const msOk = t => !ui.milestone || (ui.milestone === '-' ? !t.milestone && !t.meta?.showcase_for : t.milestone === ui.milestone);
   const th = el('h2', 'bl-h2', tr('Tickets'));
   if (ui.milestone) { const x = el('button', 'chip on', `${ui.milestone === '-' ? tr('No milestone') : ui.milestone} ×`); x.addEventListener('click', () => { ui.milestone = null; renderBacklog(); }); th.append(' ', x); }
@@ -1859,6 +1843,56 @@ function renderProject(root, p) {
     n: rows.length, open: rows.filter(t => !['done', 'canceled'].includes(t.state)).length,
     wip: rows.filter(t => t.state === 'in_progress').length })));
   root.append(th, controls(), table(rows));
+}
+
+
+// Project page tabs: Overview (what's running, the roadmap, the tickets) and Details (settings, standing
+// instructions, project area, the dependency graph). The tab lives only in ?ptab= (none = Overview), so Back,
+// Forward and old #report links always land on the tab their URL names.
+const PTABS = [['overview', tr('Overview')], ['details', tr('Details')]];
+function projTab() {
+  const q = new URLSearchParams(location.search).get('ptab');
+  return PTABS.some(([k]) => k === q) ? q : 'overview';
+}
+function setProjTab(k) {
+  const url = new URL(location.href);
+  if (k === 'overview') url.searchParams.delete('ptab'); else url.searchParams.set('ptab', k);
+  if (url.href !== location.href) history.pushState({}, '', url.pathname + url.search + url.hash);
+  renderBacklog();
+  $(`#bl-ptab-${k}`)?.focus();
+}
+function projTabBar(cur) {
+  const bar = el('div', 'tabs bl-tabs'); bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', tr('Project views'));
+  for (const [k, label] of PTABS) {
+    const b = el('button', 'tab', label); b.type = 'button'; b.id = `bl-ptab-${k}`;
+    b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === cur)); b.tabIndex = k === cur ? 0 : -1;
+    b.addEventListener('click', () => { if (k !== cur) setProjTab(k); });
+    b.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); e.stopPropagation();
+      const i = PTABS.findIndex(([x]) => x === k), j = (i + (e.key === 'ArrowRight' ? 1 : PTABS.length - 1)) % PTABS.length;
+      setProjTab(PTABS[j][0]);
+    });
+    bar.append(b);
+  }
+  return bar;
+}
+function renderProjectDetails(root, p, tks) {
+  const sub = [];
+  if (p.repo) sub.push(el('span', 'num', p.repo.replace(/^\/Users\/[^/]+/, '~')));
+  sub.push(el('span', null, tr('review {policy}', { policy: setting(p.key, 'review', 'ask') })), parallelControl(p));
+  if (p.doc_slug) {
+    const base = bl.data.artiBase;
+    if (base) { const a = el('a', null, tr('doc: {slug}', { slug: p.doc_slug })); a.href = `${base.replace(/\/$/, '')}/s/${encodeURIComponent(p.doc_slug)}`; a.target = '_blank'; a.rel = 'noopener'; sub.push(a); }
+    else sub.push(el('span', null, tr('doc: {slug}', { slug: p.doc_slug })));
+  }
+  const facts = el('div', 'bl-proj-facts'); facts.append(factRow('', ...sub));
+  if (p.status !== 'archived') { const ctl = el('div', 'bl-ctl'); ctl.append(actBtn(tr('Archive'), 'project-archive', p.key, null, { confirm: true })); facts.append(ctl); }
+  root.append(facts);
+  const boxes = el('div', 'bl-proj-boxes'); boxes.append(instructionsBox(p), projectArea(p));
+  root.append(boxes);
+  root.append(el('h2', 'bl-h2', tr('Dependency graph')), graph(tks));
+  table(visibleTickets(tks).filter(t => matches(t)));   // not shown: fills bl.rowOrder so ← → in a drawer opened from the graph still step through tickets
 }
 
 function graph(tks, big = false) {
@@ -2503,7 +2537,7 @@ function closeBtn() {
 
 export function closeDrawer() {
   const r = parseBacklogPath(location.pathname);
-  if (r?.ticket) { go(projPath(r.project)); return true; }
+  if (r?.ticket) { const pt = new URLSearchParams(location.search).get('ptab'); go(projPath(r.project) + (pt ? `?ptab=${encodeURIComponent(pt)}` : '')); return true; }
   if (r && queryTicket()) { const u = new URL(location.href); u.searchParams.delete('ticket'); go(u.pathname + u.search); return true; }
   if (queryTicket()) { const u = new URL(location.href); u.searchParams.delete('ticket'); history.pushState({}, '', u.pathname + u.search); renderDrawer(null); return true; }
   return false;
