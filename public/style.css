@@ -838,7 +838,7 @@ body:not(.has-session) .topbar { display: none; }
 .bl-back:hover { color: var(--color-ink); }
 .bl-d-sched { display: inline-block; margin: var(--space-md) 0 var(--space-xs); font: 500 13.5px var(--font-display); color: var(--color-accent-text); }
 .bl-head-right { display: flex; align-items: center; gap: var(--space-md); }
-.board-head p a { color: var(--color-ink-2); text-decoration-color: var(--color-accent); text-underline-offset: .15em; }
+.board-head p a, .bl-proj-facts a { color: var(--color-ink-2); text-decoration-color: var(--color-accent); text-underline-offset: .15em; }
 .bl-run { display: inline-flex; align-items: center; font: 600 12.5px var(--font-display); color: var(--color-accent-text); }
 .bl-h2 { margin: var(--space-xl) 0 var(--space-sm); font: 600 15px/1.2 var(--font-display); color: var(--color-ink); letter-spacing: -0.01em; }
 .bl-stats { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-bottom: var(--space-md); }
@@ -1953,3 +1953,5 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .dm-work .wo-chip b { white-space: nowrap; flex-shrink: 0; }
 .settings .opt-row { grid-template-columns: 220px 1fr; }
 .fx-gauge .bl-cog { position: absolute; top: 6px; right: 6px; }
+/* Project page Details tab: repo / review / parallel / doc facts with Archive at the end */
+.bl-proj-facts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin: 0 0 var(--space-md); }

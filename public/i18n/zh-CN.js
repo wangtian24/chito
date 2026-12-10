@@ -445,6 +445,7 @@ export default {
   "Overview": "总览",
   "Projects": "项目",
   "Projects views": "项目视图",
+  "Project views": "项目页视图",
   "Open projects": "进行中的项目",
   "Worker model": "执行者使用的模型",
   "Executor: {who}": "执行方：{who}",
