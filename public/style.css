@@ -937,11 +937,19 @@ body:not(.has-session) .topbar { display: none; }
 .bl-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(520px, 92%); z-index: 30; overflow-y: auto; background: var(--color-sheet); border-left: var(--bar-w) solid var(--head-bar); box-shadow: var(--shadow-float); padding: var(--space-lg) var(--space-xl) var(--space-2xl); }
 .bl-drawer[hidden] { display: none; }
 /* Default: the ticket opens as a centered pop-up over the board; Settings > Appearance > Ticket panel puts it back on the side. */
-:root:not([data-panel="side"]) #bl-drawer { top: var(--space-xl); bottom: var(--space-xl); left: 0; right: 0; margin-inline: auto; width: min(1200px, calc(100% - 2 * var(--space-xl))); border: 1px solid var(--color-rule-sheet); border-top: var(--bar-w) solid var(--head-bar); border-radius: var(--radius-box); padding: var(--space-lg) var(--space-2xl) var(--space-2xl); }
+:root:not([data-panel="side"]) .main { --pop-w: min(1200px, calc(100% - 128px)); }
+:root:not([data-panel="side"]) #bl-drawer { top: var(--space-xl); bottom: var(--space-xl); left: 0; right: 0; margin-inline: auto; width: var(--pop-w); border: 1px solid var(--color-rule-sheet); border-top: var(--bar-w) solid var(--head-bar); border-radius: var(--radius-box); padding: var(--space-lg) var(--space-2xl) var(--space-2xl); }
 /* While a ticket is open, the board behind it steps back. The dim lets clicks through,
    so another row or node still opens its ticket and empty space still closes the drawer. */
 .main:has(> .bl-drawer:not([hidden]))::after { content: ''; position: absolute; inset: 0; z-index: 29; background: var(--color-scrim); opacity: .2; pointer-events: none; animation: bl-dim-in .15s ease-out; }
 @keyframes bl-dim-in { from { opacity: 0; } }
+:root:not([data-panel="side"]) .main:has(> #bl-drawer:not([hidden]))::after { opacity: .45; }
+/* The pop-up's side arrows step to the previous / next ticket, like ← →. */
+.btn.icon.bl-nav { display: none; }
+:root:not([data-panel="side"]) .main:has(> #bl-drawer:not([hidden])) > .bl-nav { display: inline-flex; position: absolute; top: 50%; z-index: 31; width: 40px; height: 40px; transform: translateY(-50%); border-radius: 50%; background: var(--color-sheet); box-shadow: var(--shadow-float); }
+.bl-nav.prev { left: calc((100% - var(--pop-w)) / 2 - 52px); }
+.bl-nav.next { right: calc((100% - var(--pop-w)) / 2 - 52px); }
+.bl-nav:disabled { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { .main:has(> .bl-drawer:not([hidden]))::after { animation: none; } }
 .bl-d-top { display: flex; align-items: center; gap: var(--space-sm); }
 .bl-d-key { font-size: 12.5px; color: var(--color-muted); white-space: nowrap; text-decoration: none; }
