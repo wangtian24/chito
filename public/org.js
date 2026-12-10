@@ -101,12 +101,7 @@ function buildTree(K, route) {
       const b = k.b;
       const row = treeRow(K, { depth: 2, last, href: orgPath(b.name, route.tab), name: b.teamName || b.team || b.name, sub: b.name, status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name });
       row.append(el('div', 'org-tr-nums', tileText(b)));
-      if (!b.team) { tree.append(row); return; }
-      const wrap = el('div', 'org-tr-wrap');   // the team page link sits on the row, beside (not inside) its link
-      const team = K.linkTo(el('a', 'org-tr-team', tr('Team →')), `/teams/${encodeURIComponent(b.team)}`);
-      team.title = tr('Team page');
-      wrap.append(row, team);
-      tree.append(wrap);
+      tree.append(row);   // the team page link is in the head above the chat
     } else {
       const t = d.teams.find(x => x.key === k.key);
       tree.append(treeRow(K, { depth: 2, last, href: `/teams/${encodeURIComponent(k.key)}`, name: t?.name || k.key, sub: tr('no head'), empty: true }));
@@ -187,6 +182,7 @@ export function renderOrg(root, route, K) {
   if (!b) { main.append(el('div', 'prs-empty', d.error ? tr('Loading…') : tr('No bot {name}.', { name: sel }))); return; }
   const head = el('div', 'org-main-head');
   head.append(el('b', 'org-main-name', title(b)), el('span', 'num org-card-bot', b.name));
+  if (b.team) { const tl = K.linkTo(el('a', 'org-main-team', tr('Team page →')), `/teams/${encodeURIComponent(b.team)}`); head.append(tl); }
   const tabs = el('div', 'org-tabs');
   tabs.setAttribute('role', 'tablist');
   for (const [tab, label] of [['chat', tr('Chat')], ['summary', b.role === 'cos' ? tr('Team summary') : tr('Summary')]]) {
