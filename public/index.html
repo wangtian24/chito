@@ -19,6 +19,7 @@
       try { var v = JSON.parse(localStorage.getItem("chito.theme")); if (ok.indexOf(v) >= 0) t = v; } catch (e) {}
       document.documentElement.dataset.theme = t;
       try { var f = JSON.parse(localStorage.getItem("chito.font")); if (["inter", "plex", "figtree"].indexOf(f) >= 0) document.documentElement.dataset.font = f; } catch (e) {}
+      try { if (JSON.parse(localStorage.getItem("chito.ticketPanel")) === "side") document.documentElement.dataset.panel = "side"; } catch (e) {}
     })();
   </script>
   <link rel="stylesheet" href="/style.css">
@@ -223,6 +224,10 @@
         <div class="opt-row">
           <div class="opt-label"><b data-i18n>Font</b><span data-i18n>Preset keeps each look's own font</span></div>
           <div class="seg" role="radiogroup" id="font-switch" aria-label="Font" data-i18n-attr="aria-label"><button type="button" data-font="" data-i18n>Preset</button><button type="button" data-font="inter" style="font-family: Inter">Inter</button><button type="button" data-font="plex" style="font-family: 'IBM Plex Sans'">IBM Plex Sans</button><button type="button" data-font="figtree" style="font-family: Figtree">Figtree</button></div>
+        </div>
+        <div class="opt-row">
+          <div class="opt-label"><b data-i18n>Ticket panel</b><span data-i18n>Where a ticket or handoff opens</span></div>
+          <div class="seg" role="radiogroup" data-opt="panel" aria-label="Ticket panel" data-i18n-attr="aria-label"><button data-v="center" data-i18n>Center pop-up</button><button data-v="side" data-i18n>Side panel</button></div>
         </div>
         <p class="panel-note" data-i18n>Pick a preset: three light, three dark.</p>
         <div class="presets" id="presets" role="radiogroup" aria-label="Appearance preset" data-i18n-attr="aria-label"></div>
