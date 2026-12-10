@@ -936,6 +936,8 @@ body:not(.has-session) .topbar { display: none; }
 /* drawer */
 .bl-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(520px, 92%); z-index: 30; overflow-y: auto; background: var(--color-sheet); border-left: var(--bar-w) solid var(--head-bar); box-shadow: var(--shadow-float); padding: var(--space-lg) var(--space-xl) var(--space-2xl); }
 .bl-drawer[hidden] { display: none; }
+/* Default: the ticket opens as a centered pop-up over the board; Settings > Appearance > Ticket panel puts it back on the side. */
+:root:not([data-panel="side"]) #bl-drawer { top: var(--space-xl); bottom: var(--space-xl); left: 0; right: 0; margin-inline: auto; width: min(1200px, calc(100% - 2 * var(--space-xl))); border: 1px solid var(--color-rule-sheet); border-top: var(--bar-w) solid var(--head-bar); border-radius: var(--radius-box); padding: var(--space-lg) var(--space-2xl) var(--space-2xl); }
 /* While a ticket is open, the board behind it steps back. The dim lets clicks through,
    so another row or node still opens its ticket and empty space still closes the drawer. */
 .main:has(> .bl-drawer:not([hidden]))::after { content: ''; position: absolute; inset: 0; z-index: 29; background: var(--color-scrim); opacity: .2; pointer-events: none; animation: bl-dim-in .15s ease-out; }
@@ -1266,6 +1268,13 @@ html { scrollbar-color: var(--color-rule-2) transparent; }
 .bl-handoff.ph-preparing { border-color: var(--color-rule-2); background: var(--color-well); }
 .bl-handoff.ph-discussing { border-color: var(--bl-in_progress); background: color-mix(in oklch, var(--bl-in_progress-wash) 30%, var(--color-sheet)); }
 .bl-ho-head { display: flex; align-items: baseline; gap: var(--space-sm); }
+/* In the center pop-up a handoff reads in two columns: context on the left, what is asked of you on the right, kept in view. */
+@media (min-width: 1000px) {
+  :root:not([data-panel="side"]) .bl-ho-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 36%); column-gap: var(--space-xl); align-items: start; }
+  :root:not([data-panel="side"]) .bl-ho-split > .bl-ho-head { grid-column: 1 / -1; }
+  :root:not([data-panel="side"]) .bl-ho-split > .bl-ho-side { position: sticky; top: 0; max-height: calc(100dvh - 8rem); overflow-y: auto; padding-left: var(--space-xl); border-left: 1px solid var(--color-rule-sheet); }
+  :root:not([data-panel="side"]) .bl-ho-side > .bl-d-h:first-child, :root:not([data-panel="side"]) .bl-ho-side > .bl-ho-reply:first-child { margin-top: var(--space-sm); }
+}
 .bl-ho-head b { font: 600 14px var(--font-display); color: var(--color-ink); }
 .bl-ho-phase { font: 600 12px var(--font-body); color: var(--bl-failed); }
 .bl-ho-phase.ph-preparing { color: var(--color-muted); } .bl-ho-phase.ph-discussing { color: var(--bl-in_progress); }

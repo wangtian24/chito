@@ -1436,7 +1436,7 @@ function syncSettings() {
   document.querySelectorAll('#presets .preset').forEach(b => b.setAttribute('aria-checked', String(b.dataset.preset === cur)));
   const font = document.documentElement.dataset.font || '';
   document.querySelectorAll('#font-switch button').forEach(b => { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(b.dataset.font === font)); });
-  const val = { work: state.workMode, tools: state.toolMode, agents: state.showAgents ? 'show' : 'hide' };
+  const val = { work: state.workMode, tools: state.toolMode, agents: state.showAgents ? 'show' : 'hide', panel: document.documentElement.dataset.panel || 'center' };
   document.querySelectorAll('#settings .seg[data-opt]').forEach(seg => seg.querySelectorAll('button').forEach(b => {
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(b.dataset.v === val[seg.dataset.opt]));
@@ -1640,6 +1640,7 @@ document.querySelectorAll('#settings .seg').forEach(seg => seg.addEventListener(
   if (opt === 'work' && state.workMode !== v) toggleWork();
   if (opt === 'tools') setToolMode(v);
   if (opt === 'agents' && state.showAgents !== (v === 'show')) toggleAgents();
+  if (opt === 'panel') { if (v === 'side') document.documentElement.dataset.panel = 'side'; else delete document.documentElement.dataset.panel; store.set('ticketPanel', v); }
   syncSettings();
 }));
 $('#b-info').addEventListener('click', () => { if (!state.infoOpen) state.infoTab = 'general'; toggleInfo(); });

@@ -2853,6 +2853,8 @@ function handoffView(t) {
   box.append(head);
   if (!h.packet) { box.append(el('p', 'bl-d-empty', tr('The AI is compiling what was done, how to see it and what to test. You will be notified.'))); return box; }
   const pk = h.packet;
+  // Context on the left, what is asked of you on the right (side by side only in the center pop-up).
+  const main = el('div', 'bl-ho-main'), side = el('div', 'bl-ho-side');
   // Order: (TL;DR above the panel) → the doc and preview links → the content (pictures, summary, body, lists) → what is asked of you.
   // The packet's links, plus any arti doc named only in its text, so the handoff doc is always one click from the top.
   const linkList = (pk.links || []).map(x0 => typeof x0 === 'string' ? { url: (x0.match(/https?:\/\/[^\s)]+/) || [])[0], label: x0 } : x0).filter(x => x.url);
@@ -2867,29 +2869,29 @@ function handoffView(t) {
   if (linkList.length) {
     const l = el('div', 'bl-ho-links');
     for (const x of linkList) { const a = el('a', null, x.label || x.url); a.href = x.url; a.target = '_blank'; a.rel = 'noopener'; a.title = x.url; l.append(a); }
-    box.append(l);
+    main.append(l);
   }
   if (pk.see) {
     const see = el('div', 'bl-ho-see');
     if (pk.see.url) { const a = el('a', 'btn primary', tr('Open the preview')); a.href = pk.see.url; a.target = '_blank'; a.rel = 'noopener'; see.append(a, el('code', null, pk.see.url)); }
     if (pk.see.how) see.append(el('div', 'bl-ho-how', pk.see.how));
-    box.append(see);
+    main.append(see);
   }
   const strip = pics(pk.pics, 'bl-ho-pics');
-  if (strip) box.append(strip);
-  box.append(el('p', 'bl-ho-summary', pk.summary));
-  if (pk.body) box.append(Object.assign(md(pk.body), { className: 'md bl-ho-body' }));
-  if (pk.checklist?.length) box.append(el('h4', 'bl-d-h', pk.checklist_title || tr('Checklist')), tickList(`handoff.${t.key}.check`, pk.checklist.map(x => typeof x === 'string' ? { item: x } : x), x => [el('span', 'bl-ho-step', x.item), x.detail ? el('span', 'bl-ho-detail', x.detail) : null]));
+  if (strip) main.append(strip);
+  main.append(el('p', 'bl-ho-summary', pk.summary));
+  if (pk.body) main.append(Object.assign(md(pk.body), { className: 'md bl-ho-body' }));
+  if (pk.checklist?.length) main.append(el('h4', 'bl-d-h', pk.checklist_title || tr('Checklist')), tickList(`handoff.${t.key}.check`, pk.checklist.map(x => typeof x === 'string' ? { item: x } : x), x => [el('span', 'bl-ho-step', x.item), x.detail ? el('span', 'bl-ho-detail', x.detail) : null]));
   if (pk.done?.length) {
-    box.append(el('h4', 'bl-d-h', tr("What's done and new")));
+    main.append(el('h4', 'bl-d-h', tr("What's done and new")));
     const ol = el('ol', 'bl-ho-done');
     for (const d0 of pk.done) { const d = typeof d0 === 'string' ? { title: d0 } : d0; const li = el('li'); li.append(el('b', null, d.title)); if (d.ref) li.append(' ', el('span', 'num', d.ref)); if (d.what) li.append(el('div', null, d.what)); ol.append(li); }
-    box.append(ol);
+    main.append(ol);
   }
   if (pk.tests?.length) {
     const key = `handoff.${t.key}`;
     const ticked = store.get(key, []);
-    box.append(el('h4', 'bl-d-h', tr('What to test')));
+    main.append(el('h4', 'bl-d-h', tr('What to test')));
     const ul = el('ul', 'bl-ho-tests');
     pk.tests.forEach((x0, i) => {
       const x = typeof x0 === 'string' ? { step: x0 } : x0;
@@ -2902,21 +2904,21 @@ function handoffView(t) {
       li.append(cb, lab); if (cb.checked) li.classList.add('ticked');
       ul.append(li);
     });
-    box.append(ul);
+    main.append(ul);
   }
   if (pk.gaps?.length) {
-    box.append(el('h4', 'bl-d-h', tr('Known gaps')));
-    const ul = el('ul', 'bl-ho-gaps'); for (const g of pk.gaps) ul.append(el('li', null, g)); box.append(ul);
+    main.append(el('h4', 'bl-d-h', tr('Known gaps')));
+    const ul = el('ul', 'bl-ho-gaps'); for (const g of pk.gaps) ul.append(el('li', null, g)); main.append(ul);
   }
   if (pk.questions?.length) {
-    box.append(el('h4', 'bl-d-h', tr('Asked of you')));
-    const ol = el('ol', 'bl-ho-questions'); for (const q of pk.questions) ol.append(el('li', null, q)); box.append(ol);
+    side.append(el('h4', 'bl-d-h', tr('Asked of you')));
+    const ol = el('ol', 'bl-ho-questions'); for (const q of pk.questions) ol.append(el('li', null, q)); side.append(ol);
   }
   const asks = (pk.asks || []).map(a => typeof a === 'string' ? { q: a } : a);
   const sess = answerSession(bl.byKey.get(t.key) || t);
   if (asks.length && !(sess && t.state !== 'done')) {
-    box.append(el('h4', 'bl-d-h', tr('Asked of you')));
-    const ol = el('ol', 'bl-ho-questions'); for (const a of asks) ol.append(el('li', null, a.q)); box.append(ol);
+    side.append(el('h4', 'bl-d-h', tr('Asked of you')));
+    const ol = el('ol', 'bl-ho-questions'); for (const a of asks) ol.append(el('li', null, a.q)); side.append(ol);
   }
   if (sess && t.state !== 'done') {
     const form = el('form', 'bl-ho-reply');
@@ -2976,7 +2978,9 @@ function handoffView(t) {
       } catch (err) { ctx.toast(tr('Not sent: {error}', { error: err.message })); }
       send.disabled = false;
     });
-    box.append(form);
+    side.append(form);
   }
+  box.append(main);
+  if (side.childNodes.length) { box.append(side); box.classList.add('bl-ho-split'); }
   return box;
 }
