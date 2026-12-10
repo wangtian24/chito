@@ -956,13 +956,8 @@ function resultLine(t) {
     try { const x = new URL(u); label = /arti\./.test(x.host) ? tr('doc: {slug}', { slug: x.pathname.split('/')[2] || x.host }) : x.host.replace(/^www\./, ''); } catch { continue; }
     if (/^localhost|^127\./.test(label)) continue;
     const a = el('a', 'bl-res-link', label); a.href = u; a.target = '_blank'; a.rel = 'noopener'; a.title = u;
-    // Open the panel over the page as it is (no reload); modifier clicks still open the link in a new tab.
-  a.addEventListener('click', e => {
-    e.stopPropagation();
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-    e.preventDefault();
-    document.dispatchEvent(new CustomEvent('chito:settings', { detail: 'daemon' }));
-  });
+    // A link in a ticket row opens its page in a new tab; it doesn't also open the ticket.
+    a.addEventListener('click', e => e.stopPropagation());
     links.push(a);
     if (links.length >= 2) break;
   }
@@ -989,13 +984,8 @@ function prChips(t, max = 3) {
     a.title = `${pr.repo || ''} #${pr.number}${gh?.title ? ' · ' + gh.title : ''} · ${PR_STATE[st] || st.toLowerCase()}`;
     a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/></svg>';
     a.append(el('span', 'num', `#${pr.number}`));
-    // Open the panel over the page as it is (no reload); modifier clicks still open the link in a new tab.
-  a.addEventListener('click', e => {
-    e.stopPropagation();
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-    e.preventDefault();
-    document.dispatchEvent(new CustomEvent('chito:settings', { detail: 'daemon' }));
-  });
+    // A link in a ticket row opens its page in a new tab; it doesn't also open the ticket.
+    a.addEventListener('click', e => e.stopPropagation());
     out.push(a);
   }
   if ((t.prs || []).length > max) out.push(el('span', 'num bl-pr-more', `+${t.prs.length - max}`));
