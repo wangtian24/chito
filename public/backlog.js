@@ -892,9 +892,12 @@ function execLine(p, compact) {
   if (p.executor === 'daemon') {
     const d = bl.data.daemon;
     const n = (ex.workers || []).length;
+    const down = !d?.alive || !d?.enabled;
+    // On the project page In flight already lists the running work and the daemon's settings are in the side panel,
+    // so the line shows only when something is wrong (daemon down or paused, usage limit).
+    if (!compact && !down) return p.quota?.until ? box : null;
     box.append(el('span', null, !d?.alive ? tr('Daemon not running') : !d.enabled ? tr('Daemon paused') : n ? tr('{n} working', { n }) : tr('Idle')));
-    if (!compact) box.append(daemonCog());
-    if (!d?.alive || !d?.enabled) box.classList.add('warn');
+    if (down) box.classList.add('warn');
     return box;
   }
   if (ex.runs?.length) {
