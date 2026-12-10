@@ -68,25 +68,29 @@ ALLOWED_TOOLS = [f"Bash(bl {c}:*)" for c in ("show", "ls", "status", "area", "lo
 DISALLOWED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(bl run:*)", "Bash(bl daemon:*)", "Bash(bot start:*)", "Bash(bot open:*)", "Bash(bot roll:*)", "Bash(bot chat:*)", "Bash(bot wake:*)",
                     "Bash(bot outbox:*)", "Bash(bot set:*)", "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git commit:*)", "Bash(git branch:*)",
                     "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh workflow:*)"]
-# The Chief of Staff also operates (the owner, 2026-12-08: "it shall be able to operate chito and production, take tickets
-# and answer general questions"): start/pause projects, let single tickets run (`bl go`), retry/cancel/approve, run the
-# daemon, deploy and check production through chito's API, read code and logs, and look things up on the web.
-# Still no code edits, no git writes, no PR create/merge: workers build.
+# Every bot also operates (the owner, 2026-12-08 for the CoS, 2026-12-09 for all heads: "make sure they all have the
+# full ability to access our production, basically to do their job", instead of filing a ticket for a worker to read
+# prod): start/pause projects, let single tickets run (`bl go`), retry/cancel/approve, deploy and check production
+# through chito's API, read prod read-only with `mc-prod` (SQL on a snapshot copy, logs, status), read code and logs,
+# and look things up on the web. Still no code edits, no git writes, no PR create/merge: workers build.
 # curl only to chito's own API and mapcouch.com (no bare curl: -o writes files, -d @file sends them out); no git (log/show
-# --output writes files); `bl daemon` only status/pause/resume (not run/install, which start paid workers or launchd jobs).
-COS_EXTRA_TOOLS = [f"Bash(bl {c}:*)" for c in ("project", "go", "reopen", "cancel", "approve", "release", "dep", "move-project",
-                                               "milestone", "quota", "main", "goal", "schedule", "msg",
-                                               "tldr", "handoff", "prompt", "output", "export",
-                                               "daemon status", "daemon pause", "daemon resume")] + \
-                  ["Bash(curl -s localhost:8791/:*)", "Bash(curl -s http://localhost:8791/:*)",
-                   "Bash(curl -s -X POST -H 'x-chito: 1' 'http://localhost:8791/api/:*)",
-                   "Bash(curl -s 'localhost:8791/:*)", "Bash(curl -sI https://mapcouch.com:*)", "Bash(curl -s https://mapcouch.com/:*)",
-                   "Bash(mem search:*)", "Bash(mem add:*)", "Bash(gh run list:*)", "Bash(gh run view:*)",
-                   "Bash(gh pr diff:*)", "Bash(gh repo view:*)", "Bash(bot outbox:*)", "Bash(bot wake:*)",
-                   "Read", "Grep", "Glob", "WebSearch", "WebFetch"]
-# Removed from DISALLOWED for the CoS (a deny beats any allow; in -p mode whatever isn't allowed is refused anyway,
-# so `bl daemon run|install` stay out without a deny).
-COS_ALLOWED_BACK = ("Bash(bl daemon:*)", "Bash(bot outbox:*)", "Bash(bot wake:*)")
+# --output writes files); `bl daemon` only status/pause/resume, and only for the CoS (not run/install, which start paid
+# workers or launchd jobs).
+OPERATOR_TOOLS = [f"Bash(bl {c}:*)" for c in ("project", "go", "reopen", "cancel", "approve", "release", "dep", "move-project",
+                                              "milestone", "quota", "main", "goal", "schedule", "msg",
+                                              "tldr", "handoff", "prompt", "output", "export")] + \
+                 ["Bash(curl -s localhost:8791/:*)", "Bash(curl -s http://localhost:8791/:*)",
+                  "Bash(curl -s -X POST -H 'x-chito: 1' 'http://localhost:8791/api/:*)",
+                  "Bash(curl -s 'localhost:8791/:*)", "Bash(curl -sI https://mapcouch.com:*)", "Bash(curl -s https://mapcouch.com/:*)",
+                  "Bash(mc-prod:*)",
+                  "Bash(mem search:*)", "Bash(mem add:*)", "Bash(gh run list:*)", "Bash(gh run view:*)",
+                  "Bash(gh pr diff:*)", "Bash(gh repo view:*)", "Bash(bot outbox:*)", "Bash(bot wake:*)",
+                  "Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+COS_EXTRA_TOOLS = OPERATOR_TOOLS + [f"Bash(bl daemon {c}:*)" for c in ("status", "pause", "resume")]
+HEAD_EXTRA_TOOLS = OPERATOR_TOOLS + ["Bash(bl daemon status:*)"]
+# Removed from DISALLOWED for every bot (a deny beats any allow; in -p mode whatever isn't allowed is refused anyway,
+# so `bl daemon run|install` and a head's daemon pause/resume stay out without a deny).
+OPERATOR_ALLOWED_BACK = ("Bash(bl daemon:*)", "Bash(bot outbox:*)", "Bash(bot wake:*)")
 BOT_SET_FIELDS = ("title", "body", "assignee", "priority")   # what `bl set` may change from a bot session (set_guard)
 START_TIMEOUT = 900
 ROLL_IDLE_MINUTES = 15     # a transcript written this recently is a session in use: don't roll it
@@ -179,6 +183,12 @@ def who(c, bot):
     return f"the head of team {bot['team']}" + (f" ({t['name']})" if t else "")
 
 
+PROD_DUTY = ("read production yourself, never file a ticket just to look something up: `mc-prod sql \"SELECT ...\"` "
+             "(a read-only copy of the prod database, at most 15 minutes old; `--fresh` for a new copy, `--limit N`), "
+             "`mc-prod schema [TABLE]`, `mc-prod logs --since 1h --grep TEXT`, `mc-prod status`. Leave the owner's own "
+             "activity out of numbers. One command per call, no pipes. Only work that changes something goes to a worker.")
+
+
 def duties(bot):
     if bot["role"] == "cos":
         return ["route what the owner asks to the right team (file it as a ticket on that team's desk, or tell its head)",
@@ -191,12 +201,21 @@ def duties(bot):
                 "`curl -s -X POST -H 'x-chito: 1' 'http://localhost:8791/api/deploy/run?target=main'` (only when the owner "
                 "asks, or to ship a fix they ordered), its log `curl -s 'localhost:8791/api/deploy/log?id=ID'`, health "
                 "`curl -sI https://mapcouch.com`. A broken deploy or an incident becomes an MC-OPS ticket with `bl go`.",
+                PROD_DUTY,
                 "answer questions across teams from live status, not memory; general questions too (read code with "
                 "Read/Grep, search memory with `mem search`, look things up with WebSearch/WebFetch)",
                 "settle disputes between teams; keep company memory",
                 "write the one morning brief; receive the owner's Slack work orders"]
     return ["manage your team: turn what the owner wants into projects, milestones and tickets in your team's projects "
             "(never in another team's: ask its head, or the CoS)",
+            "operate your team's work yourself, never send the owner to press a button: `bl go KEY...` runs single "
+            "tickets now even in a paused project; `bl project resume|pause KEY`; `bl reopen KEY` to retry a failed one; "
+            "`bl cancel`, `bl approve`. Say what you started and what it will cost (how many tickets).",
+            PROD_DUTY,
+            "check production through chito: deploy status `curl -s localhost:8791/api/deploy`, health "
+            "`curl -sI https://mapcouch.com`; deploy (`curl -s -X POST -H 'x-chito: 1' "
+            "'http://localhost:8791/api/deploy/run?target=main'`) only when the owner asks or your team owns the fix.",
+            "look things up yourself: code with Read/Grep, memory with `mem search`, the web with WebSearch/WebFetch",
             "triage failed tickets and stuck human tickets; prepare the owner's decisions with a short TL;DR and pictures",
             "prepare human tickets: when work needs the owner (a decision, an account, money, a post), file it with "
             "`--assignee human` and a body that leads with what to do or decide, in at most 3 sentences, plus links; "
@@ -218,11 +237,8 @@ def rules(c, bot):
          "", "## Standing rules",
          "- You discuss, plan and file work. You never build: no code edits, no branches, no PRs. Work becomes tickets for workers, "
          f"filed {where}.",
-         ("- Never spend money, never post or email anywhere outside chito and the Slack thread you were asked in; deploy only "
-          "through chito as your job says. Anything else like that becomes a ticket assigned to the human (`--assignee human`)."
-          if bot["role"] == "cos" else
-          "- Never deploy, never spend money, never post or email anywhere outside chito and the Slack thread you were asked in. "
-          "Anything like that becomes a ticket assigned to the human (`--assignee human`)."),
+         "- Never spend money, never post or email anywhere outside chito and the Slack thread you were asked in; deploy only "
+         "through chito as your job says. Anything else like that becomes a ticket assigned to the human (`--assignee human`).",
          "- Answer briefly: the conclusion first, then a few bullets, then at most a few pointed questions.",
          f"- Read before you ask: {status}, `bl team show KEY`, `bl show TICKET`, `bl area PROJ`. Live state is always queried, never remembered.",
          f"- Durable facts and decisions go in the team memo: {memo}.",
@@ -305,9 +321,8 @@ def seed(c, bot):
 
 # ---------------------------------------------------------------- sessions
 def tool_lists(bot):
-    if bot["role"] == "cos":
-        return ALLOWED_TOOLS + COS_EXTRA_TOOLS, [t for t in DISALLOWED_TOOLS if t not in COS_ALLOWED_BACK]
-    return ALLOWED_TOOLS, DISALLOWED_TOOLS
+    extra = COS_EXTRA_TOOLS if bot["role"] == "cos" else HEAD_EXTRA_TOOLS
+    return ALLOWED_TOOLS + extra, [t for t in DISALLOWED_TOOLS if t not in OPERATOR_ALLOWED_BACK]
 
 
 def session_flags(bot):

@@ -77,7 +77,7 @@ class BotsTest(unittest.TestCase):
         home = Path(self.tmp.name) / "bots" / "growth"
         self.assertEqual(rows[1]["cwd"], str(home))
         md = (home / "CLAUDE.md").read_text()
-        for s in ("head of team GROWTH (Growth)", "Never deploy, never spend money", "Answer briefly", "bl add MC-GROWTH",
+        for s in ("head of team GROWTH (Growth)", "Never spend money", "Answer briefly", "bl add MC-GROWTH",
                   "bl team status GROWTH", "bl memo MC-GROWTH", "bot handoff"):
             self.assertIn(s, md)
         self.assertIn("Chief of Staff", (Path(self.tmp.name) / "bots" / "cos" / "CLAUDE.md").read_text())
@@ -97,7 +97,7 @@ class BotsTest(unittest.TestCase):
         self.bot("add", "cos", "--role", "cos")
         self.bot("add", "growth", "--role", "head", "--team", "GROWTH")
         s = self.bot("seed", "growth")
-        for want in ("You are **growth**", "Never deploy", "Charter: Get people and keep them.", "Numbers: sign-ups per week",
+        for want in ("You are **growth**", "mc-prod sql", "Charter: Get people and keep them.", "Numbers: sign-ups per week",
                      "Posting needs a human ticket.", "# Team GROWTH: Growth", "MC-GROWTH (desk)",
                      "Your last handoff notes: none", "start of a fresh session"):
             self.assertIn(want, s)
