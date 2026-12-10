@@ -997,6 +997,11 @@ function prChips(t, max = 3) {
 
 // ---- milestones ----
 const PR_STATE = { OPEN: tr('open'), DRAFT: tr('draft'), MERGED: tr('merged'), CLOSED: tr('closed'), UNKNOWN: tr('unknown') };
+// A milestone's short name: the code its title starts with ("M0 Spike: …" → M0, "M0b Shape v2" → M0b), else its
+// key's number. Keys are numbered in creation order, so a milestone inserted later (M0b) would otherwise show as M3.
+const MS_CODE = /^(M\d+[a-z]?)\b[\s:·-]*/i;
+function msName(m) { const x = MS_CODE.exec(m.title || ''); return x ? x[1] : m.key.slice(m.project.length + 1); }
+function msTitle(m) { return MS_CODE.test(m.title || '') ? m.title.replace(MS_CODE, '') : m.title; }
 const MS_LABEL = { planned: tr('Planned'), active: tr('Active|milestone'), reached: tr('Reached'), showcased: tr('Showcased'), accepted: tr('Accepted'), canceled: tr('Canceled') };
 function msTrigger(m) {
   if (m.trigger === 'deploy') return tr('On deploy ({gate})', { gate: m.gate || '?' });
@@ -1232,13 +1237,13 @@ function roadmap(p) {
     card.title = ui.milestone === m.key ? tr('Show all tickets') : tr("Show only this milestone's tickets");
     card.addEventListener('click', e => { if (e.target.closest('a, button')) return; ui.milestone = ui.milestone === m.key ? null : m.key; renderBacklog(); });
     const top = el('div', 'bl-ms-top');
-    top.append(el('span', 'num bl-ms-key', m.key.slice(p.key.length + 1)), el('span', `bl-ms-state ms-${m.status}`, MS_LABEL[m.status] || m.status));
+    top.append(Object.assign(el('span', 'num bl-ms-key', msName(m)), { title: m.key }), el('span', `bl-ms-state ms-${m.status}`, MS_LABEL[m.status] || m.status));
     if (m.due) { const due = el('span', 'bl-ms-due', tr('due {date}', { date: m.due })); if (m.due < new Date().toISOString().slice(0, 10) && !['reached', 'showcased'].includes(m.status)) due.classList.add('late'); top.append(due); }
     const x = el('button', 'bl-ms-x', '×'); x.type = 'button';
     x.title = tr('Collapse: fold this milestone into a small chip'); x.setAttribute('aria-label', tr('Collapse milestone'));
     x.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); if (ui.milestone === m.key) ui.milestone = null; setDis(m.key, true); });
     top.append(x);
-    card.append(top, el('div', 'bl-ms-title', m.title));
+    card.append(top, el('div', 'bl-ms-title', msTitle(m)));
     const meta = el('div', 'bl-ms-meta'); meta.append(el('span', null, msTrigger(m)));
     // When it was reached: '3h ago', the exact time on hover.
     if (m.reached && ['reached', 'showcased', 'accepted'].includes(m.status)) { const d = el('span', 'bl-ms-done', tr('done {ago}', { ago: ctx.fmtRelAgo(m.reached) })); d.title = ctx.fmtDateTime(m.reached); meta.append(d); }
@@ -1639,7 +1644,7 @@ function renderLanes(root) {
     if (nm) {
       const mt = msTickets(nm);
       const l = linkTo(el('a', 'bl-lane-ms'), projPath(p.key));
-      l.append(el('span', `bl-ms-state ms-${nm.status}`, MS_LABEL[nm.status]), el('span', null, `${nm.key.slice(p.key.length + 1)} ${nm.title}`),
+      l.append(el('span', `bl-ms-state ms-${nm.status}`, MS_LABEL[nm.status]), el('span', null, `${msName(nm)} ${msTitle(nm)}`),
         el('span', 'num', `${mt.filter(t => t.state === 'done').length}/${mt.length}`));
       side.append(l);
     }
@@ -2157,7 +2162,7 @@ function table(tks, all = false) {
     if (on('attempts')) td('c-attempts num', t.attempts ? `${t.attempts}${t.max_attempts ? '/' + t.max_attempts : ''}` : '');
     if (on('who')) td('c-who', el('span', 'bl-who', t.claimed_by ? executorOf(t)[0] : (t.assignee || '')));
     const ms = bl.milestones.get(t.milestone);
-    if (on('ms')) { const mc = td('c-ms', ...(ms ? [el('span', `bl-ms-chip ms-${ms.status}`, ms.key.slice(t.project.length + 1))] : [])); if (ms) mc.title = ms.title; }
+    if (on('ms')) { const mc = td('c-ms', ...(ms ? [el('span', `bl-ms-chip ms-${ms.status}`, msName(ms))] : [])); if (ms) mc.title = ms.title; }
     if (on('prs')) td('c-prs', ...prChips(t, 3));
     if (on('cost')) td('c-cost num', fmtTimeCost(t.usage)).title = usageTitle(t.usage);
     if (on('created')) td('c-created', all ? ctx.fmtRelAgo(t.created) : fmtAgo(t.created)).title = t.created ? tr('Created {when}', { when: ctx.fmtDateTime(t.created) }) : '';
@@ -2586,7 +2591,7 @@ function drawDrawer(box, t) {
   const msOf = pms.find(m => m.key === t.milestone);
   if (pms.length && !t.meta?.showcase_for) {
     const s = el('select', 'bl-d-ms');
-    for (const [v, txt] of [['', tr('None')], ...pms.map(m => [m.key, `${m.key.slice(t.project.length + 1)} ${m.title}`])]) { const o = el('option', null, txt); o.value = v; if (v === (t.milestone || '')) o.selected = true; s.append(o); }
+    for (const [v, txt] of [['', tr('None')], ...pms.map(m => [m.key, `${msName(m)} ${msTitle(m)}`])]) { const o = el('option', null, txt); o.value = v; if (v === (t.milestone || '')) o.selected = true; s.append(o); }
     s.addEventListener('change', () => act('ticket-milestone', t.key, s.value));
     row(tr('Milestone'), s);
   } else if (t.milestone) row(tr('Milestone'), msOf ? `${t.milestone} ${msOf.title}` : t.milestone);
@@ -2613,7 +2618,7 @@ function drawDrawer(box, t) {
   if (t.finished) row(tr('Finished'), ctx.fmtDateTime(t.finished));
   const brief = [prio, t.claimed_by && t.state === 'in_progress' ? tr('claimed') : null,
     t.attempts ? tr('try {n}', { n: t.attempts }) : null, tu ? fmtTimeCost(tu) : null,
-    msOf ? msOf.key.slice(t.project.length + 1) : null, t.finished ? fmtAgo(t.finished) : t.started ? fmtAgo(t.started) : fmtAgo(t.created)].filter(Boolean);
+    msOf ? msName(msOf) : null, t.finished ? fmtAgo(t.finished) : t.started ? fmtAgo(t.started) : fmtAgo(t.created)].filter(Boolean);
   const sm = el('summary', 'bl-d-more-sum');
   sm.append(el('span', 'bl-d-more-h', tr('Details')), el('span', 'bl-d-more-brief', brief.join(' · ')));
   more.append(sm, dl);
