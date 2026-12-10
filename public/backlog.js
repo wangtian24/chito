@@ -281,7 +281,7 @@ export function renderBacklog() {
   if (!root) return;
   // Re-rendering empties the page for a moment, which would reset the scroll; keep it so opening a panel never moves the page.
   const scroller = $('#backlog'), y = scroller ? scroller.scrollTop : 0;
-  try { renderBacklogInner(root); } finally { if (scroller) scroller.scrollTop = y; }
+  try { renderBacklogInner(root); } finally { if (scroller) scroller.scrollTop = y; syncNav(); }
 }
 function renderBacklogInner(root) {
   bl.rowOrder = []; bl.needsOrder = [];   // what ← → step through; the lists rendered below fill them
@@ -2643,6 +2643,32 @@ function drawDrawer(box, t) {
     box.append(ev);
   }
   box.scrollTop = keepScroll;
+  syncNav();
+}
+
+// The ticket Left / Right go to. A ticket in the table steps through the table; one waiting on you (or none open,
+// with items waiting) cycles through "Waiting on you", wrapping at either end.
+function stepTarget(back) {
+  if ($('#backlog')?.hidden) return null;
+  const d = $('#bl-drawer'); const open = d && !d.hidden && bl.ticketKey;
+  const rows = bl.rowOrder || [], needs = bl.needsOrder || [];
+  if (open && rows.some(t => t.key === bl.ticketKey)) {
+    const next = rows[rows.findIndex(t => t.key === bl.ticketKey) + (back ? -1 : 1)];
+    return next ? { t: next, row: true } : null;
+  }
+  if (!needs.length || (open && !needs.some(t => t.key === bl.ticketKey))) return null;
+  const i = open ? needs.findIndex(t => t.key === bl.ticketKey) : (back ? 0 : -1);
+  return { t: needs[(i + (back ? -1 : 1) + needs.length) % needs.length] };
+}
+function step(back) {
+  const s = stepTarget(back);
+  if (!s) return false;
+  go(openPath(s.t));
+  if (s.row) document.querySelector(`.bl-table tr[data-key="${CSS.escape(s.t.key)}"]`)?.scrollIntoView({ block: 'nearest' });
+  return true;
+}
+function syncNav() {
+  for (const [id, back] of [['#bl-prev', true], ['#bl-next', false]]) { const b = $(id); if (b) b.disabled = !stepTarget(back); }
 }
 
 // ---------- lifecycle ----------
@@ -2650,36 +2676,19 @@ export function initBacklog(c) {
   ctx = c;
   setTeamsKit({ ctx, data: () => bl.data, rerender: () => { if (!$('#backlog')?.hidden && !midEdit()) renderBacklog(); }, head, md, linkTo, openPath, progress,
     needRow, handling, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
-  // With a ticket open, Left / Right step through the tickets in the table's order.
+  // With a ticket open, Left / Right (or the pop-up's side arrows) step through the tickets in the table's order.
   document.addEventListener('keydown', e => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
     if (e.target.closest?.('input, textarea, select, [contenteditable="true"]') || document.querySelector('.modal:not([hidden])')) return;
-    if ($('#backlog')?.hidden) return;
-    const d = $('#bl-drawer'); const open = d && !d.hidden && bl.ticketKey;
-    const rows = bl.rowOrder || [], needs = bl.needsOrder || [];
-    const back = e.key === 'ArrowLeft';
-    // A ticket in the table steps through the table; one waiting on you (or none open, with items waiting)
-    // cycles through "Waiting on you", wrapping at either end.
-    if (open && rows.some(t => t.key === bl.ticketKey)) {
-      const i = rows.findIndex(t => t.key === bl.ticketKey);
-      const next = rows[i + (back ? -1 : 1)];
-      if (!next) return;
-      e.preventDefault();
-      go(openPath(next));
-      document.querySelector(`.bl-table tr[data-key="${CSS.escape(next.key)}"]`)?.scrollIntoView({ block: 'nearest' });
-      return;
-    }
-    if (!needs.length || (open && !needs.some(t => t.key === bl.ticketKey))) return;
-    const i = open ? needs.findIndex(t => t.key === bl.ticketKey) : (back ? 0 : -1);
-    const next = needs[(i + (back ? -1 : 1) + needs.length) % needs.length];
-    e.preventDefault();
-    go(openPath(next));
+    if (step(e.key === 'ArrowLeft')) e.preventDefault();
   });
+  $('#bl-prev')?.addEventListener('click', () => step(true));
+  $('#bl-next')?.addEventListener('click', () => step(false));
   document.addEventListener('click', e => {
     const d = $('#bl-drawer');
     if (!d || d.hidden || !e.isTrusted) return;
-    if (e.target.closest('#bl-drawer, .bl-card, .bl-node, .bl-table tbody tr, .bl-chip, .bl-flight-row, .bl-compact-row, .bl-row-toggles, .dp-ticket, .toast, .modal, a[href^="/projects/"]')) return;
+    if (e.target.closest('#bl-drawer, .bl-nav, .bl-card, .bl-node, .bl-table tbody tr, .bl-chip, .bl-flight-row, .bl-compact-row, .bl-row-toggles, .dp-ticket, .toast, .modal, a[href^="/projects/"]')) return;
     if (!document.body.contains(e.target)) return; // re-rendered under the click
     closeDrawer();
   });
