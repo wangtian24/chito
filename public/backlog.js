@@ -552,8 +552,9 @@ function actBtn(label, action, key, value, { confirm = false, confirmText = null
   b.addEventListener('click', e => {
     e.preventDefault(); e.stopPropagation();
     if (confirm && !armed) {
+      const was = [...b.childNodes];   // restored as they were, so an icon button gets its icon back
       b.textContent = confirmText || tr('Confirm {action}?', { action: lang === 'zh' ? label : label.toLowerCase() }); b.classList.add('armed');
-      armed = setTimeout(() => { armed = null; b.textContent = label; b.classList.remove('armed'); }, 3000);
+      armed = setTimeout(() => { armed = null; b.replaceChildren(...was); b.classList.remove('armed'); }, 3000);
       return;
     }
     clearTimeout(armed); b.disabled = true; act(action, key, value);
@@ -671,12 +672,30 @@ function pauseBtn(p, label = tr('Pause')) {
     confirmText: n ? trp(n, 'Stop {n} running session?', 'Stop {n} running sessions?') : tr('Pause? Nothing is running'),
     title: tr('Stops everything in this project now (orchestrators, workers, their dev servers); in-flight tickets go back to todo, and their sessions resume when it runs again') });
 }
-function lifecycleButtons(p, compact) {
+function lifecycleButtons(p) {   // Start / Pause / Resume, for the project lanes
   const box = el('div', 'bl-ctl');
   if (p.status === 'planning') box.append(actBtn(tr('Start'), 'project-start', p.key, null, { primary: true, title: tr('Move to executing so its executor picks up ready tickets') }));
   if (p.status === 'executing') box.append(pauseBtn(p));
   if (p.status === 'paused') box.append(actBtn(tr('Resume'), 'project-resume', p.key, null, { primary: true }));
-  if (!compact) {
+  return box;
+}
+// Run icon by the project title: ⏸ pauses an executing project (asks first), ▶ resumes a paused one or starts one
+// in planning. The rest of the lifecycle (back to planning, orchestration, model, archive) is on the Details tab.
+const ICON_PAUSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>';
+const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M8 5l11 7-11 7z"/></svg>';
+function runIcon(p) {
+  let b, icon, label;
+  if (p.status === 'executing') { b = pauseBtn(p, ''); icon = ICON_PAUSE; label = tr('Pause'); }
+  else if (p.status === 'paused') { b = actBtn('', 'project-resume', p.key, null, { title: tr('Resume') }); icon = ICON_PLAY; label = tr('Resume'); }
+  else if (p.status === 'planning') { b = actBtn('', 'project-start', p.key, null, { title: tr('Start') + ': ' + tr('Move to executing so its executor picks up ready tickets') }); icon = ICON_PLAY; label = tr('Start'); }
+  else return null;
+  b.className = 'bl-run-icon bl-act';
+  b.innerHTML = icon; b.setAttribute('aria-label', label);
+  return b;
+}
+function projectSetup(p) {
+  const box = el('div', 'bl-ctl bl-proj-setup');
+  {
     if (p.status !== 'planning') box.append(actBtn(tr('Back to planning'), 'project-plan', p.key));
     const seg = el('div', 'seg bl-seg'); seg.title = tr('Orchestration: who runs this project');
     for (const ex of ['session', 'daemon']) {   // Auto (daemon-started orchestrator sessions) is retired: Manual or Simple only
@@ -688,6 +707,7 @@ function lifecycleButtons(p, compact) {
     const harness = setting(p.key, 'harness', 'claude');
     box.append(workerPicker(p.key, 'project-worker', harness, setting(p.key, 'model', harness === 'claude' ? 'opus' : '')));
   }
+  if (p.status !== 'archived') { const a = actBtn(tr('Archive'), 'project-archive', p.key, null, { confirm: true }); a.classList.add('bl-archive'); box.append(a); }
   return box;
 }
 
@@ -1632,7 +1652,7 @@ function renderLanes(root) {
     }
     const exl = execLine(p, true); if (exl) side.append(exl);
     if (hasSummary(p)) { const sr = el('div', 'bl-compact-run bl-lane-summary'); sr.append(summaryRow(p)); side.append(sr); }
-    side.append(lifecycleButtons(p, true));
+    side.append(lifecycleButtons(p));
     const facts = el('div', 'bl-lane-facts');
     const you = tks.filter(needsYou).length; if (you) facts.append(el('span', 'bad', trp(you, '{n} needs you', '{n} need you')));
     side.append(facts);
@@ -1779,12 +1799,12 @@ function renderProject(root, p) {
   const ptab = projTab();
   const hd = head(`${p.name}`, null, headRight(runBadge(p)));
   const h1 = hd.querySelector('h1'); h1.textContent = '';
-  h1.append(nameEditor(p), evergreenToggle(p));
+  const st = projState(p); st.classList.add('bl-h1-state');
+  h1.append(nameEditor(p), evergreenToggle(p), st);
+  const ri = runIcon(p); if (ri) h1.append(ri);
   root.append(hd);
   root.append(projTabBar(ptab));
   if (ptab === 'details') { renderProjectDetails(root, p, tks); return; }
-  const ctl = el('div', 'bl-proj-ctl'); ctl.append(projState(p), lifecycleButtons(p, false));
-  root.append(ctl);
   const exl = execLine(p, false); if (exl) root.append(exl);
   const rep = reportBox(p); if (rep) root.append(rep);
   if (p.quota?.until) {
@@ -1887,8 +1907,7 @@ function renderProjectDetails(root, p, tks) {
     else sub.push(el('span', null, tr('doc: {slug}', { slug: p.doc_slug })));
   }
   const facts = el('div', 'bl-proj-facts'); facts.append(factRow('', ...sub));
-  if (p.status !== 'archived') { const ctl = el('div', 'bl-ctl'); ctl.append(actBtn(tr('Archive'), 'project-archive', p.key, null, { confirm: true })); facts.append(ctl); }
-  root.append(facts);
+  root.append(facts, projectSetup(p));
   const boxes = el('div', 'bl-proj-boxes'); boxes.append(instructionsBox(p), projectArea(p));
   root.append(boxes);
   root.append(el('h2', 'bl-h2', tr('Dependency graph')), graph(tks));
