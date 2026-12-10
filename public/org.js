@@ -100,9 +100,13 @@ function buildTree(K, route) {
     if (k.b) {
       const b = k.b;
       const row = treeRow(K, { depth: 2, last, href: orgPath(b.name, route.tab), name: b.teamName || b.team || b.name, sub: b.name, status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name });
-      const tt = tileText(b);
-      if (tt) row.append(el('div', 'org-tr-nums', tt));
-      tree.append(row);
+      row.append(el('div', 'org-tr-nums', tileText(b)));
+      if (!b.team) { tree.append(row); return; }
+      const wrap = el('div', 'org-tr-wrap');   // the team page link sits on the row, beside (not inside) its link
+      const team = K.linkTo(el('a', 'org-tr-team', tr('Team →')), `/teams/${encodeURIComponent(b.team)}`);
+      team.title = tr('Team page');
+      wrap.append(row, team);
+      tree.append(wrap);
     } else {
       const t = d.teams.find(x => x.key === k.key);
       tree.append(treeRow(K, { depth: 2, last, href: `/teams/${encodeURIComponent(k.key)}`, name: t?.name || k.key, sub: tr('no head'), empty: true }));

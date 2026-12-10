@@ -7,12 +7,13 @@ import { parseOrgPath, renderOrg, headSection, headOf, refreshBots } from '/org.
 
 let K = null;   // the board's helpers (see setTeamsKit in backlog.js)
 export function setTeamsKit(kit) { K = kit; }
-// Projects and Teams share the board's view; the nav marks whichever the path is on.
-// Projects, Teams and Org share the board's view; the nav marks whichever the path is on (a tab's data-path is its prefix).
+// Projects and Org (with the team pages under it) share the board's view; the nav marks whichever the path is on
+// (a tab's data-path is its prefixes, space-separated).
 export function syncTeamsNav() {
   if (document.getElementById('backlog')?.hidden) return;
   const tabs = [...document.querySelectorAll('.views .view-tab[data-view="backlog"]')];
-  const on = tabs.find(a => a.dataset.path && (location.pathname === a.dataset.path || location.pathname.startsWith(a.dataset.path + '/'))) || tabs.find(a => !a.dataset.path);
+  const under = (p, pre) => p === pre || p.startsWith(pre + '/');
+  const on = tabs.find(a => a.dataset.path?.split(' ').some(pre => under(location.pathname, pre))) || tabs.find(a => !a.dataset.path);
   tabs.forEach(a => { if (a === on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 
@@ -23,7 +24,8 @@ export function parseTeamsPath(p) {
   const org = parseOrgPath(p);   // /org and /org/NAME (public/org.js) render here too
   if (org) return org;
   const m = p.match(/^\/teams(?:\/([^/]+))?\/?$/);
-  return m ? { team: m[1] ? decodeURIComponent(m[1]).toUpperCase() : null } : null;
+  if (!m) return null;
+  return m[1] ? { team: decodeURIComponent(m[1]).toUpperCase() } : parseOrgPath('/org');   // the team list is the Org page now
 }
 
 // ---- data: /api/teams (every team) and /api/teams/KEY (one team's memo); refreshed at most every 10 s, re-rendering
@@ -118,36 +120,10 @@ export function groupHead(g) {
   return h;
 }
 
-// ---- /teams and /teams/KEY ----
+// ---- /org (public/org.js) and /teams/KEY; /teams alone is the Org page ----
 export function renderTeamsRoute(root, route) {
   if (route.org) return renderOrg(root, route, { ...K, tiles, teamsData });
-  if (route.team) return renderTeam(root, route.team);
-  document.title = `${tr('Teams')} · chito`;
-  const d = teamsData();
-  const org = K.linkTo(el('a', null, tr('Org page: talk to the bots →')), '/org');
-  root.append(K.head(tr('Teams'), [el('span', null, tr('Each team owns projects, with a desk for loose tickets.')), org]));
-  if (!d) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
-  if (!d.teams.length) { root.append(el('div', 'prs-empty', tr('No teams yet. Create one with bl team add KEY "Name" --desk PROJ.'))); return; }
-  const grid = el('div', 'tm-cards');
-  for (const t of d.teams) {
-    const keys = new Set(K.data().projects.filter(p => p.team === t.key).map(p => p.key));
-    const n = humanWaiting(K.data().tickets.filter(x => keys.has(x.project))).length;
-    const c = K.linkTo(el('a', 'tm-card'), teamPath(t.key));
-    const top = el('div', 'tm-card-top'); top.append(el('span', 'tm-card-name', t.name), el('span', 'num tm-ghead-key', t.key));
-    c.append(top);
-    if (t.charter) c.append(el('div', 'tm-card-charter', t.charter.split('\n')[0]));
-    c.append(tiles(t.tiles, true));
-    const foot = el('div', 'tm-card-foot');
-    foot.append(el('span', `tm-wait${n ? ' on' : ''}`, n ? trp(n, '{n} waiting on you', '{n} waiting on you') : tr('nothing waiting on you')),
-      el('span', null, trp(keys.size, '{n} project', '{n} projects')));
-    if (t.desk) foot.append(el('span', null, tr('desk {key}', { key: t.desk })));
-    c.append(foot);
-    grid.append(c);
-  }
-  root.append(grid);
-  const foot = el('div', 'tm-foot'); foot.append(pulseLink(d.pulse));
-  if (d.unowned?.length) foot.append(el('span', 'tm-unowned', tr('Unowned projects: {keys}', { keys: d.unowned.join(', ') })));
-  root.append(foot);
+  return renderTeam(root, route.team);
 }
 
 const WEEK = 7 * 864e5;
@@ -164,10 +140,10 @@ function renderTeam(root, key) {
   const list = teamsData();
   const det = teamDetail(key);
   const t = list?.teams?.find(x => x.key === key) || (det ? { ...det, name: det.name, tiles: det.tiles } : null);
-  const back = K.linkTo(el('a', 'bl-back', tr('← Teams')), '/teams');
+  const back = K.linkTo(el('a', 'bl-back', tr('← Org')), '/org');
   root.append(back);
   if (!t) { root.append(el('div', 'prs-empty', list || det === null ? tr('No team {key}.', { key }) : tr('Loading…'))); return; }
-  document.title = `${t.name} · ${tr('Teams')} · chito`;
+  document.title = `${t.name} · ${tr('Org')} · chito`;
   const projects = d.projects.filter(p => p.team === key).sort((a, b) => deskFirst(a, b) || a.key.localeCompare(b.key));
   const keys = new Set(projects.map(p => p.key));
   const tks = d.tickets.filter(x => keys.has(x.project));
