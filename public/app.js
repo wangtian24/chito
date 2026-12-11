@@ -1179,6 +1179,7 @@ state.docs = [];
 state.arti = { ok: true };
 const dismissedDocs = store.get('dismissedDocs', {});
 const docKey = d => d.slug || d.id;
+const isDismissedDoc = d => Object.hasOwn(dismissedDocs, docKey(d));
 
 const PR_LABEL = { OPEN: t('Open'), DRAFT: t('Draft'), MERGED: t('Merged'), CLOSED: t('Closed'), UNKNOWN: t('Unknown') };
 const PR_ICON = {
@@ -1370,7 +1371,7 @@ function renderBoard() {
   const kind = state.board.kind;
   const showPrs = kind !== 'docs', showDocs = kind !== 'prs';
   const activePrs = state.prs.filter(isActivePr), dismissedPrList = state.prs.filter(p => dismissedPrs[p.url]);
-  const activeDocs = state.docs.filter(d => !dismissedDocs[docKey(d)]), dismissedDocList = state.docs.filter(d => dismissedDocs[docKey(d)]);
+  const activeDocs = state.docs.filter(d => !isDismissedDoc(d)), dismissedDocList = state.docs.filter(isDismissedDoc);
   $('#n-prs').textContent = activePrs.length;
   $('#n-docs').textContent = activeDocs.length;
   $('#n-active').textContent = (showPrs ? activePrs.length : 0) + (showDocs ? activeDocs.length : 0);

@@ -758,7 +758,7 @@ body:not(.has-session) .topbar { display: none; }
 .board-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-lg); margin-bottom: var(--space-lg); }
 .board-head h1 { margin: 0; font: 700 26px/1.1 var(--font-display); letter-spacing: -0.03em; color: var(--color-ink); }
 .board-head p { margin: var(--space-xs) 0 0; font: 400 14px/1.4 var(--font-body); color: var(--color-muted); }
-.board-controls { display: flex; gap: var(--space-md); align-items: center; margin-bottom: var(--space-md); }
+.board-controls { display: flex; flex-wrap: wrap; gap: var(--space-md); align-items: center; margin-bottom: var(--space-md); }
 .board-search { margin: 0; flex: 1; max-width: 420px; }
 #board-tabs .num, #board-kinds .num { font-size: 11px; color: var(--color-muted); margin-left: 3px; }
 .st-DOC .pr-pill, .pr-pill.st-DOC { color: var(--color-ink-2); background: var(--color-well); }
