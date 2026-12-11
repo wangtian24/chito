@@ -760,7 +760,10 @@ body:not(.has-session) .topbar { display: none; }
 .board-head p { margin: var(--space-xs) 0 0; font: 400 14px/1.4 var(--font-body); color: var(--color-muted); }
 .board-controls { display: flex; gap: var(--space-md); align-items: center; margin-bottom: var(--space-md); }
 .board-search { margin: 0; flex: 1; max-width: 420px; }
-#board-tabs .num { font-size: 11px; color: var(--color-muted); margin-left: 3px; }
+#board-tabs .num, #board-kinds .num { font-size: 11px; color: var(--color-muted); margin-left: 3px; }
+.st-DOC .pr-pill, .pr-pill.st-DOC { color: var(--color-ink-2); background: var(--color-well); }
+.pr-slug { font: 400 12px/1.4 var(--font-mono, ui-monospace, monospace); color: var(--color-muted); flex-shrink: 0; }
+.pr-label { padding: 0 6px; border-radius: 999px; background: var(--color-well); }
 .board-status { margin-bottom: var(--space-md); padding: var(--space-sm) var(--space-md); border-radius: var(--radius-sm); background: var(--color-sys-wash); color: var(--color-sys); font: 400 13.5px/1.45 var(--font-body); }
 .board-status code { font-size: 12.5px; }
 .prs { display: flex; flex-direction: column; gap: var(--space-sm); }

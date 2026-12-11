@@ -1174,7 +1174,11 @@ const dismissedPrs = store.get('dismissedPrs', {});
 state.prs = [];
 state.prMap = new Map();
 state.github = { ok: true };
-state.board = { tab: 'active', page: 0 };
+state.board = { tab: 'active', page: 0, kind: store.get('boardKind', 'all') };
+state.docs = [];
+state.arti = { ok: true };
+const dismissedDocs = store.get('dismissedDocs', {});
+const docKey = d => d.slug || d.id;
 
 const PR_LABEL = { OPEN: t('Open'), DRAFT: t('Draft'), MERGED: t('Merged'), CLOSED: t('Closed'), UNKNOWN: t('Unknown') };
 const PR_ICON = {
@@ -1206,6 +1210,8 @@ async function loadPrs(force = false) {
     state.prs = j.prs;
     state.github = j.github;
     state.prMap = new Map(j.prs.map(p => [p.url, p]));
+    state.docs = j.docs || [];
+    state.arti = j.arti || { ok: true };
     retry();
   } catch (e) { state.github = { ok: false, error: e.message }; }
   updateArtCount();
@@ -1229,6 +1235,82 @@ function matchesPr(pr, q) {
   if (!q) return true;
   const hay = `${pr.repo} #${pr.number} ${pr.number} ${pr.gh?.title || ''} ${pr.gh?.head || ''}`.toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every(t => hay.includes(t.replace(/^#/, '#')) || hay.includes(t.replace(/^#/, '')));
+}
+
+function matchesDoc(d, q) {
+  if (!q) return true;
+  const hay = `${d.title || ''} ${d.slug || ''} ${(d.labels || []).join(' ')}`.toLowerCase();
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every(w => hay.includes(w));
+}
+
+const DOC_ICON = '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>';
+
+function renderFrom(row, sessions) {
+  if (!sessions?.length) return;
+  const from = el('div', 'pr-from');
+  from.append(el('span', null, sessions.length > 1 ? t('From sessions') : t('From session')));
+  for (const sess of sessions.slice(0, 3)) {
+    const a = el('a', null, sess.title);
+    a.href = `/s/${sess.id}`;
+    a.addEventListener('click', e => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      openSession(sess.id);
+    });
+    from.append(a);
+  }
+  if (sessions.length > 3) from.append(el('span', null, t('and {n} more', { n: sessions.length - 3 })));
+  row.append(from);
+}
+
+function dismissButton(row, dismissing, onToggle) {
+  const actions = el('div', 'pr-actions');
+  const btn = el('button', 'btn icon');
+  btn.type = 'button';
+  btn.title = dismissing ? t('Dismiss') : t('Restore to Active');
+  btn.setAttribute('aria-label', btn.title);
+  btn.innerHTML = dismissing
+    ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+    : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+  btn.addEventListener('click', onToggle);
+  actions.append(btn);
+  row.append(actions);
+}
+
+// One arti doc: all its versions are one row, linked to the latest.
+function renderDocRow(d, tab) {
+  const row = el('div', 'pr st-DOC');
+  const top = el('div', 'pr-top');
+  const pill = el('span', 'pr-pill st-DOC');
+  pill.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${DOC_ICON}</svg>`;
+  pill.append(t('Doc'));
+  top.append(pill);
+  const link = el('a', 'pr-link');
+  if (d.url) { link.href = d.url; link.target = '_blank'; link.rel = 'noopener'; }
+  link.title = d.slug || '';
+  link.append(el('span', 'pr-title', d.title || d.slug || t('Untitled')));
+  if (d.slug && d.slug !== d.title) link.append(el('span', 'pr-slug', d.slug));
+  top.append(link);
+  row.append(top);
+
+  const meta = el('div', 'pr-meta');
+  const add = (text, cls, title) => { const x = el('span', cls || null, text); if (title) x.title = title; meta.append(x); };
+  if (d.lastAt) add(d.version > 1 ? t('Updated {ago}', { ago: fmtRelAgo(d.lastAt) }) : t('Published {ago}', { ago: fmtRelAgo(d.lastAt) }), null, fmtDateTime(d.lastAt));
+  add(tp(d.version, '{n} version', '{n} versions'), 'num');
+  if (d.comments) add(tp(d.comments, '{n} open thread', '{n} open threads'), 'wait');
+  for (const l of (d.labels || []).slice(0, 5)) add(l, 'pr-label');
+  row.append(meta);
+  renderFrom(row, d.sessions);
+
+  const dismissing = tab === 'active';
+  dismissButton(row, dismissing, () => {
+    const k = docKey(d);
+    if (dismissing) dismissedDocs[k] = new Date().toISOString(); else delete dismissedDocs[k];
+    store.set('dismissedDocs', dismissedDocs);
+    renderBoard();
+    toast(dismissing ? t('Dismissed {name}', { name: d.slug || d.title }) : t('Restored {name}', { name: d.slug || d.title }));
+  });
+  return row;
 }
 
 function prTimeline(pr) {
@@ -1270,71 +1352,60 @@ function renderPrRow(pr, tab) {
   }
   row.append(meta);
 
-  const from = el('div', 'pr-from');
-  from.append(el('span', null, pr.sessions.length > 1 ? t('From sessions') : t('From session')));
-  for (const sess of pr.sessions.slice(0, 3)) {
-    const a = el('a', null, sess.title);
-    a.href = `/s/${sess.id}`;
-    a.addEventListener('click', e => {
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-      e.preventDefault();
-      openSession(sess.id);
-    });
-    from.append(a);
-  }
-  if (pr.sessions.length > 3) from.append(el('span', null, t('and {n} more', { n: pr.sessions.length - 3 })));
-  row.append(from);
+  renderFrom(row, pr.sessions);
 
-  const actions = el('div', 'pr-actions');
-  const btn = el('button', 'btn icon');
-  btn.type = 'button';
   const dismissing = tab === 'active';
-  btn.title = dismissing ? t('Dismiss') : t('Restore to Active');
-  btn.setAttribute('aria-label', btn.title);
-  btn.innerHTML = dismissing
-    ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
-    : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
-  btn.addEventListener('click', () => {
+  dismissButton(row, dismissing, () => {
     if (dismissing) dismissedPrs[pr.url] = new Date().toISOString(); else delete dismissedPrs[pr.url];
     store.set('dismissedPrs', dismissedPrs);
     updateArtCount();
     renderBoard();
     toast(dismissing ? t('Dismissed #{n}', { n: pr.number }) : t('Restored #{n}', { n: pr.number }));
   });
-  actions.append(btn);
-  row.append(actions);
   return row;
 }
 
 function renderBoard() {
   const q = $('#bq').value.trim();
-  const active = state.prs.filter(isActivePr);
-  const dismissed = state.prs.filter(p => dismissedPrs[p.url]);
-  $('#n-active').textContent = active.length;
-  $('#n-dismissed').textContent = dismissed.length;
+  const kind = state.board.kind;
+  const showPrs = kind !== 'docs', showDocs = kind !== 'prs';
+  const activePrs = state.prs.filter(isActivePr), dismissedPrList = state.prs.filter(p => dismissedPrs[p.url]);
+  const activeDocs = state.docs.filter(d => !dismissedDocs[docKey(d)]), dismissedDocList = state.docs.filter(d => dismissedDocs[docKey(d)]);
+  $('#n-prs').textContent = activePrs.length;
+  $('#n-docs').textContent = activeDocs.length;
+  $('#n-active').textContent = (showPrs ? activePrs.length : 0) + (showDocs ? activeDocs.length : 0);
+  $('#n-dismissed').textContent = (showPrs ? dismissedPrList.length : 0) + (showDocs ? dismissedDocList.length : 0);
   document.querySelectorAll('#board-tabs button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.tab === state.board.tab)));
+  document.querySelectorAll('#board-kinds button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.kind === kind)));
   const status = $('#board-status');
-  if (state.github && !state.github.ok) {
-    status.hidden = false;
-    status.innerHTML = '';
+  status.innerHTML = '';
+  if (showPrs && state.github && !state.github.ok) {
     status.append(t('GitHub state is unavailable, so PRs show without titles or status. Run '), el('code', null, 'gh auth login'), t(' in a terminal, then refresh.'));
-  } else status.hidden = true;
+  } else if (showDocs && state.arti && !state.arti.ok) {
+    status.append(t('Arti could not be reached ({error}), so only docs published in your sessions show.', { error: state.arti.error || '?' }));
+  }
+  status.hidden = !status.childNodes.length;
 
-  // Open and draft first (they need you), then everything else; newest activity first within each.
+  // Open and draft PRs first (they need you), then everything else; newest activity first within each.
   const rank = { OPEN: 0, DRAFT: 1, UNKNOWN: 2, CLOSED: 3, MERGED: 3 };
-  const recency = p => p.gh?.mergedAt || p.gh?.closedAt || p.gh?.updatedAt || p.firstAt || '';
-  const pool = (state.board.tab === 'active' ? active : dismissed).filter(p => matchesPr(p, q))
-    .sort((x, y) => rank[prState(x)] - rank[prState(y)] || (recency(y) > recency(x) ? 1 : -1));
+  const prRecency = p => p.gh?.mergedAt || p.gh?.closedAt || p.gh?.updatedAt || p.firstAt || '';
+  const active = state.board.tab === 'active';
+  const items = [
+    ...(showPrs ? (active ? activePrs : dismissedPrList).filter(p => matchesPr(p, q)).map(p => ({ pr: p, rank: rank[prState(p)], at: prRecency(p) })) : []),
+    ...(showDocs ? (active ? activeDocs : dismissedDocList).filter(d => matchesDoc(d, q)).map(d => ({ doc: d, rank: 3, at: d.lastAt || '' })) : []),
+  ];
+  const pool = items.sort((x, y) => x.rank - y.rank || (y.at > x.at ? 1 : y.at < x.at ? -1 : 0));
   const pages = Math.max(1, Math.ceil(pool.length / PAGE));
   state.board.page = Math.min(state.board.page, pages - 1);
   const slice = pool.slice(state.board.page * PAGE, (state.board.page + 1) * PAGE);
   const box = $('#prs');
   box.textContent = '';
-  for (const pr of slice) box.append(renderPrRow(pr, state.board.tab));
+  for (const it of slice) box.append(it.pr ? renderPrRow(it.pr, state.board.tab) : renderDocRow(it.doc, state.board.tab));
   if (!slice.length) {
-    box.append(el('div', 'prs-empty', q ? t('No pull requests match that search.')
-      : state.board.tab === 'active' ? t('Nothing active. Open PRs appear here, and merged ones stay for 24 hours.')
-      : t('Nothing dismissed.')));
+    box.append(el('div', 'prs-empty', q ? t('Nothing matches that search.')
+      : !active ? t('Nothing dismissed.')
+      : kind === 'docs' ? t('No arti docs yet.')
+      : t('Nothing active. Open PRs appear here, and merged ones stay for 24 hours.')));
   }
   const pager = $('#pager');
   pager.textContent = '';
@@ -1372,7 +1443,8 @@ function setView(view) {
 $('#bq').addEventListener('input', () => { state.board.page = 0; renderBoard(); });
 $('#bq').addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); if ($('#bq').value) { $('#bq').value = ''; renderBoard(); } else $('#bq').blur(); } });
 document.querySelectorAll('#board-tabs button').forEach(b => b.addEventListener('click', () => { state.board.tab = b.dataset.tab; state.board.page = 0; renderBoard(); }));
-$('#board-refresh').addEventListener('click', async () => { toast(t('Refreshing from GitHub…')); await loadPrs(true); toast(t('Up to date')); });
+document.querySelectorAll('#board-kinds button').forEach(b => b.addEventListener('click', () => { state.board.kind = b.dataset.kind; store.set('boardKind', b.dataset.kind); state.board.page = 0; renderBoard(); }));
+$('#board-refresh').addEventListener('click', async () => { toast(t('Refreshing from GitHub and arti…')); await loadPrs(true); toast(t('Up to date')); });
 document.querySelectorAll('.views .view-tab').forEach(t => t.addEventListener('click', e => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   e.preventDefault();

@@ -7,9 +7,10 @@ import zlib from 'node:zlib';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { scan, scanGeneration, getMeta, getOtherItems, HOME, PROJECTS_DIR } from './lib/index.js';
+import { scan, scanGeneration, getMeta, getOtherItems, mergeArtiDocs, HOME, PROJECTS_DIR } from './lib/index.js';
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
+import { artiList, joinDocs } from './lib/arti.js';
 import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, inboxAnswer, botOfSession, projectKeys } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
@@ -576,10 +577,11 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const prs = [...byUrl.values()];
-      const { states, error } = await prStates(prs, { force: url.searchParams.get('refresh') === '1' });
+      const force = url.searchParams.get('refresh') === '1';
+      const [{ states, error }, arti] = await Promise.all([prStates(prs, { force }), artiList({ force })]);
       for (const pr of prs) { const st = states.get(pr.url); pr.gh = st?.data || null; pr.ghError = st?.error || null; }
       prs.sort((a, b) => ((b.gh?.updatedAt || b.firstAt || '') > (a.gh?.updatedAt || a.firstAt || '') ? 1 : -1));
-      return sendTagged(req, res, JSON.stringify({ prs, github: { ok: !error, error } }));
+      return sendTagged(req, res, JSON.stringify({ prs, docs: joinDocs(arti.rows, mergeArtiDocs(scan())), arti: { ok: !arti.error, error: arti.error }, github: { ok: !error, error } }));
     }
     if (p === '/api/deploy' && req.method === 'GET') return send(res, 200, await deploySummary({ refresh: url.searchParams.get('refresh') === '1' }));
     if (p === '/api/deploy/log' && req.method === 'GET') {
