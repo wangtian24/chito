@@ -300,6 +300,30 @@ class TldrAndRepoScopeTest(HarnessTest):
         c.execute("UPDATE tickets SET state='done' WHERE key='A-1'")
         self.assertIsNone(bl["blockers_unfinished_reason"](c, "A-2"))
 
+    def test_stacked_pr_on_blocker_waiting_for_human_merge(self):
+        from argparse import Namespace
+        c, bl = self.c, self.bl
+        c.execute("INSERT INTO settings VALUES('project:A','speculate','true')")
+        c.execute("INSERT INTO settings VALUES('project:A','review','\"pr\"')")
+        c.execute("INSERT INTO tickets(key,project,title,state,created,updated) VALUES('A-2','A','follower','todo','x','x')")
+        c.execute("INSERT INTO deps(ticket,blocker) VALUES('A-2','A-1')")
+        c.execute("UPDATE tickets SET state='in_review', meta=? WHERE key='A-1'", (json.dumps({"staged": {"branch": "feat-a"}}),))
+        self.assertEqual([t["key"] for t in bl["ready"](c, "A")], ["A-2"])
+        self.assertEqual(bl["speculative_bases"](c, "A-2"), [("A-1", "feat-a", None)])
+        c.execute("UPDATE tickets SET state='in_progress', claimed_by='w2' WHERE key='A-2'")
+        done = lambda final=False: bl["cmd_done"](Namespace(key="A-2", message=None, tldr=None, force=False, final=final, force_merge=False))
+        with patch.dict(os.environ, {"BL_AGENT": "w2"}):
+            with self.assertRaises(SystemExit):
+                done(final=True)                               # merging on an unmerged blocker is still refused
+            done()
+        self.assertEqual(c.execute("SELECT state FROM tickets WHERE key='A-2'").fetchone()[0], "in_review")
+        with self.assertRaises(SystemExit):
+            done()                                             # approving the stacked PR waits for the blocker
+        c.execute("UPDATE tickets SET meta='{}' WHERE key='A-1'")
+        c.execute("UPDATE tickets SET state='in_progress', claimed_by='w2' WHERE key='A-2'")
+        with patch.dict(os.environ, {"BL_AGENT": "w2"}), self.assertRaises(SystemExit):
+            done()                                             # an unstaged blocker gives no branch to stack on
+
     def test_park_waits_for_blockers_then_resumes(self):
         c, bl = self.c, self.bl
         c.execute("INSERT INTO tickets(key,project,title,state,created,updated) VALUES('A-2','A','follower','in_progress','x','x')")

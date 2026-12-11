@@ -296,7 +296,7 @@ WHERE t.state='todo' {proj} {mode}
   AND (t.assignee IS NULL OR t.assignee=:agent)
   AND NOT EXISTS (SELECT 1 FROM deps d JOIN tickets b ON b.key=d.blocker
                   WHERE d.ticket=t.key AND b.state NOT IN ('done','canceled')
-                    AND NOT ((b.state='in_progress' OR json_extract(b.meta,'$.parked') IS NOT NULL)
+                    AND NOT ((b.state IN ('in_progress','in_review') OR json_extract(b.meta,'$.parked') IS NOT NULL)
                              AND json_extract(b.meta,'$.staged.branch') IS NOT NULL
                              -- never speculative: showcases, deploys, and tickets with meta.speculate=false
                              AND json_extract(t.meta,'$.showcase_for') IS NULL AND lower(t.title) NOT LIKE 'deploy%'
@@ -1081,7 +1081,7 @@ def review_policy(c, t):
 def cmd_done(a):
     c = connect()
     why = blockers_unfinished_reason(c, a.key.upper())
-    if why and not a.force:
+    if why and not a.force and not stacked_review(c, ticket(c, a.key), a):
         die(f"{a.key.upper()}: {why} (or pass --force)")
     gate = merge_gate(ticket(c, a.key), a.message, getattr(a, "force_merge", False))   # outside the write lock
     with tx(c):
@@ -1877,7 +1877,8 @@ def staged_of(t):
 def speculative_bases(c, key):
     """(blocker key, branch, pr) for every unfinished blocker this ticket is starting on top of."""
     return [(b["key"], staged_of(b)["branch"], staged_of(b).get("pr")) for b in open_blockers(c, key)
-            if (b["state"] == "in_progress" or json.loads(b["meta"]).get("parked")) and (staged_of(b) or {}).get("branch")]
+            if (b["state"] in ("in_progress", "in_review") or json.loads(b["meta"]).get("parked"))
+            and (staged_of(b) or {}).get("branch")]
 
 def cmd_stage(a):
     c = connect()
@@ -1901,6 +1902,11 @@ def cmd_stage(a):
                            (t["key"],)).fetchall():
             event(c, "comment", f["key"], body=f"{t['key']} {body}. If you build on its branch, rebase onto origin/{a.branch or '(its PR)'} now.")
     print("unstaged" if a.clear else f"staged {t['key']} on {a.branch}")
+
+def stacked_review(c, t, a):
+    """A stacked PR may go to review on staged, unmerged blockers: it isn't merging, only the human's merge waits."""
+    return (t["state"] != "in_review" and not a.final and review_policy(c, t) != "self"
+            and all((staged_of(b) or {}).get("branch") for b in open_blockers(c, t["key"])))
 
 def blockers_unfinished_reason(c, key):
     ob = open_blockers(c, key)
