@@ -49,24 +49,32 @@ test('an old /backlog link lands on /projects', { skip }, async () => {
   await page.waitForSelector('#backlog:not([hidden]) .bl-tabs');
 });
 
-test('Overview has the open-projects list and no In flight section', { skip }, async () => {
+test('Overview: project cards on the left, Morning brief | Waiting on me tabs on the right, no lane list', { skip }, async () => {
   await page.goto(BASE + '/projects?tab=overview');
-  await page.waitForSelector('.bl-open-projects');
+  await page.waitForSelector('.bl-ov .bl-ov-main .bl-pcards');
   const h2 = await page.$$eval('#backlog .bl-h2', hs => hs.map(h => h.textContent.trim()));
   assert.ok(h2.includes('Open projects'), h2.join(','));
   assert.ok(!h2.includes('In flight'), h2.join(','));
-  assert.equal(await page.locator('.bl-open-projects .bl-chev').count(), 0, 'Overview rows are read-only');
+  assert.equal(await page.locator('.bl-ov-main > .bl-lanes').count(), 0, 'no open-projects lane list (it lives on the Projects tab)');
+  assert.equal(await page.locator('.bl-ov-side [role="tab"]').count(), 2);
+  await page.click('#bl-ov-tab-you');
+  await page.waitForSelector('#bl-ov-tab-you[aria-selected="true"]');
+  await page.waitForSelector('.bl-ov-body .bl-needs-bare');
+  assert.equal(await page.locator('.bl-ov-body .bl-needs-head').count(), 0, 'the tab is the header');
+  await page.reload();
+  await page.waitForSelector('#bl-ov-tab-you[aria-selected="true"]');   // the pick is remembered
+  await page.click('#bl-ov-tab-brief');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'overview.png'), fullPage: true });
 });
 
 const checked = () => page.$eval('.board-controls .seg [aria-checked="true"]', b => (b.tagName === 'SELECT' ? b.selectedOptions[0].textContent : b.textContent).trim());
 const fresh = async () => { await page.goto(BASE + '/projects?tab=overview'); await page.evaluate(() => localStorage.clear()); };
 
-test('Projects tab defaults to every lane expanded and Open', { skip }, async () => {
+test('Projects tab defaults to every lane collapsed and Open', { skip }, async () => {
   await fresh();
   await page.goto(BASE + '/projects?tab=projects');
   await page.waitForSelector('.bl-lanes .bl-chev');
-  assert.equal(await page.locator('.bl-lanes .bl-chev:not(.open)').count(), 0);
+  assert.equal(await page.locator('.bl-lanes .bl-chev.open').count(), 0);
   assert.equal(await checked(), 'Open');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'projects.png'), fullPage: true });
 });
@@ -84,20 +92,20 @@ test('Projects tab remembers collapse and filter; the project page and Overview 
   await fresh();
   await page.goto(BASE + '/projects?tab=projects');
   await page.waitForSelector('.bl-collapse-all');
-  await page.click('.bl-collapse-all');
+  await page.click('.bl-collapse-all');   // lanes start collapsed, so this is Expand all
   await page.selectOption('.board-controls select.seg-select', '24');
   await page.reload();
-  await page.waitForSelector('.bl-lane-compact');
-  assert.equal(await page.locator('.bl-lanes .bl-chev.open').count(), 0, 'lanes stay collapsed');
+  await page.waitForSelector('.bl-lanes .bl-chev.open');
+  assert.equal(await page.locator('.bl-lanes .bl-chev:not(.open)').count(), 0, 'lanes stay expanded');
   assert.equal(await checked(), '+ 24h');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'projects-remembered.png'), fullPage: true });
   await page.goto(BASE + '/projects/CHITO');
   await page.waitForSelector('.bl-table');
   assert.equal(await checked(), 'All', 'project page keeps its own filter');
   await page.goto(BASE + '/projects?tab=overview');
-  await page.waitForSelector('.bl-open-projects');
+  await page.waitForSelector('.bl-pcards');
   assert.equal(await page.locator('#backlog .board-controls').count(), 0, 'Overview has no controls');
-  assert.equal(await page.locator('.bl-open-projects .bl-chev').count(), 0);
+  assert.equal(await page.locator('.bl-ov .bl-chev').count(), 0);
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'overview.png'), fullPage: true });
 });
 
@@ -115,7 +123,7 @@ test('project page remembers its filter and sort; the Projects tab ignores them'
   await page.goto(BASE + '/projects?tab=projects');
   await page.waitForSelector('.bl-lanes .bl-chev');
   assert.equal(await checked(), 'Open');
-  assert.equal(await page.locator('.bl-lanes .bl-chev:not(.open)').count(), 0);
+  assert.equal(await page.locator('.bl-lanes .bl-chev.open').count(), 0, 'lanes keep their own default: collapsed');
 });
 
 test('the board still works with storage blocked', { skip }, async () => {

@@ -1832,7 +1832,7 @@ body.fx-full .fx-chart { height: 220px; }
 .bl-compact-run { grid-template-columns: 18px 2.8rem minmax(0, 1fr) 8rem 6.5rem 2.8rem 15rem; }
 .bl-compact-run > .bl-compact-row > * { min-width: 0; }
 .bl-compact-row .bl-compact-model, .bl-compact-row .bl-compact-why, .bl-compact-row .bl-compact-exec { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bl-compact-row .bl-compact-since { text-align: right; }
+.bl-compact-row .bl-compact-since { text-align: right; white-space: nowrap; min-width: 3.5em; }
 .bl-compact-head { grid-template-columns: minmax(0, 1fr) 8.5rem 5.5rem 17.5rem 140px; }
 .bl-compact-head .bl-lane-badges { overflow: hidden; }
 .bl-chip-act { letter-spacing: 1.5px; font-size: 8px; padding: 0 4px 0 5.5px; }
@@ -1979,3 +1979,49 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .bl-proj-setup .bl-archive { margin-left: auto; }
 /* sidebar: Projects / Deployment / Org, a divider, then Sessions / Schedules / Artifacts */
 .views-div { border: 0; border-top: 1px solid var(--color-rule-2); margin: var(--space-xs) var(--space-sm); }
+
+/* ---- Overview (renderOverview in public/backlog.js): project cards left, Morning brief | Waiting on me right ---- */
+.bl-ov { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xl); align-items: start; }
+@media (max-width: 1100px) { .bl-ov { grid-template-columns: minmax(0, 1fr); } }
+.bl-ov-main .bl-open-head { margin-top: 0; }
+.bl-pcards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); }
+@media (max-width: 700px) { .bl-pcards { grid-template-columns: minmax(0, 1fr); } }
+.bl-pcard { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: var(--space-md); border: 1px solid var(--color-rule-sheet); border-radius: var(--radius-box);
+  background: var(--color-sheet); color: var(--color-ink); text-decoration: none; }
+.bl-pcard:hover { border-color: var(--color-ink-2); }
+.bl-pcard:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.bl-pcard.pst-executing { border-left: 3px solid var(--bl-done); }
+.bl-pcard.pst-orphan { border-left: 3px solid var(--bl-failed); }
+.bl-pcard-top { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+.bl-pcard-key { font: 400 11.5px var(--font-mono); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bl-pcard-ago { margin-left: auto; font: 400 11.5px var(--font-mono); color: var(--color-muted); white-space: nowrap; }
+.bl-pcard-name { font: 700 15px/1.25 var(--font-display); letter-spacing: -0.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bl-pcard:hover .bl-pcard-name { text-decoration: underline; text-decoration-color: var(--color-accent); text-underline-offset: .15em; }
+.bl-pcard-desc { font: 400 12.5px/1.4 var(--font-body); color: var(--color-ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bl-pcard-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-sm); }
+.bl-pcard-facts .bl-compact-you { margin-left: 0; }
+.bl-pcard-facts .bl-progress { flex: 1 1 60px; min-width: 60px; }
+.bl-pcard-latest { display: grid; gap: 3px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--color-rule-sheet); }
+.bl-pcard-line { display: flex; align-items: center; gap: 6px; min-width: 0; font: 400 12.5px/1.35 var(--font-body); color: var(--color-ink-2); }
+.bl-pcard-ic { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; }
+.bl-pcard-ic svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.bl-pcard-ic svg .fill { fill: currentColor; stroke: none; }
+.bl-pcard-line.run .bl-pcard-ic { color: var(--bl-in_progress); }
+.bl-pcard-line.done .bl-pcard-ic { color: var(--bl-done); }
+.bl-pcard-line.you { color: var(--bl-failed); }
+.bl-pcard-line.more { padding-left: 20px; color: var(--color-muted); font-size: 12px; }
+.bl-pcard-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bl-pcard-when { margin-left: auto; padding-left: var(--space-sm); font: 400 11.5px var(--font-mono); color: var(--color-muted); white-space: nowrap; }
+.bl-ov-side { position: sticky; top: var(--space-sm); display: flex; flex-direction: column; max-height: calc(100dvh - 2 * var(--space-md)); min-height: 0; }
+@media (max-width: 1100px) { .bl-ov-side { position: static; max-height: none; } }
+.bl-ov-tabs { margin-bottom: var(--space-sm); }
+.bl-ov-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.bl-ov-body .brief.brief-side { max-width: none; margin: 0; padding: var(--space-md) var(--space-lg); }
+.bl-ov-body .brief-side .md, .bl-ov-body .brief-side .brief-body { max-width: none; }
+.bl-needs-bare { margin: 0; }
+.bl-needs-bare .bl-needs-row:first-child { border-top: 0; }
+.bl-needs-bare .bl-needs-row { grid-template-columns: minmax(0, 1fr) auto 28px; gap: 4px var(--space-md); }
+.bl-needs-bare .bl-needs-row > .bl-needs-title { grid-column: 1 / 3; grid-row: 1; }
+.bl-needs-bare .bl-needs-row > .bl-needs-why { grid-column: 1; grid-row: 2; white-space: normal; min-width: 0; }
+.bl-needs-bare .bl-needs-row > .bl-needs-act { grid-column: 2; grid-row: 2; }
+.bl-needs-bare .bl-needs-row > :nth-child(4) { grid-column: 3; grid-row: 1; }

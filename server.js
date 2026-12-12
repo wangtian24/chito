@@ -124,6 +124,7 @@ const STATIC = {
   '/schedules.js': ['public/schedules.js', 'text/javascript'],
   '/schedules.css': ['public/schedules.css', 'text/css'],
   '/teams.js': ['public/teams.js', 'text/javascript'],
+  '/team-icons.js': ['public/team-icons.js', 'text/javascript'],
   '/teams.css': ['public/teams.css', 'text/css'],
   '/org.js': ['public/org.js', 'text/javascript'],
   '/brief.js': ['public/brief.js', 'text/javascript'],
