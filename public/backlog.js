@@ -275,6 +275,17 @@ function sessionLink(s, label) {
   return a;
 }
 
+// A click anywhere outside the usage pop-up closes it for good, even if that click redraws the page first.
+document.addEventListener('pointerdown', e => { if (!e.target.closest?.('.bl-usage-pop, .bl-usage-info')) ui.usagePopOpen = false; }, true);
+// PR states arrived (app.js loadPrs): redraw just the project's usage line, whose PRs-shipped count depends on them.
+export function refreshUsageLine() {
+  const cur = $('.bl-usage-top');
+  const key = cur?.dataset.project, p = key && bl.data?.projects?.find(x => x.key === key);
+  if (!p) return;
+  const nu = usageLine(p, bl.data.tickets.filter(t => t.project === key));
+  if (nu) cur.replaceWith(nu);
+}
+
 // ---------- render ----------
 export function renderBacklog() {
   const root = $('#backlog-inner');
@@ -950,7 +961,7 @@ function shippedPrs(tks) {
   const urls = new Set();
   for (const t of tks) for (const pr of t.prs || []) {
     const st = ((ctx.getPr ? ctx.getPr(pr.url) : null)?.state || '').toUpperCase();
-    if (st === 'MERGED' || (!st && t.state === 'done')) urls.add(pr.url);
+    if (st === 'MERGED' || (!st && t.state === 'done')) urls.add(pr.url.toLowerCase());
   }
   return urls.size;
 }
@@ -958,7 +969,7 @@ function shippedPrs(tks) {
 // Total time | $ · turns · tokens | $ / PR shipped | N PRs shipped [i]; the [i] pop-up splits the total.
 function usageLine(p, tks) {
   if (!p.usage) return null;
-  const row = el('div', 'bl-usage-row bl-usage-top');
+  const row = el('div', 'bl-usage-row bl-usage-top'); row.dataset.project = p.key;
   row.append(usageStat(tr('Total'), p.usage));
   const n = shippedPrs(tks);
   if (n) {
@@ -981,11 +992,14 @@ function usageLine(p, tks) {
     const pop = el('div', 'bl-usage-pop'); pop.id = id; pop.setAttribute('popover', '');
     for (const [label, u] of parts) { const r = usageStat(label, u); r.classList.add('bl-usage-pop-row'); pop.append(r); }
     pop.append(el('div', 'bl-usage-note', tr('Execution: sessions working one ticket. Orchestration: orchestrator sessions and sessions shared by several tickets.')));
-    btn.addEventListener('click', () => requestAnimationFrame(() => {   // place under the button
+    const place = () => {   // under the button, right edges aligned
       const b = btn.getBoundingClientRect();
       pop.style.top = `${b.bottom + 6}px`; pop.style.left = `${Math.max(8, b.right - pop.offsetWidth)}px`;
-    }));
+    };
+    // Remember it's open, so a refresh (which redraws the page) shows it again in place.
+    pop.addEventListener('toggle', e => { ui.usagePopOpen = e.newState === 'open'; if (ui.usagePopOpen) place(); });
     row.append(btn, pop);
+    if (ui.usagePopOpen) requestAnimationFrame(() => { if (pop.isConnected && !pop.matches(':popover-open')) pop.showPopover(); });
   }
   return row;
 }
