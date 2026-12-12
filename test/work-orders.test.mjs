@@ -120,6 +120,14 @@ test('a triage that fails after filing reports what it filed, not "Couldn\'t fil
   assert.ok(slack.reactions.includes(`+white_check_mark@${ts}`));
   assert.deepEqual(wo.loadState().orders[ts].tickets, ['MC-OPS-281']);
   assert.equal(wo.loadState().orders[ts].error, null);
+
+  // The backlog can't be read either: not "Couldn't file this" (a retry could file twice), but "not sure".
+  const s2 = fakeSlack(), ts2 = later(160);
+  s2.top.push({ ts: ts2, user: ME, text: 'another order' });
+  let tries = 0;
+  await wo.tick({ slack: s2, states: async () => ({}), triage: async () => { throw new Error('claude timed out after 15 min'); }, filed: async () => { tries++; throw new Error('bl timed out'); } });
+  assert.equal(tries, 2);
+  assert.match(s2.posts[0].text, /^\*Not sure this was filed\.\* claude timed out after 15 min \(and the backlog could not be checked.*bl timed out/);
 });
 
 test('run errors: the real cause, never the stdin warning; stdin is closed so the warning never happens', async () => {
@@ -135,6 +143,8 @@ test('run errors: the real cause, never the stdin warning; stdin is closed so th
   assert.ok(Date.now() - t0 < 2500);
   assert.equal((await wo.runForTest(process.execPath, ['-e', script], { input: 'hi' })).trim(), 'eof:hi');
   await assert.rejects(wo.runForTest(process.execPath, ['-e', "console.error('Warning: no stdin data received in 3s');console.error('boom');process.exit(4)"]), /node exited with code 4: boom$/);
+  const trace = 'Error: config is broken\n' + Array.from({ length: 10 }, (_, i) => `    at f${i} (x.js:${i})`).join('\n');
+  assert.match(wo.runError({ code: 1 }, trace, { cmd: 'claude', timeout: 60000 }), /^claude exited with code 1: Error: config is broken\n…\n    at f4/);
 });
 
 test('filedBy: tickets one triage run touched, from the backlog events under its actor', async () => {
@@ -143,8 +153,10 @@ test('filedBy: tickets one triage run touched, from the backlog events under its
     { actor: A, ticket: 'P-1', kind: 'created', body: 'x' }, { actor: A, ticket: 'P-1', kind: 'comment', body: 'y' },
     { actor: 'chito-work-orders:9.9', ticket: 'P-2', kind: 'created' }, { actor: 'daemon:1', ticket: 'P-1', kind: 'claim' },
     { actor: A, ticket: 'P-3', kind: 'comment' }, { actor: A, ticket: 'P-4', kind: 'comment' }, { actor: A, ticket: 'P-4', kind: 'state', body: 'todo → canceled' },
+    { actor: A, ticket: 'P-5', kind: 'state', body: 'failed → todo' }, { actor: A, ticket: 'P-6', kind: 'go', body: 'go: runs even while the project is paused' },
   ];
-  assert.deepEqual(await wo.filedBy(A, { log }), [{ key: 'P-1', action: 'created' }, { key: 'P-3', action: 'commented' }, { key: 'P-4', action: 'canceled' }]);
+  assert.deepEqual(await wo.filedBy(A, { log }), [{ key: 'P-1', action: 'created' }, { key: 'P-3', action: 'commented' }, { key: 'P-4', action: 'canceled' },
+    { key: 'P-5', action: 'reopened' }, { key: 'P-6', action: 'started' }]);
 });
 
 test('an order interrupted mid-triage is not triaged again', async () => {
