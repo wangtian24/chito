@@ -1,5 +1,6 @@
 """Bot posts (CHITO-BOTS-17): `bot post "…" [--thread TS]` from inside a bot session puts a short update in the teams
-Slack channel (#mapcouch-teams), as "*Growth head:* …". bots.py imports this module and dispatches `post` and `outbox`.
+Slack channel (#mapcouch-teams), as "*Growth head:* …". `--to CHANNEL` puts it in another channel instead (a team's own,
+e.g. the Growth daily in #mapcouch-growth): up to TO_MAX_LINES lines, no threads. bots.py imports this module and dispatches `post` and `outbox`.
 
 The post is a row in bot_posts (an outbox); chito sends it (lib/teams-channel.js: right away when `bot post` pokes
 POST /api/bots/posts/flush, else on its next channel check) and records the Slack ts on the row with
@@ -36,6 +37,10 @@ CREATE INDEX IF NOT EXISTS bot_posts_ts ON bot_posts(ts);
 """
 MAX_LINES = 8
 MAX_CHARS = 1200
+# --to CHANNEL: a post in another channel (a team's own channel, e.g. the Growth daily in #mapcouch-growth). Longer, and
+# no thread follow-up there (replies only come back from the teams channel).
+TO_MAX_LINES = 20
+TO_MAX_CHARS = 3000
 FLUSH_WAIT = 12   # seconds `bot post` waits for chito to send it before saying it is queued
 
 
@@ -47,6 +52,8 @@ def bind(g, bots_mod):
 
 def migrate(c):
     c.executescript(SCHEMA)
+    if "target" not in [r[1] for r in c.execute("PRAGMA table_info(bot_posts)")]:
+        c.execute("ALTER TABLE bot_posts ADD COLUMN target TEXT")   # --to: the channel asked for (NULL = teams channel)
 
 
 def label(c, bot):
@@ -74,12 +81,15 @@ def used(c, name):
                      (name, _since())).fetchone()[0]
 
 
-def check(c, name, text, thread):
+def check(c, name, text, thread, target=None):
     if not text:
-        B.die('usage: bot post "short update" [--thread TS]  (from inside a bot session)')
+        B.die('usage: bot post "short update" [--thread TS] [--to CHANNEL]  (from inside a bot session)')
+    if target and thread is not None:
+        B.die("bot post: --to and --thread don't go together (threads are followed in the teams channel only)")
     lines = [ln for ln in text.splitlines()]
-    if len(lines) > MAX_LINES or len(text) > MAX_CHARS:
-        B.die(f"bot post: keep it short (at most {MAX_LINES} lines and {MAX_CHARS} characters; this is {len(lines)} lines, "
+    ml, mc = (TO_MAX_LINES, TO_MAX_CHARS) if target else (MAX_LINES, MAX_CHARS)
+    if len(lines) > ml or len(text) > mc:
+        B.die(f"bot post: keep it short (at most {ml} lines and {mc} characters; this is {len(lines)} lines, "
               f"{len(text)} characters). Put the detail in a ticket, memo or arti page and link it.")
     if thread is not None and not c.execute("SELECT 1 FROM bot_posts WHERE ts=? AND thread_ts IS NULL", (thread,)).fetchone():
         B.die(f"bot post --thread {thread}: not the thread of a bot post (only a top-level bot post's ts); "
@@ -90,18 +100,24 @@ def check(c, name, text, thread):
               "Save it for the next brief, or put it in the team memo.")
 
 
-def _insert(c, bot, text, thread=None, lbl=None):
+def _insert(c, bot, text, thread=None, lbl=None, target=None):
     """Queue a post inside the caller's transaction, unchecked (the morning brief, brief.py, has its own limits)."""
-    pid = c.execute("INSERT INTO bot_posts(bot,label,text,thread_ts,created) VALUES(?,?,?,?,?)",
-                    (bot["name"], lbl or label(c, bot), text, thread, B.now())).lastrowid
-    B.event(c, "bot", body=f"bot {bot['name']}: post #{pid} queued for Slack" + (f" (thread {thread})" if thread else ""))
+    pid = c.execute("INSERT INTO bot_posts(bot,label,text,thread_ts,created,target) VALUES(?,?,?,?,?,?)",
+                    (bot["name"], lbl or label(c, bot), text, thread, B.now(), target)).lastrowid
+    B.event(c, "bot", body=f"bot {bot['name']}: post #{pid} queued for Slack" + (f" (thread {thread})" if thread else "")
+            + (f" (to #{target})" if target else ""))
     return pid
 
 
-def queue(c, bot, text, thread=None):
+def norm_target(t):
+    t = (t or "").strip().lstrip("#")
+    return t or None
+
+
+def queue(c, bot, text, thread=None, target=None):
     with B.tx(c):   # the check inside the write lock: posts run in parallel can't pass the limit together
-        check(c, bot["name"], text, thread)
-        return _insert(c, bot, text, thread)
+        check(c, bot["name"], text, thread, target)
+        return _insert(c, bot, text, thread, target=target)
 
 
 def poke():
@@ -136,7 +152,8 @@ def cmd(c, a):
     if a.action == "post":
         bot = BOTS.resolve_self(c, None)   # BL_BOT, the bot's session, or its home dir; never a name argument
         thread = str(a.thread) if a.thread is not None else None
-        pid = queue(c, bot, _text(a), thread)
+        target = norm_target(getattr(a, "to", None))
+        pid = queue(c, bot, _text(a), thread, target)
         poked = poke()
         r = row(c, pid)
         if poked:
@@ -146,7 +163,8 @@ def cmd(c, a):
                 r = row(c, pid)
         left = per_day(c) - used(c, bot["name"])
         if r["ts"]:
-            msg = f"posted to Slack as {r['label']} (post #{pid}, ts {r['ts']}); {left} post(s) left today. Replies in its thread come to your inbox."
+            msg = (f"posted to Slack as {r['label']} (post #{pid}, ts {r['ts']}" + (f", #{target}" if target else "") + f"); {left} post(s) left today."
+                   + ("" if target else " Replies in its thread come to your inbox."))
         elif r["error"]:
             msg = f"post #{pid} failed: {r['error']}"
         else:
@@ -183,4 +201,5 @@ def add_args(p):
     p.add_argument("--ts", help="outbox ID: the Slack ts it was posted as (chito)")
     p.add_argument("--channel", help="outbox ID --ts: the Slack channel id (chito)")
     p.add_argument("--error", help="outbox ID: why sending failed (chito)")
+    p.add_argument("--to", help="post: another Slack channel (name or id), e.g. mapcouch-growth; default the teams channel")
     p.add_argument("--pending", action="store_true", help="outbox: queued posts chito has not sent yet")

@@ -204,3 +204,21 @@ test('a failed record is retried without posting twice; a failing send stays que
   assert.match(row.error, /ratelimited/); assert.equal(row.ts, null);
 });
 const DEFAULT_RECORD = async (id, { ts, channel, error }) => execFileSync(BL, ['bot', 'outbox', String(id), ...(ts ? ['--ts', ts, '--channel', channel] : ['--error', error])], { env: process.env });
+
+test('bot post --to CHANNEL goes to that channel, longer allowed, no thread followed; --to with --thread is refused', async () => {
+  execFileSync(BL, ['config', 'global', 'bot_posts_per_day', '20'], { env: process.env });
+  const long = Array.from({ length: 15 }, (_, i) => `line ${i}`).join('\n');
+  const r = bl(['bot', 'post', long, '--to', '#mapcouch-growth'], { BL_BOT: 'cos' });
+  assert.equal(r.status, 0, r.stderr);
+  const both = bl(['bot', 'post', 'x', '--to', 'mapcouch-growth', '--thread', postTs], { BL_BOT: 'cos' });
+  assert.notEqual(both.status, 0); assert.match(both.stderr, /--to and --thread/);
+  const slack = fakeSlack(); const chans = [];
+  slack.resolve = async n => (n === 'mapcouch-growth' ? 'CGROWTH' : 'CTEAMS');
+  const post = slack.post; slack.post = async (c, th, t) => { chans.push(c); return post(c, th, t); };
+  await tc.teamsTick(wo.loadSettings(), slack, { ...fakeBots().deps });
+  assert.deepEqual(chans, ['CGROWTH']);
+  const row = JSON.parse(execFileSync(BL, ['bot', 'outbox', 'cos', '--json'], { env: process.env, encoding: 'utf8' }))[0];
+  assert.equal(row.target, 'mapcouch-growth'); assert.equal(row.channel, 'CGROWTH');
+  assert.equal(tc.loadTeamsState().threads[row.ts], undefined, 'not followed: replies come back from the teams channel only');
+  execFileSync(BL, ['config', 'global', 'bot_posts_per_day', '4'], { env: process.env });
+});
