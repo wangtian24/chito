@@ -4,6 +4,7 @@
 // to a terminal session with their replies, a send box, Open in terminal, and the session chain with handoff notes.
 // The team page (public/teams.js) embeds the same pane for its head. Data: /api/bots, /api/bots/NAME (lib/bots.js).
 // Rendered inside the Projects view like /teams; the board's helpers come in as K (teams.js passes its kit).
+import { teamLook, botLook, iconEl } from '/team-icons.js';
 import { t as tr, tp as trp } from '/i18n.js';
 import { briefSection } from '/brief.js';
 
@@ -73,10 +74,11 @@ async function openTerminal(K, name) {
 
 // ---- the org tree (left): You → Chief of Staff → team heads, one row each, like a file tree ----
 const tileText = b => (b.tiles || []).filter(x => x.value != null).map(x => `${x.name} ${x.value}`).join(' · ') || b.numbers || '';
-function treeRow(K, { depth, last, href, name, sub, status, waiting, unread, on, empty }) {
+function treeRow(K, { depth, last, href, name, sub, status, waiting, unread, on, empty, icon }) {
   const r = K.linkTo(el('a', `org-tr d${depth}${last ? ' last' : ''}${on ? ' on' : ''}${empty ? ' empty' : ''}`), href);
   const line = el('div', 'org-tr-line');
   if (status) { const dot = el('i', `org-dot org-st-${status}`); dot.title = (STATUS[status] || (() => status))(); line.append(dot); }
+  if (icon) line.append(icon);
   line.append(el('span', 'org-tr-name', name));
   if (sub) line.append(el('span', 'num org-tr-bot', sub));
   line.append(el('span', 'org-sp'));
@@ -92,19 +94,19 @@ function buildTree(K, route) {
   tree.append(treeRow(K, { depth: 0, href: '/projects', name: tr('You'), waiting: d.you?.waiting }));
   const cos = d.bots.filter(b => b.role === 'cos');
   const heads = d.bots.filter(b => b.role === 'head');
-  for (const b of cos) tree.append(treeRow(K, { depth: 1, last: true, href: orgPath(b.name, route.tab), name: tr('Chief of Staff'), sub: b.name, status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name }));
+  for (const b of cos) tree.append(treeRow(K, { depth: 1, last: true, href: orgPath(b.name, route.tab), name: tr('Chief of Staff'), sub: b.name, icon: iconEl(botLook(b, d.teams || []), 18), status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name }));
   if (!cos.length) tree.append(treeRow(K, { depth: 1, last: true, href: '/org', name: tr('No Chief of Staff yet: bot add cos --role cos'), empty: true }));
   const kids = [...heads.map(b => ({ b })), ...(d.headless || []).map(key => ({ key }))];
   kids.forEach((k, i) => {
     const last = i === kids.length - 1;
     if (k.b) {
       const b = k.b;
-      const row = treeRow(K, { depth: 2, last, href: orgPath(b.name, route.tab), name: b.teamName || b.team || b.name, sub: b.name, status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name });
+      const row = treeRow(K, { depth: 2, last, href: orgPath(b.name, route.tab), name: b.teamName || b.team || b.name, sub: b.name, icon: iconEl(botLook(b, d.teams || []), 18), status: b.status, waiting: b.waiting, unread: b.unread, on: route.sel === b.name });
       row.append(el('div', 'org-tr-nums', tileText(b)));
       tree.append(row);   // the team page link is in the head above the chat
     } else {
       const t = d.teams.find(x => x.key === k.key);
-      tree.append(treeRow(K, { depth: 2, last, href: `/teams/${encodeURIComponent(k.key)}`, name: t?.name || k.key, sub: tr('no head'), empty: true }));
+      tree.append(treeRow(K, { depth: 2, last, href: `/teams/${encodeURIComponent(k.key)}`, name: t?.name || k.key, sub: tr('no head'), icon: iconEl(teamLook(k.key, d.teams || []), 18), empty: true }));
     }
   });
   return tree;
@@ -181,7 +183,7 @@ export function renderOrg(root, route, K) {
   const b = d.bots.find(x => x.name === sel);
   if (!b) { main.append(el('div', 'prs-empty', d.error ? tr('Loading…') : tr('No bot {name}.', { name: sel }))); return; }
   const head = el('div', 'org-main-head');
-  head.append(el('b', 'org-main-name', title(b)), el('span', 'num org-card-bot', b.name));
+  head.append(iconEl(botLook(b, d.teams || []), 24), el('b', 'org-main-name', title(b)), el('span', 'num org-card-bot', b.name));
   if (b.team) { const tl = K.linkTo(el('a', 'org-main-team', tr('Team page →')), `/teams/${encodeURIComponent(b.team)}`); head.append(tl); }
   const tabs = el('div', 'org-tabs');
   tabs.setAttribute('role', 'tablist');

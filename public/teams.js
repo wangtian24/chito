@@ -4,6 +4,7 @@
 // tickets, milestones and memo notes come from the board's /api/backlog. backlog.js hands over its helpers with setTeamsKit.
 import { t as tr, tp as trp } from '/i18n.js';
 import { parseOrgPath, renderOrg, headSection, headOf, refreshBots } from '/org.js';
+import { teamLook, iconEl } from '/team-icons.js';
 
 let K = null;   // the board's helpers (see setTeamsKit in backlog.js)
 export function setTeamsKit(kit) { K = kit; }
@@ -87,6 +88,14 @@ function pulseLink(pulse) {
   return a;
 }
 
+// A team's icon (public/team-icons.js), or null when the key names no team; size in px.
+export function teamIcon(key, size = 22) {
+  const teams = teamsData()?.teams || [];
+  if (!key || !teams.some(t => t.key === key)) return null;
+  return iconEl(teamLook(key, teams), size);
+}
+export const teamHue = key => teamLook(key, teamsData()?.teams || []).hue;
+
 // ---- board grouping ----
 // Projects in team groups: each team's (desk first, else in the order given), then projects in no team, then the
 // unowned ones (no team, in a team's repo). null when there are no teams: the board stays as it was.
@@ -107,8 +116,9 @@ export function groupHead(g) {
     const t = g.team;
     const keys = new Set(K.data().projects.filter(p => p.team === t.key).map(p => p.key));
     const n = humanWaiting(K.data().tickets.filter(x => keys.has(x.project))).length;
+    h.style.setProperty('--tm-hue', String(teamHue(t.key)));
     const name = K.linkTo(el('a', 'tm-ghead-name'), teamPath(t.key));
-    name.append(el('span', null, t.name), el('span', 'num tm-ghead-key', t.key));
+    name.append(teamIcon(t.key, 28), el('span', 'tm-ghead-label', t.name), el('span', 'num tm-ghead-key', t.key));
     h.append(name, tiles(t.tiles, true));
     const w = el('span', `tm-wait${n ? ' on' : ''}`, n ? trp(n, '{n} waiting on you', '{n} waiting on you') : tr('nothing waiting on you'));
     h.append(w, K.linkTo(el('a', 'tm-ghead-link', tr('Team page →')), teamPath(t.key)));
@@ -154,7 +164,10 @@ function renderTeam(root, key) {
   const head = headOf(K, key);
   if (head) sub.push(K.linkTo(el('a', 'tm-head-slot', tr('Head: {name}', { name: head })), `/org/${encodeURIComponent(head)}`));
   else sub.push(el('span', 'tm-head-slot', head === null ? tr('Head: none yet') : tr('Head: …')));
-  root.append(K.head(t.name, sub));
+  const hd = K.head(t.name, sub);
+  const ic = teamIcon(key, 30); const h1 = hd.querySelector('h1');
+  if (ic && h1) { h1.classList.add('tm-h1'); h1.style.setProperty('--tm-hue', String(teamHue(key))); h1.prepend(ic); }
+  root.append(hd);
   const charter = (det?.charter ?? t.charter ?? '').trim();
   if (charter) {
     const lines = charter.split('\n');

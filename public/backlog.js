@@ -7,7 +7,7 @@ import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
 import { WORKER_MODELS } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
 import { briefSection } from '/brief.js';
-import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav, refreshTeams } from '/teams.js';
+import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav, refreshTeams, teamIcon, teamHue } from '/teams.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -42,7 +42,10 @@ const CLOSED_OPTS = ['none', 'recent', 'all', 'finished'];
 const VIEW_KEYS = { project: ['blProjClosed', 'all'], lanes: ['blLanesClosed', 'none'] };
 const savedClosed = pg => { const [k, d] = VIEW_KEYS[pg]; const v = store.get(k, d); return CLOSED_OPTS.includes(v) ? v : d; };
 const savedSort = () => { const v = store.get('blProjSort', null); return v && typeof v.col === 'string' && (v.dir === 1 || v.dir === -1) ? v : { col: 'updated', dir: -1 }; };
-const savedCollapsed = () => { const v = store.get('blLanesCollapsed', []); return new Set(Array.isArray(v) ? v : []); };
+// Lanes start collapsed: what's remembered is the lanes opened by hand (a new key; the old blLanesCollapsed is dropped).
+const savedExpanded = () => { const v = store.get('blLanesExpanded', []); return new Set(Array.isArray(v) ? v : []); };
+const expanded = savedExpanded();
+const savedCollapsed = () => ({ has: k => !expanded.has(k), add: k => expanded.delete(k), delete: k => expanded.add(k) });
 const ui = { page: 'lanes', closedBy: { project: savedClosed('project'), lanes: savedClosed('lanes') }, q: '', sort: savedSort(), milestone: null,
   collapsed: savedCollapsed(),
   get closed() { return this.closedBy[this.page] || 'none'; } };
@@ -50,13 +53,17 @@ const ui = { page: 'lanes', closedBy: { project: savedClosed('project'), lanes: 
 const RECENT_HOURS = [0, 1, 2, 3, 6, 12, 24];
 ui.recentHours = RECENT_HOURS.includes(store.get('blRecentHours', 6)) ? store.get('blRecentHours', 6) : 6;
 function setClosed(v) { if (!VIEW_KEYS[ui.page]) return; ui.closedBy[ui.page] = v; store.set(VIEW_KEYS[ui.page][0], v); }
-const saveCollapsed = () => store.set('blLanesCollapsed', [...ui.collapsed]);
+const saveCollapsed = () => store.set('blLanesExpanded', [...expanded]);
 // How the Projects tab and Overview's Open projects order their projects; in progress first unless picked otherwise
 // (each remembered per browser on its own).
-const PROJ_SORTS = [['active', tr('In progress first')], ['latest', tr('Latest update')], ['waiting', tr('Waiting on you')], ['name', tr('Name')]];
-const savedProjSort = k => (PROJ_SORTS.some(([v]) => v === store.get(k)) ? store.get(k) : 'active');
+// recent: the last run or finish of any ticket, then the newest ticket added, then the project's own last update
+const PROJ_SORTS = [['recent', tr('Recent activity')], ['active', tr('In progress first')], ['latest', tr('Latest update')], ['waiting', tr('Waiting on you')], ['name', tr('Name')]];
+const savedProjSort = (k, dflt = 'active') => (PROJ_SORTS.some(([v]) => v === store.get(k)) ? store.get(k) : dflt);
 ui.projSort = savedProjSort('blLaneSort');
-ui.openSort = savedProjSort('blOpenSort');
+ui.openSort = savedProjSort('blOpenSort2', 'recent');   // a new key: the Overview's cards start on Recent activity
+const maxOf = (tks, f) => { let m = ''; for (const t of tks) for (const v of f(t)) if ((v || '') > m) m = v; return m; };
+const lastExec = tks => maxOf(tks, t => [t.spawn?.at, t.started, t.finished]);
+const lastAdded = tks => maxOf(tks, t => [t.created]);
 function lastActivity(p, tks) {
   let m = p.updated || p.created || '';
   for (const t of tks) if ((t.updated || '') > m) m = t.updated;
@@ -69,8 +76,12 @@ function sortProjects(projects, all, how = ui.projSort) {
   const cmp = {
     latest: (a, b) => latest(b).localeCompare(latest(a)),
     waiting: (a, b) => count(b, needsYou) - count(a, needsYou) || latest(b).localeCompare(latest(a)),
-    active: (a, b) => count(b, t => t.state === 'in_progress') - count(a, t => t.state === 'in_progress') || latest(b).localeCompare(latest(a)),
+    // running tickets first, then executing projects, then the latest update
+    active: (a, b) => count(b, t => t.state === 'in_progress') - count(a, t => t.state === 'in_progress')
+      || (b.status === 'executing') - (a.status === 'executing') || latest(b).localeCompare(latest(a)),
     name: (a, b) => (a.name || a.key).localeCompare(b.name || b.key),
+    recent: (a, b) => lastExec(by.get(b.key)).localeCompare(lastExec(by.get(a.key))) || lastAdded(by.get(b.key)).localeCompare(lastAdded(by.get(a.key)))
+      || latest(b).localeCompare(latest(a)),
   }[how] || (() => 0);
   return [...projects].sort(cmp);
 }
@@ -89,7 +100,7 @@ const ROW_KINDS = ['flight', 'done', 'you', 'failed'];
 const savedRows = () => { const v = store.get('blLanesRows', ROW_KINDS); return new Set(Array.isArray(v) ? v.filter(k => ROW_KINDS.includes(k)) : ROW_KINDS); };
 ui.rows = savedRows();
 const saveRows = () => store.set('blLanesRows', [...ui.rows]);
-try { for (const k of ['blCollapsed', 'blClosed2', 'blSort']) localStorage.removeItem('chito.' + k); } catch { }
+try { for (const k of ['blCollapsed', 'blLanesCollapsed', 'blClosed2', 'blSort']) localStorage.removeItem('chito.' + k); } catch { }
 ui.refresh = store.get('blRefresh', 60);
 ui.finSort = { col: 'finished', dir: -1 };
 
@@ -1493,7 +1504,8 @@ function msRow(m) {
   row.append(title, mwhy, act);
   return row;
 }
-function needsYouPanel(tks) {
+// bare: for the Overview's Waiting on me tab, where the tab is the header: always open, no fold toggle.
+function needsYouPanel(tks, { bare = false } = {}) {
   const all = tks.filter(needsYou);
   const allMs = (bl.data.milestones || []).filter(m => m.status === 'showcased' && tks.some(t => t.project === m.project));
   const dis = dismissedMap();
@@ -1504,8 +1516,8 @@ function needsYouPanel(tks) {
   const busy = tks.filter(handling);
   bl.needsOrder = [...items, ...busy];   // ← → step through the answered ones too
   if (!all.length && !allMs.length && !busy.length) return null;
-  const open = store.get('blNeedsOpen', true);
-  const box = el('div', `bl-needs${open ? '' : ' folded'}${items.length + ms.length ? '' : ' clear'}`);
+  const open = bare || store.get('blNeedsOpen', true);
+  const box = el('div', `bl-needs${bare ? ' bl-needs-bare' : ''}${open ? '' : ' folded'}${items.length + ms.length ? '' : ' clear'}`);
   // The header is the toggle: folding keeps the count in view, so nothing hides silently.
   const h = el('button', 'bl-needs-head'); h.type = 'button';
   h.innerHTML = '<svg class="bl-needs-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
@@ -1514,7 +1526,7 @@ function needsYouPanel(tks) {
   const sync = o => { box.classList.toggle('folded', !o); h.setAttribute('aria-expanded', String(o)); h.title = o ? tr('Fold this list') : tr('Show what is waiting on you'); };
   sync(open);
   h.addEventListener('click', () => { const o = box.classList.contains('folded'); store.set('blNeedsOpen', o); sync(o); });
-  box.append(h);
+  if (!bare) box.append(h);
   for (const t of items) { const row = needRow(t); row.append(dismissBtn(t.key, needSig(t))); box.append(row); }
   for (const m of ms) { const row = msRow(m); row.append(dismissBtn(m.key, msSig(m))); box.append(row); }
   if (!items.length && !ms.length) box.append(el('div', 'bl-needs-row bl-needs-none', tr('Nothing new waiting on you.')));
@@ -1632,17 +1644,7 @@ function renderLanes(root) {
       openSession: id => ctx.openSession(id), rerender: () => { if (currentTab() === 'stats' && !midEdit()) renderBacklog(); } });
     return;
   }
-  if (tab === 'overview') {
-    const br = briefSection({ md, linkTo, rerender: () => { if (currentTab() === 'overview' && !$('#backlog')?.hidden && !midEdit()) renderBacklog(); } });
-    if (br) root.append(br);   // the CoS's morning brief (public/brief.js)
-    const q = daemonQuota(); if (q) root.append(q);
-    const gl = goalNudgeLine(); if (gl) root.append(gl);
-    const ny = needsYouPanel(all); if (ny) root.append(ny);
-    const oh = el('div', 'bl-open-head'); oh.append(el('h2', 'bl-h2', tr('Open projects')), projSortControl('openSort', 'blOpenSort'));
-    root.append(oh, openProjects(sortProjects(projects, all, ui.openSort), all));
-    const rf = recentlyFinished(projects, all); if (rf) root.append(rf);
-    return;
-  }
+  if (tab === 'overview') { renderOverview(root, projects, all); return; }
   if (finishedMode()) setClosed('none');   // the Projects tab has no Finished view (it lives on the Tickets tab)
   const pf = laneProject() && projects.some(p => p.key === laneProject()) ? laneProject() : null;
   const ctl = controls(true, false, { projects, current: pf, pick: setLaneProject });
@@ -1827,25 +1829,153 @@ function flightRow(t, p, inPlace = false) {
   else r.append(el('span', 'bl-compact-sess none', tr('no session yet')));
   return r;
 }
-// Overview's list: open projects only, collapsed and read-only; the name goes to the project page.
-function openProjects(projects, all) {
-  const wrap = el('div', 'bl-lanes bl-open-projects');
-  wrap.style.setProperty('--cols', '1');
-  let n = 0, pendingHead = null;
-  const groups = teamGroups(projects);   // grouped by team when there are teams
-  for (const p of groups ? groups.flatMap(g => [g, ...g.projects]) : projects) {
-    if (p.kind) { pendingHead = groupHead(p); continue; }
+// ---- Overview: project cards on the left (two per row), Morning brief | Waiting on me on the right ----
+function renderOverview(root, projects, all) {
+  const q = daemonQuota(); if (q) root.append(q);
+  const gl = goalNudgeLine(); if (gl) root.append(gl);
+  const grid = el('div', 'bl-ov');
+  const main = el('section', 'bl-ov-main'); main.setAttribute('aria-label', tr('Open projects'));
+  const oh = el('div', 'bl-open-head'); oh.append(el('h2', 'bl-h2', tr('Open projects')), projSortControl('openSort', 'blOpenSort2'));
+  main.append(oh, projectCards(sortProjects(projects, all, ui.openSort), all));
+  grid.append(main, overviewSide(all));
+  root.append(grid);
+  const rf = recentlyFinished(projects, all); if (rf) root.append(rf);   // full width: its rows need the room
+}
+// Open projects: not done, and with an open ticket (or none yet).
+function isOpenProject(p, tks) { return p.status !== 'done' && !(tks.length && tks.every(t => FINAL.has(t.state))); }
+function projectCards(projects, all) {
+  const wrap = el('div', 'bl-pcards');
+  let n = 0;
+  for (const p of projects) {
     const tks = all.filter(t => t.project === p.key);
-    const open = tks.filter(t => !FINAL.has(t.state));
-    if (tks.length && !open.length) continue;
-    if (pendingHead) { wrap.append(pendingHead); pendingHead = null; }
-    const name = linkTo(el('a', 'bl-lane-name'), projPath(p.key));
-    name.append(el('span', 'bl-lane-key num', p.key), el('span', 'bl-lane-title', p.name));
-    const nameRow = el('div', 'bl-lane-namerow'); nameRow.append(name);
-    wrap.append(compactLane(p, tks, open, nameRow)); n++;
+    if (!isOpenProject(p, tks)) continue;
+    wrap.append(projectCard(p, tks)); n++;
   }
   if (!n) wrap.append(el('div', 'prs-empty', tr('No open projects.')));
   return wrap;
+}
+// A project's one-line description: its own (meta.description), else the first line of its standing instructions that
+// says what it is (a TEAM line's "(what it does)" or "Job: ..."; setup lines like "Code health" or "Follow the" skipped).
+const INSTR_SKIP = /^(code health|follow |read |spec\b|design\b|plan\b|source\b|goal reference|deploys?\b|review\b|decisions?\b|evidence\b|local smoke)/i;
+const firstSentence = x => { const m = String(x).match(/^(.+?[.!?])(\s|$)/); return (m ? m[1] : String(x)).trim(); };
+const cap1 = x => (x ? x[0].toUpperCase() + x.slice(1) : x);
+function projDesc(p) { return cap1(projDescRaw(p)); }
+function projDescRaw(p) {
+  if (p.meta?.description) return String(p.meta.description);
+  for (const raw of String(p.instructions || '').split('\n')) {
+    let l = raw.trim(); if (!l) continue;
+    if (/^TEAM\b/i.test(l)) {
+      const job = l.match(/\bJob:\s*(.+)/i); if (job) return firstSentence(job[1]);
+      const par = l.match(/\(([^()]{12,})\)/); if (par && !/^(desk\b|MC-)/i.test(par[1])) return par[1].replace(/^[\w -]+:\s*/, '');
+      continue;
+    }
+    l = l.replace(/^SCOPE\s*(\([^)]*\))?:\s*/i, '');
+    if (INSTR_SKIP.test(l) || /^https?:/i.test(l)) continue;
+    return firstSentence(l);
+  }
+  const tl = reportHidden(p) ? null : String(reportOf(p)?.md || '').match(/TL;DR\s*\n+([^\n]+)/i);
+  return tl ? firstSentence(tl[1]) : '';
+}
+// What happened last: the tickets running now (up to two), else the last one finished, else the report's TL;DR.
+function latestLines(p, tks) {
+  const out = [];
+  const run = tks.filter(t => t.state === 'in_progress').sort((a, b) => ((b.spawn?.at || b.started || '') > (a.spawn?.at || a.started || '') ? 1 : -1));
+  for (const t of run.slice(0, 2)) out.push({ kind: 'run', t, text: t.title, at: t.spawn?.at || t.started });
+  if (run.length > 2) out.push({ kind: 'more', text: tr('+{n} more running', { n: run.length - 2 }) });
+  if (!run.length) {
+    const d = tks.filter(t => t.state === 'done' && t.finished).sort((a, b) => (b.finished > a.finished ? 1 : -1))[0];
+    if (d) out.push({ kind: 'done', t: d, text: d.title, at: d.finished });
+  }
+  const you = tks.filter(t => needsYou(t) && t.state !== 'failed').sort((a, b) => ((b.changed || b.updated || '') > (a.changed || a.updated || '') ? 1 : -1))[0];
+  if (you) out.push({ kind: 'you', t: you, text: you.title, at: you.changed || you.updated });
+  return out;
+}
+const LATEST_IC = {
+  run: '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M8 5l11 7-11 7z"/></svg>',
+  done: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  you: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 16h.01"/></svg>',
+  more: '',
+};
+function projectCard(p, tks) {
+  const c = linkTo(el('a', `bl-pcard pst-${isOrphan(p) ? 'orphan' : p.status}`), projPath(p.key));
+  if (p.team) c.style.setProperty('--tm-hue', String(teamHue(p.team)));
+  const top = el('div', 'bl-pcard-top');
+  const ic = teamIcon(p.team, 18); if (ic) { ic.title = p.team; top.append(ic, el('span', 'sr-only', tr('Team {key}', { key: p.team }))); }
+  top.append(el('span', 'num bl-pcard-key', p.key));
+  const st = el('span', `bl-pstatus pst-${isOrphan(p) ? 'orphan' : p.status}`, isOrphan(p) ? tr('Orphaned') : PSTATE[p.status] || p.status);
+  st.title = projState(p).title; top.append(st);
+  const at = lastActivity(p, tks);
+  const ago = el('span', 'num bl-pcard-ago', at ? ctx.fmtRel(at) : ''); ago.title = at ? tr('Last update {when}', { when: ctx.fmtDateTime(at) }) : '';
+  top.append(ago);
+  c.append(top, el('div', 'bl-pcard-name', p.name));
+  const desc = projDesc(p); if (desc) { const d = el('div', 'bl-pcard-desc', desc); d.title = desc; c.append(d); }
+  const facts = el('div', 'bl-pcard-facts');
+  for (const s of ['in_progress', 'in_review', 'todo', 'failed']) { const n = tks.filter(t => t.state === s).length; if (n) { const x = statePill(s); x.append(el('span', 'num', String(n))); facts.append(x); } }
+  const ny = tks.filter(needsYou).length; if (ny) facts.append(el('span', 'bl-compact-you', trp(ny, '{n} needs you', '{n} need you')));
+  facts.append(progress(tks));
+  c.append(facts);
+  const nm = nextMilestone(p);
+  const lines = latestLines(p, tks);
+  if (lines.length || nm) {
+    const box = el('div', 'bl-pcard-latest');
+    if (nm) {
+      const mt = msTickets(nm);
+      const r = el('div', 'bl-pcard-line ms');
+      r.append(el('span', `bl-ms-state ms-${nm.status}`, MS_LABEL[nm.status]), el('span', 'bl-pcard-text', `${msName(nm)} ${msTitle(nm)}`),
+        el('span', 'num bl-pcard-when', `${mt.filter(t => t.state === 'done').length}/${mt.length}`));
+      box.append(r);
+    }
+    for (const x of lines) {
+      const r = el('div', `bl-pcard-line ${x.kind}`);
+      const i = el('span', 'bl-pcard-ic'); i.innerHTML = LATEST_IC[x.kind]; r.append(i);
+      const tx = el('span', 'bl-pcard-text', x.text); if (x.t) tx.title = `${x.t.key} ${x.t.title}`; r.append(tx);
+      if (x.at) { const w = el('span', 'num bl-pcard-when', ctx.fmtRel(x.at)); w.title = ctx.fmtDateTime(x.at); r.append(w); }
+      box.append(r);
+    }
+    c.append(box);
+  }
+  return c;
+}
+// The right column: Morning brief | Waiting on me, the pick remembered per browser.
+// The pick lives in memory too, so the tabs still switch when storage is blocked; the panel's scroll survives redraws.
+ui.ovSide = store.get('blOvSide', 'brief') === 'you' ? 'you' : 'brief';
+ui.ovScroll = { brief: 0, you: 0 };
+const pickOvSide = k => { ui.ovSide = k; store.set('blOvSide', k); renderBacklog(); $(`#bl-ov-tab-${k}`)?.focus(); };
+function overviewSide(all) {
+  const side = el('aside', 'bl-ov-side');
+  const cur = ui.ovSide;
+  // the same count the panel shows: undismissed tickets that need you and showcased milestones to review
+  const dis = dismissedMap();
+  const you = all.filter(t => needsYou(t) && dis[t.key] !== needSig(t)).length
+    + (bl.data.milestones || []).filter(m => m.status === 'showcased' && all.some(t => t.project === m.project) && dis[m.key] !== msSig(m)).length;
+  const bar = el('div', 'tabs bl-ov-tabs'); bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', tr('Brief and waiting on you'));
+  for (const [k, label] of [['brief', tr('Morning brief')], ['you', tr('Waiting on me')]]) {
+    const b = el('button', 'tab', label); b.type = 'button'; b.id = `bl-ov-tab-${k}`;
+    b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === cur)); b.tabIndex = k === cur ? 0 : -1;
+    if (k === 'you' && you) b.append(el('span', 'num bl-tab-count you', String(you)));
+    b.addEventListener('click', () => { if (k !== cur) pickOvSide(k); });
+    b.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); e.stopPropagation();
+      pickOvSide(k === 'brief' ? 'you' : 'brief');
+    });
+    bar.append(b);
+  }
+  side.append(bar);
+  const body = el('div', 'bl-ov-body'); body.setAttribute('role', 'tabpanel'); body.setAttribute('aria-labelledby', `bl-ov-tab-${cur}`);
+  if (cur === 'brief') {
+    const br = briefSection({ md, linkTo, empty: true, rerender: () => { if (currentTab() === 'overview' && !$('#backlog')?.hidden && !midEdit()) renderBacklog(); } });
+    if (br) { br.classList.add('brief-side'); body.append(br); }
+    else body.append(el('div', 'brief brief-none brief-side', tr('Loading…')));
+  } else {
+    let ny = needsYouPanel(all, { bare: true });
+    if (!ny) { ny = el('div', 'bl-needs bl-needs-bare clear'); ny.append(el('div', 'bl-needs-row bl-needs-none', tr('Nothing new waiting on you.'))); }
+    body.append(ny);
+  }
+  side.append(body);
+  body.addEventListener('scroll', () => { ui.ovScroll[cur] = body.scrollTop; }, { passive: true });
+  requestAnimationFrame(() => { body.scrollTop = ui.ovScroll[cur] || 0; });
+  return side;
 }
 
 // ---- project page ----

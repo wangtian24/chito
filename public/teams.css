@@ -100,3 +100,17 @@ details.tm-charter .md { margin-top: var(--space-sm); }
 .tm-ago { font-size: 11.5px; color: var(--color-muted); flex-shrink: 0; min-width: 3.5em; text-align: right; }
 .tm-more { padding: var(--space-xs) 0; font: 400 12.5px var(--font-body); color: var(--color-muted); }
 .tm-memo-in { width: 100%; margin-top: var(--space-sm); box-sizing: border-box; }
+
+/* team and bot icons (public/team-icons.js): a round badge in the team's hue, mixed with the theme's sheet and ink
+   so it works in every light and dark preset */
+.tm-ic { --tm-ic-size: 22px; --tm-c: oklch(56% 0.19 var(--tm-hue)); display: inline-grid; place-items: center; flex: none;
+  width: var(--tm-ic-size); height: var(--tm-ic-size); border-radius: 30%; align-self: center;
+  background: color-mix(in oklch, var(--tm-c) 24%, var(--color-sheet)); color: color-mix(in oklch, var(--tm-c) 92%, var(--color-ink)); }
+.tm-ic svg { width: 64%; height: 64%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tm-ic svg .fill { fill: currentColor; stroke: none; }
+
+/* a team header on the board: bigger, in the team's own color, with its icon, so it reads apart from the projects under it */
+.tm-ghead.tm-g-team { --tm-c: oklch(58% 0.16 var(--tm-hue, 250)); border-bottom-color: color-mix(in oklch, var(--tm-c) 75%, var(--color-ink)); }
+.tm-g-team .tm-ghead-name { align-items: center; gap: var(--space-sm); font-size: 21px; letter-spacing: -0.02em; color: color-mix(in oklch, var(--tm-c) 72%, var(--color-ink)); }
+.tm-g-team .tm-ghead-key { align-self: center; padding-top: 3px; }
+.tm-h1 { display: flex; align-items: center; gap: var(--space-sm); }

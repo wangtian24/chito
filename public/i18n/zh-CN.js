@@ -1316,4 +1316,10 @@ export default {
   "Restored {name}": "已恢复 {name}",
   "Arti could not be reached ({error}), so only docs published in your sessions show.": "无法连接 arti（{error}），只显示你的会话中发布过的文档。",
   "No arti docs yet.": "还没有 arti 文档。",
+  "+{n} more running": "另有 {n} 个在运行",
+  "Last update {when}": "最近更新 {when}",
+  "Brief and waiting on you": "简报与等你处理",
+  "Waiting on me": "等我处理",
+  "Recent activity": "最近活动",
+  "Team {key}": "团队 {key}",
 };
