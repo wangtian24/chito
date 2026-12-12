@@ -721,7 +721,7 @@ def reset_at(m, now_utc=None):
     if mon in MONTHS and m.group(2):
         try:
             t = t.replace(month=MONTHS.index(mon) + 1, day=int(m.group(2)))
-            if t <= loc - timedelta(days=1):   # "Jan 2" seen in December: next year
+            if t.month < 3 and loc.month > 10:   # "Jan 2" seen in December: next year; other past dates stay past (expired)
                 t = t.replace(year=t.year + 1)
         except ValueError:
             pass
@@ -2240,19 +2240,21 @@ def spawn_worker(c, t, ag, actor):
     return pr, lf
 
 FAST_FAIL_SECONDS, FAST_FAIL_TICKETS = 10, 3
+PROBING = {"on": False}   # the daemon is probing after a pause: one instant failure re-pauses
 FAST_FAILS = []   # consecutive workers that exited non-zero within FAST_FAIL_SECONDS without reporting: ticket keys
 
-def fast_fail(key, rc, secs):
+def fast_fail(key, rc, secs, slack=0):
     """Track instant worker failures (CHITO-27). Returns a reason once FAST_FAIL_TICKETS distinct tickets in a row
     failed that way (a usage limit whose message QUOTA_RE doesn't know burns every ticket like this); else None."""
-    if not rc or rc == -1 or secs > FAST_FAIL_SECONDS:   # 0 / unknown (adopted) / slow: a real attempt, not a wall
+    if not rc or rc == -1 or secs > FAST_FAIL_SECONDS + slack:   # slack: the exit is only seen at the next poll   # 0 / unknown (adopted) / slow: a real attempt, not a wall
         FAST_FAILS.clear()
         return None
     FAST_FAILS.append(key)
     n = len(set(FAST_FAILS))
-    if n >= FAST_FAIL_TICKETS:
+    if n >= (1 if PROBING["on"] else FAST_FAIL_TICKETS):
         FAST_FAILS.clear()
-        return f"{n} tickets in a row exited non-zero within {FAST_FAIL_SECONDS}s without reporting"
+        return ("the usage-limit probe worker exited non-zero at once without reporting" if PROBING["on"] else
+                f"{n} tickets in a row exited non-zero within {FAST_FAIL_SECONDS}s without reporting")
     return None
 
 def collect_children(c, children, actor, project=None):
@@ -2264,13 +2266,14 @@ def collect_children(c, children, actor, project=None):
             if t["state"] == "in_progress" and t["claimed_by"] == ag:
                 tail = log_tail(lf.name)
                 hit, _ = detect_quota(tail)
-                fast = fast_fail(k, pr.returncode, time.monotonic() - t0)
+                fast = fast_fail(k, pr.returncode, time.monotonic() - t0, setting(c, "poll_seconds", t["project"]))
                 with tx(c):
                     if hit:
                         until = note_quota(c, k, tail, actor)
                         new = release_ticket(c, ticket(c, k), f"usage limit; retry after {until}", count_failure=False, actor=actor)
                     elif fast:   # an unrecognised limit message most likely: pause, then the daemon probes with one worker
-                        until = note_quota(c, k, f"{fast}\n{tail}", actor)
+                        # an unknown wall is account-wide: a global pause, after which the daemon probes with one worker
+                        until = note_quota(c, None, f"{fast} (last: {k})\n{tail}", actor)
                         hit = True
                         new = release_ticket(c, ticket(c, k), f"usage limit suspected ({fast}); retry after {until}",
                                              count_failure=False, actor=actor)
@@ -2496,6 +2499,7 @@ def cmd_daemon(a):
                 with tx(c):
                     event(c, "quota", body="pause over; probing with one worker", actor=me)
                 notify(c, None, "usage-limit pause over; trying one worker before resuming fully")
+            PROBING["on"] = probe is not None
             collect_children(c, children, me)
             if not DRAIN["draining"] and source_changed():
                 DRAIN["draining"] = True

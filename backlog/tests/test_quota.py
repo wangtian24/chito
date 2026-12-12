@@ -45,6 +45,8 @@ class QuotaTest(unittest.TestCase):
         self.assertEqual(reset("hit your weekly limit · resets Dec 15, 5pm (America/Los_Angeles)", now),
                          "2026-12-16T01:00:00Z")
         self.assertEqual(reset("weekly limit · resets Jan 2, 5pm (America/Los_Angeles)", now), "2027-01-03T01:00:00Z")
+        # a dated reset already past (laptop slept) stays past, not next year
+        self.assertEqual(reset("resets Dec 10, 5pm (America/Los_Angeles)", now), "2026-12-11T01:00:00Z")
         self.assertRegex(reset("resets 4:50am (Not/AZone)", now), r"T\d\d:50:00Z$")   # unknown zone: local time
 
     def test_fast_failures_across_three_tickets_trigger_a_pause(self):
@@ -62,6 +64,16 @@ class QuotaTest(unittest.TestCase):
         self.assertIsNone(ff("P-8", 0, 2))
         self.assertIsNone(ff("P-9", 1, 2))
         self.assertIsNone(ff("P-10", -1, 2))           # adopted worker, exit code unknown
+        self.assertIsNone(ff("P-11", 1, 12, slack=5))  # seen at the next poll: still counts as instant
+        self.assertEqual(G["FAST_FAILS"], ["P-11"])
+
+    def test_one_instant_failure_while_probing_repauses(self):
+        G["FAST_FAILS"].clear()
+        G["PROBING"]["on"] = True
+        try:
+            self.assertIn("probe", G["fast_fail"]("P-1", 1, 3))
+        finally:
+            G["PROBING"]["on"] = False
 
 
 if __name__ == "__main__":
