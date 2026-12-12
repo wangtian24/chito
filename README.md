@@ -268,7 +268,7 @@ Each turn's final run of text is the answer; everything before it (interim notes
 | `CHITO_BG_PERMISSION_MODE` | unset (background sends use the session's last permission mode; set e.g. `acceptEdits` to force one) |
 | `CHITO_BG_LOG_DIR` | `~/.cache/chito/bg` |
 
-`~/.config/chito/config.json` can also set `blPath`, `artiBase` and `prices` (per-model $/M tokens for the nominal cost figures).
+`~/.config/chito/config.json` can also set `blPath`, `artiBase` and `prices` (per-model $/M tokens for the nominal cost figures: `input`, `output`, `cacheRead` (default 0.1x input), `cacheWrite` for 5-minute cache writes (1.25x input) and `cacheWrite1h` for 1-hour cache writes (2x input)).
 
 Backlog settings live in its database: `bl config global` lists them, and `bl config PROJ key value` changes one. The ones you're most likely to touch:
 - `global_max_parallel` (6)
