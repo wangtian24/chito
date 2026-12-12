@@ -275,6 +275,17 @@ function sessionLink(s, label) {
   return a;
 }
 
+// A click anywhere outside the usage pop-up closes it for good, even if that click redraws the page first.
+document.addEventListener('pointerdown', e => { if (!e.target.closest?.('.bl-usage-pop, .bl-usage-info')) ui.usagePopOpen = false; }, true);
+// PR states arrived (app.js loadPrs): redraw just the project's usage line, whose PRs-shipped count depends on them.
+export function refreshUsageLine() {
+  const cur = $('.bl-usage-top');
+  const key = cur?.dataset.project, p = key && bl.data?.projects?.find(x => x.key === key);
+  if (!p) return;
+  const nu = usageLine(p, bl.data.tickets.filter(t => t.project === key));
+  if (nu) cur.replaceWith(nu);
+}
+
 // ---------- render ----------
 export function renderBacklog() {
   const root = $('#backlog-inner');
@@ -943,6 +954,54 @@ function usageStat(label, u) {
   s.append(el('span', null, label), el('b', 'num', fmtTimeCost(u)), factRow('num', tr('{n} turns', { n: u.turns }), tr('{n} tokens', { n: fmtTok(u.tokens) })));
   s.title = usageTitle(u);
   return s;
+}
+
+// PRs shipped: distinct PRs of the project's tickets that merged (by GitHub state; unknown state counts when the ticket is done).
+function shippedPrs(tks) {
+  const urls = new Set();
+  for (const t of tks) for (const pr of t.prs || []) {
+    const st = ((ctx.getPr ? ctx.getPr(pr.url) : null)?.state || '').toUpperCase();
+    if (st === 'MERGED' || (!st && t.state === 'done')) urls.add(pr.url.toLowerCase());
+  }
+  return urls.size;
+}
+// The project's usage line, right-aligned between the name and the tabs:
+// Total time | $ · turns · tokens | $ / PR shipped | N PRs shipped [i]; the [i] pop-up splits the total.
+function usageLine(p, tks) {
+  if (!p.usage) return null;
+  const row = el('div', 'bl-usage-row bl-usage-top'); row.dataset.project = p.key;
+  row.append(usageStat(tr('Total'), p.usage));
+  const n = shippedPrs(tks);
+  if (n) {
+    const per = el('span', 'bl-usage');
+    per.append(el('b', 'num', fmtCost({ cost: p.usage.cost / n, unpriced: p.usage.unpriced })), el('span', null, tr('/ PR shipped')));
+    per.title = tr('Total cost divided by the PRs shipped');
+    row.append(el('span', 'bl-usage-sep', '|'), per);
+  }
+  const ship = el('span', 'bl-usage');
+  ship.append(el('b', 'num', String(n)), el('span', null, n === 1 ? tr('PR shipped') : tr('PRs shipped')));
+  ship.title = tr('Merged PRs from this project\'s tickets');
+  row.append(el('span', 'bl-usage-sep', '|'), ship);
+  const parts = [[tr('Execution'), p.execUsage], [tr('Orchestration'), p.sharedUsage]].filter(([, u]) => u);
+  if (parts.length) {
+    const id = `bl-usage-pop-${p.key}`;
+    const btn = el('button', 'bl-usage-info'); btn.type = 'button';
+    btn.setAttribute('popovertarget', id); btn.setAttribute('aria-label', tr('Usage breakdown'));
+    btn.title = tr('Usage breakdown');
+    btn.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
+    const pop = el('div', 'bl-usage-pop'); pop.id = id; pop.setAttribute('popover', '');
+    for (const [label, u] of parts) { const r = usageStat(label, u); r.classList.add('bl-usage-pop-row'); pop.append(r); }
+    pop.append(el('div', 'bl-usage-note', tr('Execution: sessions working one ticket. Orchestration: orchestrator sessions and sessions shared by several tickets.')));
+    const place = () => {   // under the button, right edges aligned
+      const b = btn.getBoundingClientRect();
+      pop.style.top = `${b.bottom + 6}px`; pop.style.left = `${Math.max(8, b.right - pop.offsetWidth)}px`;
+    };
+    // Remember it's open, so a refresh (which redraws the page) shows it again in place.
+    pop.addEventListener('toggle', e => { ui.usagePopOpen = e.newState === 'open'; if (ui.usagePopOpen) place(); });
+    row.append(btn, pop);
+    if (ui.usagePopOpen) requestAnimationFrame(() => { if (pop.isConnected && !pop.matches(':popover-open')) pop.showPopover(); });
+  }
+  return row;
 }
 
 // ---- results ----
@@ -1801,6 +1860,7 @@ function renderProject(root, p) {
   h1.append(nameEditor(p), evergreenToggle(p), st);
   const ri = runIcon(p); if (ri) h1.append(ri);
   root.append(hd);
+  const ul = usageLine(p, tks); if (ul) root.append(ul);
   root.append(projTabBar(ptab));
   if (ptab === 'details') { renderProjectDetails(root, p, tks); return; }
   const exl = execLine(p, false); if (exl) root.append(exl);
@@ -1817,12 +1877,6 @@ function renderProject(root, p) {
   stats.append(progress(tks));
   for (const st of STATES) { const n = tks.filter(t => t.state === st).length; if (n) { const x = statePill(st); x.append(el('span', 'num', String(n))); stats.append(x); } }
   root.append(stats);
-  if (p.usage) {
-    const us = el('div', 'bl-usage-row');
-    us.append(usageStat(tr('Total'), p.usage));
-    if (p.sharedUsage) us.append(usageStat(tr('Orchestration and shared sessions'), p.sharedUsage));
-    root.append(us);
-  }
 
   const nyp = needsYouPanel(tks); if (nyp) root.append(nyp);
 

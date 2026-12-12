@@ -8,7 +8,7 @@ import { syncTeamsNav } from '/teams.js';
 import { setOrgRenderer } from '/org.js';
 import { load as loadWorkOrders } from '/work-orders.js';
 import { load as loadDaemonSettings } from '/daemon-settings.js';
-import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel } from '/backlog.js';
+import { initBacklog, renderBacklog, parseBacklogPath, startBacklogPolling, stopBacklogPolling, closeDrawer, stateIcon, syncTicketPanel, refreshUsageLine } from '/backlog.js';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -1217,6 +1217,7 @@ async function loadPrs(force = false) {
   } catch (e) { state.github = { ok: false, error: e.message }; }
   updateArtCount();
   if (state.view === 'artifacts') renderBoard();
+  if (state.view === 'backlog') refreshUsageLine();
   if (state.infoOpen && state.infoTab === 'artifacts') renderInfo();
 }
 
