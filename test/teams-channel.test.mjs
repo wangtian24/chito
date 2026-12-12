@@ -222,3 +222,19 @@ test('bot post --to CHANNEL goes to that channel, longer allowed, no thread foll
   assert.equal(tc.loadTeamsState().threads[row.ts], undefined, 'not followed: replies come back from the teams channel only');
   execFileSync(BL, ['config', 'global', 'bot_posts_per_day', '4'], { env: process.env });
 });
+
+test('a --to post is not a thread root for the teams channel; a failed channel lookup is retried', async () => {
+  const row = JSON.parse(execFileSync(BL, ['bot', 'outbox', 'cos', '--json'], { env: process.env, encoding: 'utf8' })).find(r => r.target);
+  const th = bl(['bot', 'post', 'reply', '--thread', row.ts], { BL_BOT: 'cos' });
+  assert.notEqual(th.status, 0); assert.match(th.stderr, /not the thread of a bot post/);
+  execFileSync(BL, ['config', 'global', 'bot_posts_per_day', '20'], { env: process.env });
+  assert.equal(bl(['bot', 'post', 'again', '--to', 'mapcouch-growth'], { BL_BOT: 'cos' }).status, 0);
+  const slack = fakeSlack(); let fail = true;
+  slack.resolve = async n => { if (fail) throw new Error('ratelimited'); return n === 'mapcouch-growth' ? 'CGROWTH' : 'CTEAMS'; };
+  await tc.teamsTick(wo.loadSettings(), slack, { ...fakeBots().deps });
+  assert.equal(JSON.parse(execFileSync(BL, ['bot', 'outbox', '--pending', '--json'], { env: process.env, encoding: 'utf8' })).length, 1, 'still queued');
+  fail = false;
+  await tc.teamsTick(wo.loadSettings(), slack, { ...fakeBots().deps });
+  assert.equal(JSON.parse(execFileSync(BL, ['bot', 'outbox', '--pending', '--json'], { env: process.env, encoding: 'utf8' })).length, 0, 'sent on retry');
+  execFileSync(BL, ['config', 'global', 'bot_posts_per_day', '4'], { env: process.env });
+});

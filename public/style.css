@@ -2024,7 +2024,7 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .bl-needs-bare .bl-needs-row > .bl-needs-title { grid-column: 1 / 3; grid-row: 1; display: block; line-height: 1.35; }
 .bl-needs-bare .bl-needs-title .num { display: block; font-size: 11px; line-height: 1.4; }
 .bl-needs-bare .bl-needs-title span:last-child { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.bl-needs-bare .bl-needs-row > .bl-needs-why { grid-column: 1; grid-row: 2; justify-self: start; align-self: center; min-width: 0; color: var(--color-muted); font-size: 12px; }
+.bl-needs-bare .bl-needs-row > .bl-needs-why { grid-column: 1; grid-row: 2; justify-self: start; align-self: center; min-width: 0; white-space: normal; color: var(--color-muted); font-size: 12px; }
 .bl-needs-bare .bl-needs-row > .bl-needs-act { grid-column: 2 / 4; grid-row: 2; justify-self: end; gap: 4px; }
 .bl-needs-bare .bl-needs-act .btn { height: 26px; }
 .bl-needs-bare .bl-needs-row > :nth-child(4) { grid-column: 3; grid-row: 1; align-self: start; }

@@ -44,3 +44,14 @@ test('tick posts each once; a failed post is retried on the next tick', async ()
   assert.deepEqual(state.posted, [10, 11]);
   assert.equal(sent.length, 2);
 });
+
+test('a Release note mentioned inside the text does not count; only one at a line start', () => {
+  assert.equal(releaseNote('**Solution:** we add a **Release note:** line to PRs.\n\n**Release note:** none\n'), '');
+});
+
+test('the cutoff is saved before the first GitHub call, and a failed call keeps it', async () => {
+  let saved = null;
+  const st = { since: '2026-12-12T00:00:00Z', posted: [] };
+  await tick({ load: () => st, save: s => { saved = JSON.parse(JSON.stringify(s)); }, list: async () => { throw new Error('gh down'); }, post: async () => {} });
+  assert.equal(saved?.since, '2026-12-12T00:00:00Z');
+});

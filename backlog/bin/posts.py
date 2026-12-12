@@ -52,8 +52,7 @@ def bind(g, bots_mod):
 
 def migrate(c):
     c.executescript(SCHEMA)
-    if "target" not in [r[1] for r in c.execute("PRAGMA table_info(bot_posts)")]:
-        c.execute("ALTER TABLE bot_posts ADD COLUMN target TEXT")   # --to: the channel asked for (NULL = teams channel)
+    B.migrate(c, "bot_posts", {"target": "TEXT"})   # --to: the channel asked for (NULL = teams channel)
 
 
 def label(c, bot):
@@ -91,7 +90,7 @@ def check(c, name, text, thread, target=None):
     if len(lines) > ml or len(text) > mc:
         B.die(f"bot post: keep it short (at most {ml} lines and {mc} characters; this is {len(lines)} lines, "
               f"{len(text)} characters). Put the detail in a ticket, memo or arti page and link it.")
-    if thread is not None and not c.execute("SELECT 1 FROM bot_posts WHERE ts=? AND thread_ts IS NULL", (thread,)).fetchone():
+    if thread is not None and not c.execute("SELECT 1 FROM bot_posts WHERE ts=? AND thread_ts IS NULL AND target IS NULL", (thread,)).fetchone():
         B.die(f"bot post --thread {thread}: not the thread of a bot post (only a top-level bot post's ts); "
               "an answer to someone in a thread goes with `bot reply ID`")
     cap, n = per_day(c), used(c, name)
