@@ -473,6 +473,7 @@ export default {
   "PR shipped": "个 PR 已交付",
   "PRs shipped": "个 PR 已交付",
   "Total cost divided by the PRs shipped": "总成本除以已交付的 PR 数",
+  "Merged PRs from all projects' tickets": "所有项目工单中已合并的 PR",
   "Merged PRs from this project's tickets": "本项目工单中已合并的 PR",
   "Execution": "执行",
   "Orchestration": "编排",

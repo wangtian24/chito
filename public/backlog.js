@@ -280,9 +280,10 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest?.('.bl-usa
 // PR states arrived (app.js loadPrs): redraw just the project's usage line, whose PRs-shipped count depends on them.
 export function refreshUsageLine() {
   const cur = $('.bl-usage-top');
-  const key = cur?.dataset.project, p = key && bl.data?.projects?.find(x => x.key === key);
+  const key = cur?.dataset.project, all = cur?.dataset.all === '1';
+  const p = all ? bl.data?.overall : key && bl.data?.projects?.find(x => x.key === key);
   if (!p) return;
-  const nu = usageLine(p, bl.data.tickets.filter(t => t.project === key));
+  const nu = usageLine(p, all ? bl.data.tickets : bl.data.tickets.filter(t => t.project === key));
   if (nu) cur.replaceWith(nu);
 }
 
@@ -969,7 +970,7 @@ function shippedPrs(tks) {
 // Total time | $ · turns · tokens | $ / PR shipped | N PRs shipped [i]; the [i] pop-up splits the total.
 function usageLine(p, tks) {
   if (!p.usage) return null;
-  const row = el('div', 'bl-usage-row bl-usage-top'); row.dataset.project = p.key;
+  const row = el('div', 'bl-usage-row bl-usage-top'); if (p.all) row.dataset.all = '1'; else row.dataset.project = p.key;
   row.append(usageStat(tr('Total'), p.usage));
   const n = shippedPrs(tks);
   if (n) {
@@ -980,11 +981,11 @@ function usageLine(p, tks) {
   }
   const ship = el('span', 'bl-usage');
   ship.append(el('b', 'num', String(n)), el('span', null, n === 1 ? tr('PR shipped') : tr('PRs shipped')));
-  ship.title = tr('Merged PRs from this project\'s tickets');
+  ship.title = p.all ? tr('Merged PRs from all projects\' tickets') : tr('Merged PRs from this project\'s tickets');
   row.append(el('span', 'bl-usage-sep', '|'), ship);
   const parts = [[tr('Execution'), p.execUsage], [tr('Orchestration'), p.sharedUsage]].filter(([, u]) => u);
   if (parts.length) {
-    const id = `bl-usage-pop-${p.key}`;
+    const id = p.all ? 'bl-usage-pop-all' : `bl-usage-pop-${p.key}`;
     const btn = el('button', 'bl-usage-info'); btn.type = 'button';
     btn.setAttribute('popovertarget', id); btn.setAttribute('aria-label', tr('Usage breakdown'));
     btn.title = tr('Usage breakdown');
@@ -1618,6 +1619,7 @@ function renderLanes(root) {
   const you = all.filter(t => needsYou(t) && dis[t.key] !== needSig(t)).length;   // dismissed ones don't count
   const sub = [factRow('', trp(projects.length, '{n} project', '{n} projects'), tr('{n} in progress', { n: running }), you ? tr('{n} waiting on you', { n: you }) : tr('nothing waiting on you'), daemonInline())];
   root.append(head(tr('Projects'), sub, headRight()));
+  const ul = d.overall && usageLine(d.overall, all); if (ul) root.append(ul);   // every project together
   const tab = currentTab();
   if (tab !== 'overview' && !new URLSearchParams(location.search).has('tab')) {   // a remembered tab: show it in the URL too
     const url = new URL(location.href); url.searchParams.set('tab', tab); history.replaceState(history.state, '', url.pathname + url.search + url.hash);

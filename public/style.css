@@ -1117,7 +1117,7 @@ a.bl-d-key:hover { color: var(--color-ink); text-decoration: underline; text-dec
 .bl-usage b { font: 600 14px var(--font-mono); color: var(--color-ink); }
 .bl-usage .num { font-size: 12px; }
 .bl-usage-note { font-style: var(--meta-style); font-size: 12px; }
-.bl-usage-top { justify-content: flex-end; align-items: center; margin: calc(var(--space-md) * -1) 0 var(--space-sm); }
+.bl-usage-top { align-items: center; margin: calc(var(--space-sm) * -1) 0 var(--space-sm); }
 .bl-usage-info { display: inline-flex; align-items: center; padding: 2px; border: 0; background: none; color: var(--color-muted); cursor: pointer; border-radius: 50%; }
 .bl-usage-info:hover, .bl-usage-info:focus-visible { color: var(--color-ink); }
 .bl-usage-info:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
@@ -1815,7 +1815,7 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .fx-tools .fx-note { margin: 0; flex: 1; min-width: 0; }
 .fx-fs { flex: none; height: 26px; padding: 0 8px; gap: 4px; font-size: 12px; border: 1px solid var(--color-rule-sheet); }
 .fx-fs .ic { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-body.fx-full .sidebar, body.fx-full .topbar, body.fx-full #backlog .board-head, body.fx-full #backlog .bl-tabs, body.fx-full .bl-drawer { display: none !important; }
+body.fx-full .sidebar, body.fx-full .topbar, body.fx-full #backlog .board-head, body.fx-full #backlog .bl-tabs, body.fx-full #backlog .bl-usage-top, body.fx-full .bl-drawer { display: none !important; }
 body.fx-full .app { grid-template-columns: 1fr !important; }
 body.fx-full #backlog .board-inner { max-width: none; padding: var(--space-md) var(--space-lg); }
 body.fx-full .fx-chart { height: 220px; }
