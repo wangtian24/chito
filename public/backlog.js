@@ -1644,7 +1644,7 @@ function renderLanes(root) {
       openSession: id => ctx.openSession(id), rerender: () => { if (currentTab() === 'stats' && !midEdit()) renderBacklog(); } });
     return;
   }
-  if (tab === 'overview') { renderOverview(root, projects, all, you); return; }
+  if (tab === 'overview') { renderOverview(root, projects, all); return; }
   if (finishedMode()) setClosed('none');   // the Projects tab has no Finished view (it lives on the Tickets tab)
   const pf = laneProject() && projects.some(p => p.key === laneProject()) ? laneProject() : null;
   const ctl = controls(true, false, { projects, current: pf, pick: setLaneProject });
@@ -1830,16 +1830,16 @@ function flightRow(t, p, inPlace = false) {
   return r;
 }
 // ---- Overview: project cards on the left (two per row), Morning brief | Waiting on me on the right ----
-function renderOverview(root, projects, all, you) {
+function renderOverview(root, projects, all) {
   const q = daemonQuota(); if (q) root.append(q);
   const gl = goalNudgeLine(); if (gl) root.append(gl);
   const grid = el('div', 'bl-ov');
   const main = el('section', 'bl-ov-main'); main.setAttribute('aria-label', tr('Open projects'));
   const oh = el('div', 'bl-open-head'); oh.append(el('h2', 'bl-h2', tr('Open projects')), projSortControl('openSort', 'blOpenSort2'));
   main.append(oh, projectCards(sortProjects(projects, all, ui.openSort), all));
-  const rf = recentlyFinished(projects, all); if (rf) main.append(rf);
-  grid.append(main, overviewSide(all, you));
+  grid.append(main, overviewSide(all));
   root.append(grid);
+  const rf = recentlyFinished(projects, all); if (rf) root.append(rf);   // full width: its rows need the room
 }
 // Open projects: not done, and with an open ticket (or none yet).
 function isOpenProject(p, tks) { return p.status !== 'done' && !(tks.length && tks.every(t => FINAL.has(t.state))); }
@@ -1873,7 +1873,7 @@ function projDescRaw(p) {
     if (INSTR_SKIP.test(l) || /^https?:/i.test(l)) continue;
     return firstSentence(l);
   }
-  const tl = String(reportOf(p)?.md || '').match(/TL;DR\s*\n+([^\n]+)/i);
+  const tl = reportHidden(p) ? null : String(reportOf(p)?.md || '').match(/TL;DR\s*\n+([^\n]+)/i);
   return tl ? firstSentence(tl[1]) : '';
 }
 // What happened last: the tickets running now (up to two), else the last one finished, else the report's TL;DR.
@@ -1900,7 +1900,7 @@ function projectCard(p, tks) {
   const c = linkTo(el('a', `bl-pcard pst-${isOrphan(p) ? 'orphan' : p.status}`), projPath(p.key));
   if (p.team) c.style.setProperty('--tm-hue', String(teamHue(p.team)));
   const top = el('div', 'bl-pcard-top');
-  const ic = teamIcon(p.team, 18); if (ic) { ic.title = p.team; top.append(ic); }
+  const ic = teamIcon(p.team, 18); if (ic) { ic.title = p.team; top.append(ic, el('span', 'sr-only', tr('Team {key}', { key: p.team }))); }
   top.append(el('span', 'num bl-pcard-key', p.key));
   const st = el('span', `bl-pstatus pst-${isOrphan(p) ? 'orphan' : p.status}`, isOrphan(p) ? tr('Orphaned') : PSTATE[p.status] || p.status);
   st.title = projState(p).title; top.append(st);
@@ -1937,19 +1937,27 @@ function projectCard(p, tks) {
   return c;
 }
 // The right column: Morning brief | Waiting on me, the pick remembered per browser.
-function overviewSide(all, you) {
+// The pick lives in memory too, so the tabs still switch when storage is blocked; the panel's scroll survives redraws.
+ui.ovSide = store.get('blOvSide', 'brief') === 'you' ? 'you' : 'brief';
+ui.ovScroll = { brief: 0, you: 0 };
+const pickOvSide = k => { ui.ovSide = k; store.set('blOvSide', k); renderBacklog(); $(`#bl-ov-tab-${k}`)?.focus(); };
+function overviewSide(all) {
   const side = el('aside', 'bl-ov-side');
-  const cur = store.get('blOvSide', 'brief') === 'you' ? 'you' : 'brief';
+  const cur = ui.ovSide;
+  // the same count the panel shows: undismissed tickets that need you and showcased milestones to review
+  const dis = dismissedMap();
+  const you = all.filter(t => needsYou(t) && dis[t.key] !== needSig(t)).length
+    + (bl.data.milestones || []).filter(m => m.status === 'showcased' && all.some(t => t.project === m.project) && dis[m.key] !== msSig(m)).length;
   const bar = el('div', 'tabs bl-ov-tabs'); bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', tr('Brief and waiting on you'));
   for (const [k, label] of [['brief', tr('Morning brief')], ['you', tr('Waiting on me')]]) {
     const b = el('button', 'tab', label); b.type = 'button'; b.id = `bl-ov-tab-${k}`;
     b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === cur)); b.tabIndex = k === cur ? 0 : -1;
     if (k === 'you' && you) b.append(el('span', 'num bl-tab-count you', String(you)));
-    b.addEventListener('click', () => { if (k !== cur) { store.set('blOvSide', k); renderBacklog(); $(`#bl-ov-tab-${k}`)?.focus(); } });
+    b.addEventListener('click', () => { if (k !== cur) pickOvSide(k); });
     b.addEventListener('keydown', e => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault(); e.stopPropagation();
-      const n = k === 'brief' ? 'you' : 'brief'; store.set('blOvSide', n); renderBacklog(); $(`#bl-ov-tab-${n}`)?.focus();
+      pickOvSide(k === 'brief' ? 'you' : 'brief');
     });
     bar.append(b);
   }
@@ -1965,6 +1973,8 @@ function overviewSide(all, you) {
     body.append(ny);
   }
   side.append(body);
+  body.addEventListener('scroll', () => { ui.ovScroll[cur] = body.scrollTop; }, { passive: true });
+  requestAnimationFrame(() => { body.scrollTop = ui.ovScroll[cur] || 0; });
   return side;
 }
 

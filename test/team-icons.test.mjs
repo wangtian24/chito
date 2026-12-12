@@ -25,4 +25,5 @@ test('a new team keeps the older teams\' icons, whatever its key', () => {
 test('a head bot wears its team\'s icon; the Chief of Staff has the compass', () => {
   assert.deepEqual(botLook({ name: 'growth', role: 'head', team: 'GROWTH' }, teams), teamLook('GROWTH', teams));
   assert.equal(botLook({ name: 'cos', role: 'cos' }, teams).glyph, 'compass');
+  assert.equal(botLook({ name: 'cos', role: 'cos', team: 'OPS' }, teams).glyph, 'compass', 'even with a team set');
 });

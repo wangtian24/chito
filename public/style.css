@@ -2025,3 +2025,4 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .bl-needs-bare .bl-needs-row > .bl-needs-why { grid-column: 1; grid-row: 2; white-space: normal; min-width: 0; }
 .bl-needs-bare .bl-needs-row > .bl-needs-act { grid-column: 2; grid-row: 2; }
 .bl-needs-bare .bl-needs-row > :nth-child(4) { grid-column: 3; grid-row: 1; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

@@ -1321,4 +1321,5 @@ export default {
   "Brief and waiting on you": "简报与等你处理",
   "Waiting on me": "等我处理",
   "Recent activity": "最近活动",
+  "Team {key}": "团队 {key}",
 };

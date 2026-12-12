@@ -58,8 +58,8 @@ export function teamLook(key, teams = []) {
 }
 // A bot: its team's look when it has one; the Chief of Staff's compass; else hashed from its name.
 export function botLook(bot, teams = []) {
-  if (bot?.team) return teamLook(bot.team, teams);
   if (bot?.role === 'cos') return { glyph: COS[0], hue: COS[1] };
+  if (bot?.team) return teamLook(bot.team, teams);
   const [glyph, hue] = SLOTS[hash(bot?.name || '') % SLOTS.length];
   return { glyph, hue };
 }
