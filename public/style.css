@@ -1117,7 +1117,7 @@ a.bl-d-key:hover { color: var(--color-ink); text-decoration: underline; text-dec
 .bl-usage b { font: 600 14px var(--font-mono); color: var(--color-ink); }
 .bl-usage .num { font-size: 12px; }
 .bl-usage-note { font-style: var(--meta-style); font-size: 12px; }
-.bl-usage-top { justify-content: flex-end; align-items: center; margin: calc(var(--space-md) * -1) 0 var(--space-sm); }
+.bl-usage-top { align-items: center; margin: calc(var(--space-sm) * -1) 0 var(--space-sm); }
 .bl-usage-info { display: inline-flex; align-items: center; padding: 2px; border: 0; background: none; color: var(--color-muted); cursor: pointer; border-radius: 50%; }
 .bl-usage-info:hover, .bl-usage-info:focus-visible { color: var(--color-ink); }
 .bl-usage-info:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
