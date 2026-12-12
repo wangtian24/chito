@@ -1117,6 +1117,15 @@ a.bl-d-key:hover { color: var(--color-ink); text-decoration: underline; text-dec
 .bl-usage b { font: 600 14px var(--font-mono); color: var(--color-ink); }
 .bl-usage .num { font-size: 12px; }
 .bl-usage-note { font-style: var(--meta-style); font-size: 12px; }
+.bl-usage-top { justify-content: flex-end; align-items: center; margin: calc(var(--space-md) * -1) 0 var(--space-sm); }
+.bl-usage-info { display: inline-flex; align-items: center; padding: 2px; border: 0; background: none; color: var(--color-muted); cursor: pointer; border-radius: 50%; }
+.bl-usage-info:hover, .bl-usage-info:focus-visible { color: var(--color-ink); }
+.bl-usage-info:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.bl-usage-info .ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.bl-usage-sep { color: var(--color-rule-2); }
+.bl-usage-pop { position: fixed; inset: auto; margin: 0; max-width: 520px; padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: 8px; background: var(--color-sheet); color: var(--color-muted); font: 400 12.5px var(--font-body); box-shadow: 0 6px 24px rgb(0 0 0 / .12); }
+.bl-usage-pop-row { display: flex; padding: 3px 0; }
+.bl-usage-pop .bl-usage-note { margin-top: 6px; max-width: 46ch; }
 .bl-table td.c-turns, .bl-table td.c-tokens, .bl-table td.c-cost { white-space: nowrap; font-size: 12px; color: var(--color-ink-2); text-align: right; }
 /* In flight: one grid for all rows so columns line up (rows use subgrid) */
 .bl-flight { display: grid; grid-template-columns: auto max-content minmax(0, 1fr) max-content max-content max-content max-content; }

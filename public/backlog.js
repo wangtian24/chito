@@ -945,6 +945,51 @@ function usageStat(label, u) {
   return s;
 }
 
+// PRs shipped: distinct PRs of the project's tickets that merged (by GitHub state; unknown state counts when the ticket is done).
+function shippedPrs(tks) {
+  const urls = new Set();
+  for (const t of tks) for (const pr of t.prs || []) {
+    const st = ((ctx.getPr ? ctx.getPr(pr.url) : null)?.state || '').toUpperCase();
+    if (st === 'MERGED' || (!st && t.state === 'done')) urls.add(pr.url);
+  }
+  return urls.size;
+}
+// The project's usage line, right-aligned between the name and the tabs:
+// Total time | $ · turns · tokens | $ / PR shipped | N PRs shipped [i]; the [i] pop-up splits the total.
+function usageLine(p, tks) {
+  if (!p.usage) return null;
+  const row = el('div', 'bl-usage-row bl-usage-top');
+  row.append(usageStat(tr('Total'), p.usage));
+  const n = shippedPrs(tks);
+  if (n) {
+    const per = el('span', 'bl-usage');
+    per.append(el('b', 'num', fmtCost({ cost: p.usage.cost / n, unpriced: p.usage.unpriced })), el('span', null, tr('/ PR shipped')));
+    per.title = tr('Total cost divided by the PRs shipped');
+    row.append(el('span', 'bl-usage-sep', '|'), per);
+  }
+  const ship = el('span', 'bl-usage');
+  ship.append(el('b', 'num', String(n)), el('span', null, n === 1 ? tr('PR shipped') : tr('PRs shipped')));
+  ship.title = tr('Merged PRs from this project\'s tickets');
+  row.append(el('span', 'bl-usage-sep', '|'), ship);
+  const parts = [[tr('Execution'), p.execUsage], [tr('Orchestration'), p.sharedUsage]].filter(([, u]) => u);
+  if (parts.length) {
+    const id = `bl-usage-pop-${p.key}`;
+    const btn = el('button', 'bl-usage-info'); btn.type = 'button';
+    btn.setAttribute('popovertarget', id); btn.setAttribute('aria-label', tr('Usage breakdown'));
+    btn.title = tr('Usage breakdown');
+    btn.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
+    const pop = el('div', 'bl-usage-pop'); pop.id = id; pop.setAttribute('popover', '');
+    for (const [label, u] of parts) { const r = usageStat(label, u); r.classList.add('bl-usage-pop-row'); pop.append(r); }
+    pop.append(el('div', 'bl-usage-note', tr('Execution: sessions working one ticket. Orchestration: orchestrator sessions and sessions shared by several tickets.')));
+    btn.addEventListener('click', () => requestAnimationFrame(() => {   // place under the button
+      const b = btn.getBoundingClientRect();
+      pop.style.top = `${b.bottom + 6}px`; pop.style.left = `${Math.max(8, b.right - pop.offsetWidth)}px`;
+    }));
+    row.append(btn, pop);
+  }
+  return row;
+}
+
 // ---- results ----
 // Under a finished ticket's title: links to what it made (arti docs, other pages; PRs have their own column) and one line of what it did.
 const URL_RE = /https?:\/\/[^\s)\]>,'"]+/g;
@@ -1801,6 +1846,7 @@ function renderProject(root, p) {
   h1.append(nameEditor(p), evergreenToggle(p), st);
   const ri = runIcon(p); if (ri) h1.append(ri);
   root.append(hd);
+  const ul = usageLine(p, tks); if (ul) root.append(ul);
   root.append(projTabBar(ptab));
   if (ptab === 'details') { renderProjectDetails(root, p, tks); return; }
   const exl = execLine(p, false); if (exl) root.append(exl);
@@ -1817,12 +1863,6 @@ function renderProject(root, p) {
   stats.append(progress(tks));
   for (const st of STATES) { const n = tks.filter(t => t.state === st).length; if (n) { const x = statePill(st); x.append(el('span', 'num', String(n))); stats.append(x); } }
   root.append(stats);
-  if (p.usage) {
-    const us = el('div', 'bl-usage-row');
-    us.append(usageStat(tr('Total'), p.usage));
-    if (p.sharedUsage) us.append(usageStat(tr('Orchestration and shared sessions'), p.sharedUsage));
-    root.append(us);
-  }
 
   const nyp = needsYouPanel(tks); if (nyp) root.append(nyp);
 
