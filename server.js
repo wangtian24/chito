@@ -15,6 +15,7 @@ import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, s
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
+import { startPrFeed, prFeedStatus } from './lib/pr-feed.js';
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
@@ -584,6 +585,7 @@ const server = http.createServer(async (req, res) => {
       prs.sort((a, b) => ((b.gh?.updatedAt || b.firstAt || '') > (a.gh?.updatedAt || a.firstAt || '') ? 1 : -1));
       return sendTagged(req, res, JSON.stringify({ prs, docs: joinDocs(arti.rows, mergeArtiDocs(scan())), arti: { ok: !arti.error, error: arti.error }, github: { ok: !error, error } }));
     }
+    if (p === '/api/pr-feed' && req.method === 'GET') return send(res, 200, prFeedStatus());
     if (p === '/api/deploy' && req.method === 'GET') return send(res, 200, await deploySummary({ refresh: url.searchParams.get('refresh') === '1' }));
     if (p === '/api/deploy/log' && req.method === 'GET') {
       const text = runLog(url.searchParams.get('id'));
@@ -781,6 +783,8 @@ console.log(`[chito] indexed ${n} sessions in ${Date.now() - t0}ms from ${PROJEC
 server.listen(PORT, HOST, () => console.log(`[chito] http://localhost:${PORT}`));
 // Only the long-running instance on the default port runs the deploy schedule (not test servers on other ports).
 if (PORT === 8791 || process.env.CHITO_DEPLOY_SCHEDULE === '1') startDeploySchedule();
+// every merged mapcouch PR → one post in Slack #mapcouch-prs (lib/pr-feed.js)
+if (PORT === 8791 || process.env.CHITO_PR_FEED === '1') startPrFeed();
 // The live instance builds the slow answers once at startup, so the first page after a restart doesn't wait on them.
 if (PORT === 8791 || process.env.CHITO_PREWARM === '1') server.once('listening', () => { warmBots(BOT_DEPS); backlogBody().catch(() => { }); });
 // Same for the Slack work-orders check (Settings → Work orders).
