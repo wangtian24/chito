@@ -678,7 +678,7 @@ def release_ticket(c, t, reason, count_failure=False, actor=None, keep_staged=Fa
         bots.inbox.ticket_retrying(c, t["key"], att)   # failed twice, retrying: an FYI for the owning head
     return new
 
-QUOTA_RE = re.compile(r"(usage limit (?:reached|hit)|limit reached\||hit your (?:\w+ )?limit|out of (?:extra )?usage|rate_limit_error|overloaded_error|too many requests|\bstatus(?: code)?:? ?429\b|\b429 too many)", re.I)
+QUOTA_RE = re.compile(r"(usage limit (?:reached|hit)|limit reached\||hit your [\w\- ]{0,30}?limit|out of (?:extra )?usage|rate_limit_error|overloaded_error|too many requests|\bstatus(?: code)?:? ?429\b|\b429 too many)", re.I)
 
 def quota_until(c, project=None):
     q = setting(c, "quota_until") or ""
@@ -694,15 +694,40 @@ def detect_quota(text):
     m = re.search(r"limit reached\|(\d{10})", text)
     if m:
         return True, datetime.fromtimestamp(int(m.group(1)), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    m = re.search(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)", text, re.I)
+    m = RESET_RE.search(text)
     if m:
-        h = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
-        loc = datetime.now().astimezone()
-        t = loc.replace(hour=h, minute=int(m.group(2) or 0), second=0, microsecond=0)
-        if t <= loc:
-            t += timedelta(days=1)
-        return True, t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return True, reset_at(m)
     return True, None
+
+# "resets 4:50am (America/Los_Angeles)", "resets Dec 15, 5pm (America/Los_Angeles)", "resets at 3pm"
+RESET_RE = re.compile(r"resets?\s+(?:at\s+)?(?:(?:on\s+)?([A-Z][a-z]{2,8})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?"
+                      r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([A-Za-z_]+(?:/[A-Za-z_+\-]+)*)\))?", re.I)
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+def reset_at(m, now_utc=None):
+    """The next moment matching a RESET_RE match, in its named time zone (else local), as a UTC ISO string."""
+    h = int(m.group(3)) % 12 + (12 if m.group(5).lower() == "pm" else 0)
+    tz = None
+    if m.group(6):
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(m.group(6))
+        except Exception:
+            tz = None
+    base = (now_utc or datetime.now(timezone.utc))
+    loc = base.astimezone(tz) if tz else base.astimezone()
+    t = loc.replace(hour=h, minute=int(m.group(4) or 0), second=0, microsecond=0)
+    mon = (m.group(1) or "")[:3].lower()
+    if mon in MONTHS and m.group(2):
+        try:
+            t = t.replace(month=MONTHS.index(mon) + 1, day=int(m.group(2)))
+            if t.month < 3 and loc.month > 10:   # "Jan 2" seen in December: next year; other past dates stay past (expired)
+                t = t.replace(year=t.year + 1)
+        except ValueError:
+            pass
+    elif t <= loc:
+        t += timedelta(days=1)
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def note_quota(c, key, text, actor, project=None):
     """Pause the affected project; a projectless event pauses all claims."""
@@ -712,7 +737,7 @@ def note_quota(c, key, text, actor, project=None):
     cur = quota_until(c, project) or ""
     if until > cur:
         c.execute("INSERT OR REPLACE INTO settings VALUES(?,?,?)", (f"project:{project}" if project else "global", "quota_until", json.dumps(until)))
-    line = next((l for l in reversed(text.splitlines()) if QUOTA_RE.search(l)), "")[:200]
+    line = (next((l for l in reversed(text.splitlines()) if QUOTA_RE.search(l)), "") or (text.splitlines() or [""])[0])[:200]
     event(c, "quota", key, project=project, body=f"usage limit hit; {'project' if project else 'all'} claims paused until {until}: {line}", actor=actor, data={"until": until})
     return until
 
@@ -2214,6 +2239,24 @@ def spawn_worker(c, t, ag, actor):
               actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid})
     return pr, lf
 
+FAST_FAIL_SECONDS, FAST_FAIL_TICKETS = 10, 3
+PROBING = {"on": False}   # the daemon is probing after a pause: one instant failure re-pauses
+FAST_FAILS = []   # consecutive workers that exited non-zero within FAST_FAIL_SECONDS without reporting: ticket keys
+
+def fast_fail(key, rc, secs, slack=0):
+    """Track instant worker failures (CHITO-27). Returns a reason once FAST_FAIL_TICKETS distinct tickets in a row
+    failed that way (a usage limit whose message QUOTA_RE doesn't know burns every ticket like this); else None."""
+    if not rc or rc == -1 or secs > FAST_FAIL_SECONDS + slack:   # slack: the exit is only seen at the next poll   # 0 / unknown (adopted) / slow: a real attempt, not a wall
+        FAST_FAILS.clear()
+        return None
+    FAST_FAILS.append(key)
+    n = len(set(FAST_FAILS))
+    if n >= (1 if PROBING["on"] else FAST_FAIL_TICKETS):
+        FAST_FAILS.clear()
+        return ("the usage-limit probe worker exited non-zero at once without reporting" if PROBING["on"] else
+                f"{n} tickets in a row exited non-zero within {FAST_FAIL_SECONDS}s without reporting")
+    return None
+
 def collect_children(c, children, actor, project=None):
     """Handle finished / timed-out workers. children: key -> (Popen, agent, t0, logfile)."""
     for k, (pr, ag, t0, lf) in list(children.items()):
@@ -2223,16 +2266,24 @@ def collect_children(c, children, actor, project=None):
             if t["state"] == "in_progress" and t["claimed_by"] == ag:
                 tail = log_tail(lf.name)
                 hit, _ = detect_quota(tail)
+                fast = fast_fail(k, pr.returncode, time.monotonic() - t0, setting(c, "poll_seconds", t["project"]))
                 with tx(c):
                     if hit:
                         until = note_quota(c, k, tail, actor)
                         new = release_ticket(c, ticket(c, k), f"usage limit; retry after {until}", count_failure=False, actor=actor)
+                    elif fast:   # an unrecognised limit message most likely: pause, then the daemon probes with one worker
+                        # an unknown wall is account-wide: a global pause, after which the daemon probes with one worker
+                        until = note_quota(c, None, f"{fast} (last: {k})\n{tail}", actor)
+                        hit = True
+                        new = release_ticket(c, ticket(c, k), f"usage limit suspected ({fast}); retry after {until}",
+                                             count_failure=False, actor=actor)
                     else:
                         new = release_ticket(c, ticket(c, k), f"worker exited ({pr.returncode}) without reporting",
                                              count_failure=True, actor=actor)
                 notify(c, t["project"], f"{k}: usage limit hit, paused until {until}; ticket back to {new}" if hit
                        else f"{k} worker exited without reporting → {new}")
             else:
+                FAST_FAILS.clear()   # a worker that reported: whatever was failing fast is over
                 notify(c, t["project"], f"{k} → {t['state']}: {(t['result'] or '')[:200]}")
         elif time.monotonic() - t0 > 60 * setting(c, "worker_timeout_minutes", t["project"]):
             try: os.killpg(pr.pid, signal.SIGTERM)
@@ -2448,6 +2499,7 @@ def cmd_daemon(a):
                 with tx(c):
                     event(c, "quota", body="pause over; probing with one worker", actor=me)
                 notify(c, None, "usage-limit pause over; trying one worker before resuming fully")
+            PROBING["on"] = probe is not None
             collect_children(c, children, me)
             if not DRAIN["draining"] and source_changed():
                 DRAIN["draining"] = True
