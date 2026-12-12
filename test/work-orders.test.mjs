@@ -105,6 +105,60 @@ test('a failed triage reacts x and says why; a failed reply does not', async () 
   assert.equal(o.error, null); assert.deepEqual(o.tickets, ['P-1']);
 });
 
+test('a triage that fails after filing reports what it filed, not "Couldn\'t file this"', async () => {
+  const slack = fakeSlack();
+  const ts = later(150);
+  slack.top.push({ ts, user: ME, text: 'deploy notes: list every PR' });
+  let agent = null, asked = null;
+  await wo.tick({ slack, states: async k => Object.fromEntries(k.map(x => [x, { state: 'todo', project: 'MC-OPS', title: 'Deploy notes' }])),
+    triage: async a => { agent = a.agent; throw new Error('claude exited with code 1'); },
+    filed: async a => { asked = a; return [{ key: 'MC-OPS-281', action: 'created' }]; } });
+  assert.equal(agent, `chito-work-orders:${ts}`); assert.equal(asked, agent);
+  const text = slack.posts.map(p => p.text).join('\n');
+  assert.doesNotMatch(text, /Couldn't file/);
+  assert.match(text, /Filed 1 ticket/); assert.match(text, /MC-OPS-281/); assert.match(text, /exited with code 1/);
+  assert.ok(slack.reactions.includes(`+white_check_mark@${ts}`));
+  assert.deepEqual(wo.loadState().orders[ts].tickets, ['MC-OPS-281']);
+  assert.equal(wo.loadState().orders[ts].error, null);
+
+  // The backlog can't be read either: not "Couldn't file this" (a retry could file twice), but "not sure".
+  const s2 = fakeSlack(), ts2 = later(160);
+  s2.top.push({ ts: ts2, user: ME, text: 'another order' });
+  let tries = 0;
+  await wo.tick({ slack: s2, states: async () => ({}), triage: async () => { throw new Error('claude timed out after 15 min'); }, filed: async () => { tries++; throw new Error('bl timed out'); } });
+  assert.equal(tries, 2);
+  assert.match(s2.posts[0].text, /^\*Not sure this was filed\.\* claude timed out after 15 min \(and the backlog could not be checked.*bl timed out/);
+});
+
+test('run errors: the real cause, never the stdin warning; stdin is closed so the warning never happens', async () => {
+  const warn = 'Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.\n';
+  assert.equal(wo.runError({ code: 1 }, warn, { cmd: 'claude', timeout: 900000 }), 'claude exited with code 1');
+  assert.equal(wo.runError({ killed: true, signal: 'SIGTERM' }, warn, { cmd: 'claude', timeout: 900000 }), 'claude timed out after 15 min');
+  assert.equal(wo.runError({ code: 2 }, warn + 'Error: rate limited\n', { cmd: 'claude', timeout: 60000 }), 'claude exited with code 2: Error: rate limited');
+  assert.equal(wo.runError({ code: 1 }, 'bl: no such ticket X-1\n', { cmd: 'bl', timeout: 30000 }), 'bl exited with code 1: no such ticket X-1');
+  // A child that waits for stdin like `claude -p` does: with nothing to send it sees EOF at once.
+  const script = "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{console.log('eof:'+d);process.exit(0)});setTimeout(()=>{console.error('Warning: no stdin data received in 3s');process.exit(3)},3000)";
+  const t0 = Date.now();
+  assert.equal((await wo.runForTest(process.execPath, ['-e', script])).trim(), 'eof:');
+  assert.ok(Date.now() - t0 < 2500);
+  assert.equal((await wo.runForTest(process.execPath, ['-e', script], { input: 'hi' })).trim(), 'eof:hi');
+  await assert.rejects(wo.runForTest(process.execPath, ['-e', "console.error('Warning: no stdin data received in 3s');console.error('boom');process.exit(4)"]), /node exited with code 4: boom$/);
+  const trace = 'Error: config is broken\n' + Array.from({ length: 10 }, (_, i) => `    at f${i} (x.js:${i})`).join('\n');
+  assert.match(wo.runError({ code: 1 }, trace, { cmd: 'claude', timeout: 60000 }), /^claude exited with code 1: Error: config is broken\n…\n    at f4/);
+});
+
+test('filedBy: tickets one triage run touched, from the backlog events under its actor', async () => {
+  const A = 'chito-work-orders:1.2';
+  const log = async () => [
+    { actor: A, ticket: 'P-1', kind: 'created', body: 'x' }, { actor: A, ticket: 'P-1', kind: 'comment', body: 'y' },
+    { actor: 'chito-work-orders:9.9', ticket: 'P-2', kind: 'created' }, { actor: 'daemon:1', ticket: 'P-1', kind: 'claim' },
+    { actor: A, ticket: 'P-3', kind: 'comment' }, { actor: A, ticket: 'P-4', kind: 'comment' }, { actor: A, ticket: 'P-4', kind: 'state', body: 'todo → canceled' },
+    { actor: A, ticket: 'P-5', kind: 'state', body: 'failed → todo' }, { actor: A, ticket: 'P-6', kind: 'go', body: 'go: runs even while the project is paused' },
+  ];
+  assert.deepEqual(await wo.filedBy(A, { log }), [{ key: 'P-1', action: 'created' }, { key: 'P-3', action: 'commented' }, { key: 'P-4', action: 'canceled' },
+    { key: 'P-5', action: 'reopened' }, { key: 'P-6', action: 'started' }]);
+});
+
 test('an order interrupted mid-triage is not triaged again', async () => {
   const st = JSON.parse(fs.readFileSync(process.env.CHITO_WO_STATE, 'utf8'));
   const ts = Object.keys(st.orders)[0];
