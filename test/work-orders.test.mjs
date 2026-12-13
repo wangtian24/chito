@@ -139,6 +139,10 @@ test('run errors: the real cause, never the stdin warning; stdin is closed so th
   assert.equal(wo.runError({ killed: true, signal: 'SIGTERM' }, warn, { cmd: 'claude', timeout: 900000 }), 'claude timed out after 15 min');
   assert.equal(wo.runError({ code: 2 }, warn + 'Error: rate limited\n', { cmd: 'claude', timeout: 60000 }), 'claude exited with code 2: Error: rate limited');
   assert.equal(wo.runError({ code: 1 }, 'bl: no such ticket X-1\n', { cmd: 'bl', timeout: 30000 }), 'bl exited with code 1: no such ticket X-1');
+  // claude --output-format json puts a usage limit on stdout, not stderr (CHITO-31): it must reach the message.
+  const limit = JSON.stringify({ type: 'result', is_error: true, result: "You've hit your 5-hour limit · resets 4:50am (America/Los_Angeles)" });
+  const m = wo.runError({ code: 1 }, warn, { cmd: 'claude', timeout: 900000, stdout: limit });
+  assert.equal(m, "claude exited with code 1: You've hit your 5-hour limit · resets 4:50am (America/Los_Angeles)"); assert.ok(wo.QUOTA_RE.test(m));
   // A child that waits for stdin like `claude -p` does: with nothing to send it sees EOF at once.
   const script = "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{console.log('eof:'+d);process.exit(0)});setTimeout(()=>{console.error('Warning: no stdin data received in 3s');process.exit(3)},3000)";
   const t0 = Date.now();
