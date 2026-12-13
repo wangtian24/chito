@@ -89,13 +89,16 @@ test('a full order: triage, reply, follow-up, and only the moves that matter', a
   assert.equal((await wo.tick(deps)).updates, 0);
 });
 
-test('a failed triage reacts x and says why; a failed reply does not', async () => {
+test('a failed triage queues the order and says so once; a failed reply does not', async () => {
   const slack = fakeSlack();
   const ts = later(100);
   slack.top.push({ ts, user: ME, text: 'do a thing' });
   await wo.tick({ slack, states: async () => ({}), triage: async () => { throw new Error('claude is down'); } });
-  assert.ok(slack.reactions.includes(`+x@${ts}`));
-  assert.match(slack.posts[0].text, /Couldn't file this.*claude is down/);
+  assert.ok(slack.reactions.includes(`+hourglass_flowing_sand@${ts}`));
+  assert.match(slack.posts[0].text, /Queued.*claude is down/);
+  assert.equal(wo.loadState().orders[ts].queue.length, 1);
+  // Clear it out so later tests start with an empty queue.
+  const st = wo.loadState(); st.orders[ts].queue = []; fs.writeFileSync(process.env.CHITO_WO_STATE, JSON.stringify(st));
 
   const s2 = fakeSlack(); s2.post = async () => { throw new Error('ratelimited'); };
   const ts2 = later(200);
@@ -136,6 +139,10 @@ test('run errors: the real cause, never the stdin warning; stdin is closed so th
   assert.equal(wo.runError({ killed: true, signal: 'SIGTERM' }, warn, { cmd: 'claude', timeout: 900000 }), 'claude timed out after 15 min');
   assert.equal(wo.runError({ code: 2 }, warn + 'Error: rate limited\n', { cmd: 'claude', timeout: 60000 }), 'claude exited with code 2: Error: rate limited');
   assert.equal(wo.runError({ code: 1 }, 'bl: no such ticket X-1\n', { cmd: 'bl', timeout: 30000 }), 'bl exited with code 1: no such ticket X-1');
+  // claude --output-format json puts a usage limit on stdout, not stderr (CHITO-31): it must reach the message.
+  const limit = JSON.stringify({ type: 'result', is_error: true, result: "You've hit your 5-hour limit · resets 4:50am (America/Los_Angeles)" });
+  const m = wo.runError({ code: 1 }, warn, { cmd: 'claude', timeout: 900000, stdout: limit });
+  assert.equal(m, "claude exited with code 1: You've hit your 5-hour limit · resets 4:50am (America/Los_Angeles)"); assert.ok(wo.QUOTA_RE.test(m));
   // A child that waits for stdin like `claude -p` does: with nothing to send it sees EOF at once.
   const script = "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{console.log('eof:'+d);process.exit(0)});setTimeout(()=>{console.error('Warning: no stdin data received in 3s');process.exit(3)},3000)";
   const t0 = Date.now();
@@ -471,4 +478,81 @@ test('deploys: a new order posts at once; a key out of the log window is no roll
   L = { ...L, contains: async c => c !== 's1' };
   assert.equal(await wo.deployPass(st, { post, states, live: async () => L }), 2);
   assert.match(posts.at(-1)[1], /^\*↩️ Rolled back\*/);
+});
+
+test('quota out: orders queue with one reply, survive a restart, and get filed once triage works (CHITO-31)', async () => {
+  const slack = fakeSlack();
+  const t1 = later(1000), t2 = later(1001);
+  slack.top.push({ ts: t1, user: ME, text: 'resort feedback: fix the lift labels' });
+  slack.top.push({ ts: t2, user: ME, text: 'take this when your quota is back: add a legend' });
+  const quota = async () => { calls++; throw new Error("claude exited with code 1: You've hit your 5-hour limit · resets 4:50am (America/Los_Angeles)"); };
+  let calls = 0;
+  const r1 = await wo.tick({ slack, states: async () => ({}), triage: quota });
+  // The first fails on quota; the second is queued without running claude again.
+  assert.equal(calls, 1); assert.equal(r1.queued, 2); assert.equal(r1.waitingQueue, 2);
+  const queuedPosts = slack.posts.filter(p => /^\*Queued\.\*/.test(p.text));
+  assert.deepEqual(queuedPosts.map(p => p.thread), [t1, t2]);
+  assert.match(queuedPosts[0].text, /out of quota.*5-hour limit/);
+  assert.ok(slack.reactions.includes(`+hourglass_flowing_sand@${t1}`));
+  assert.ok(!slack.reactions.includes(`+x@${t1}`));
+  let st = wo.loadState();
+  assert.equal(st.orders[t1].queue[0].quota, true);
+  assert.ok(Date.parse(st.orders[t1].queue[0].nextAt) > Date.now() + 5 * 60e3);
+  assert.equal(wo.workOrdersStatus().queued.length, 2);
+  const status = await runCommand('?status', { bl: async a => a[0] === 'status' ? { daemon: { alive: true }, projects: [] } : [], orders: () => Object.values(wo.loadState().orders) });
+  assert.match(status, /Queued for triage\s+2/); assert.match(status, /take this when your quota is back/);
+
+  // Still out on the next check, before the try is due: nothing runs, nothing is posted again.
+  slack.posts.length = 0; calls = 0;
+  await wo.tick({ slack, states: async () => ({}), triage: quota });
+  assert.equal(calls, 0); assert.equal(slack.posts.length, 0);
+
+  // Due, still out of quota: one try, stops there, no new post.
+  st = wo.loadState(); for (const o of Object.values(st.orders)) for (const j of o.queue || []) j.nextAt = new Date(Date.now() - 1000).toISOString();
+  fs.writeFileSync(process.env.CHITO_WO_STATE, JSON.stringify(st));
+  await wo.tick({ slack, states: async () => ({}), triage: quota });
+  assert.equal(calls, 1); assert.equal(slack.posts.length, 0);
+  assert.equal(wo.loadState().orders[t1].queue[0].tries, 2);
+
+  // "Restart": a fresh module instance reads the queue from the state file. Triage works again; both get filed.
+  const wo2 = await import('../lib/work-orders.js?restart=' + Date.now());
+  st = wo2.loadState(); for (const o of Object.values(st.orders)) for (const j of o.queue || []) j.nextAt = new Date(Date.now() - 1000).toISOString();
+  fs.writeFileSync(process.env.CHITO_WO_STATE, JSON.stringify(st));
+  const s2 = fakeSlack(); s2.top = slack.top; let n = 0; const seen = [];
+  const r = await wo2.tick({ slack: s2, states: async k => Object.fromEntries(k.map(x => [x, { state: 'todo', project: 'MC-SKI', title: 'T' }])),
+    triage: async a => { seen.push(a.text); n++; return { tickets: [{ key: `MC-SKI-${90 + n}`, title: a.text }], notes: [], links: [], summary: 'Filed.' }; } });
+  assert.deepEqual(seen, ['resort feedback: fix the lift labels', 'take this when your quota is back: add a legend']);
+  assert.equal(r.unqueued, 2); assert.equal(r.waitingQueue, 0);
+  st = wo2.loadState();
+  assert.deepEqual(st.orders[t1].tickets, ['MC-SKI-91']); assert.deepEqual(st.orders[t2].tickets, ['MC-SKI-92']);
+  assert.equal(st.orders[t1].queue.length, 0);
+  assert.deepEqual(s2.posts.filter(p => /Filed 1 ticket/.test(p.text)).map(p => p.thread), [t1, t2]);
+  assert.ok(s2.reactions.includes(`-hourglass_flowing_sand@${t1}`) && s2.reactions.includes(`+white_check_mark@${t1}`));
+});
+
+test('a queued order whose triage keeps failing for another reason gives up after a few tries', async () => {
+  const slack = fakeSlack(), ts = later(1100);
+  slack.top.push({ ts, user: ME, text: 'something odd' });
+  const bad = async () => { throw new Error('triage gave no json block: hmm'); };
+  await wo.tick({ slack, states: async () => ({}), triage: bad });
+  for (let i = 0; i < 5; i++) {
+    const st = wo.loadState(); for (const j of st.orders[ts].queue || []) j.nextAt = new Date(0).toISOString();
+    fs.writeFileSync(process.env.CHITO_WO_STATE, JSON.stringify(st));
+    await wo.tick({ slack, states: async () => ({}), triage: bad });
+  }
+  const o = wo.loadState().orders[ts];
+  assert.equal(o.queue.length, 0); assert.match(o.error, /gave up after 4 tries/);
+  assert.equal(slack.posts.filter(p => /Queued/.test(p.text)).length, 1);
+  assert.equal(slack.posts.filter(p => /Couldn't file this/.test(p.text)).length, 1);
+  assert.ok(slack.reactions.includes(`+x@${ts}`));
+});
+
+test('retryAt: the reset time Claude gave, else backoff; QUOTA_RE knows the limits', () => {
+  const now = Date.parse('2026-12-13T10:00:00Z');
+  assert.equal(wo.retryAt('Claude AI usage limit reached|' + (now / 1000 + 3600), 1, true, now), new Date(now + 3600e3 + 60e3).toISOString());
+  assert.equal(wo.retryAt('x', 1, true, now), new Date(now + 10 * 60e3).toISOString());
+  assert.equal(wo.retryAt('x', 9, true, now), new Date(now + 60 * 60e3).toISOString());
+  assert.equal(wo.retryAt('x', 1, false, now), new Date(now + 5 * 60e3).toISOString());
+  for (const m of ["You've hit your 5-hour limit", 'rate_limit_error', 'Invalid API key · Please run /login', 'overloaded_error', 'API Error: 429']) assert.ok(wo.QUOTA_RE.test(m), m);
+  assert.ok(!wo.QUOTA_RE.test('triage gave no json block'));
 });
