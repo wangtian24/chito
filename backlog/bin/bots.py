@@ -375,9 +375,13 @@ def run_resume(c, bot, prompt, env=None, fresh=True):
         r = subprocess.run(cmd, cwd=str(home), env={**bot_env(b), **(env or {})}, capture_output=True, text=True, timeout=START_TIMEOUT)
         return r, _out(r)
 
-    r, out = go(bot)
     sid, mode = bot["current_session"], account_mode(c)
-    if account_error(r):
+    switched = json.loads(bot_row(c, bot["name"])["meta"] or "{}").get("account_switched") or {}
+    if mode == "allow" and switched.get("mode") == "allow" and switched.get("to") == sid:
+        r, out = go(bot, ("--allow-account-switch",))   # already switched once: don't fail first on every turn
+    else:
+        r, out = go(bot)
+    if account_error(r) and "--allow-account-switch" not in r.args:
         with B.tx(c):
             _set_meta(c, bot, account_error={"at": B.now(), "session": sid, "mode": mode, "text": account_note(sid, mode)})
             B.event(c, "bot", body=f"bot {bot['name']}: session {sid[:8]} was started under another Claude account ({mode})")

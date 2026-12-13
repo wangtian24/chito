@@ -112,6 +112,12 @@ class AccountSwitchTest(unittest.TestCase):
         r = self.inbox()[0]
         self.assertIsNotNone(r["read_at"])
         self.assertEqual(r["reply"], "Answer in words.")
+        # the next turn passes the flag at once instead of failing first
+        self.log.unlink()
+        self.assertIn("resume", self.ask())
+        argv = self.calls()
+        self.assertEqual(len(argv), 1)
+        self.assertIn("--allow-account-switch", argv[0])
 
     def test_fresh_starts_a_seeded_session_and_runs_the_turn_there(self):
         self.bl("config", "global", "bot_account_switch", "fresh")
