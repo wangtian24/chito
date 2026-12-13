@@ -71,7 +71,7 @@ function statusCard(s) {
   const sub = el('div', 'wo-sub', bits.join(' · '));
   sub.id = 'wo-status';
   const counts = el('div', 'wo-counts');
-  for (const [n, label] of [[data.orders, tp(data.orders, 'order', 'orders')], [data.open, t('open')], [data.asks, tp(data.asks, 'answer awaited', 'answers awaited')]]) {
+  for (const [n, label] of [[data.orders, tp(data.orders, 'order', 'orders')], [data.open, t('open')], [data.asks, tp(data.asks, 'answer awaited', 'answers awaited')], ...(data.queued?.length ? [[data.queued.length, t('queued for triage')]] : [])]) {
     const c = el('span', 'wo-count'); c.append(el('b', null, String(n)), el('span', null, label)); counts.append(c);
   }
   const now = el('button', 'btn wo-now', data.running ? t('Checking…') : t('Check now'));
@@ -101,6 +101,19 @@ function render() {
     group(t('Filing'),
       row(t('Default project'), t('Used when no project fits better'), field(s.project, 'MC-GENERAL', v => save({ project: v })))),
   );
+  // Messages whose triage failed with nothing filed (out of quota, Claude down): tried again until they get filed.
+  if (data.queued?.length) {
+    const list = el('ul', 'wo-recent');
+    for (const q of data.queued) {
+      const li = el('li');
+      li.append(el('span', 'wo-text', q.text));
+      const why = (q.quota ? t('out of quota') : t('triage failed')) + ' · ' + tp(q.tries, '{n} try', '{n} tries', { n: q.tries }) + ' · ' + t('next try {when}', { when: new Date(q.nextAt) > Date.now() ? until(q.nextAt) : t('on the next check') });
+      const s2 = el('span', 'wo-none', why); s2.title = q.error || '';
+      li.append(s2);
+      list.append(li);
+    }
+    box.append(group(t('Queued for triage'), list));
+  }
   if (data.recent.length) {
     const list = el('ul', 'wo-recent');
     for (const o of data.recent) {
@@ -113,7 +126,8 @@ function render() {
         a.append(el('b', null, k), el('span', null, STATE_TEXT[o.states[k]] || o.states[k] || ''));
         tk.append(a);
       }
-      if (!o.tickets.length) tk.append(el('span', 'wo-none', o.error ? o.error : t('nothing filed')));
+      if (o.queued) tk.append(el('span', 'wo-chip st-todo', t('queued')));
+      else if (!o.tickets.length) tk.append(el('span', 'wo-none', o.error ? o.error : t('nothing filed')));
       li.append(tk);
       list.append(li);
     }

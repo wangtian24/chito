@@ -1323,4 +1323,13 @@ export default {
   "Waiting on me": "等我处理",
   "Recent activity": "最近活动",
   "Team {key}": "团队 {key}",
+  "queued for triage": "个排队待分拣",
+  "Queued for triage": "排队待分拣",
+  "queued": "排队中",
+  "out of quota": "额度用完",
+  "triage failed": "分拣失败",
+  "{n} try": "已试 {n} 次",
+  "{n} tries": "已试 {n} 次",
+  "next try {when}": "下次重试 {when}",
+  "on the next check": "下次检查时",
 };
