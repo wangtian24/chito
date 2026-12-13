@@ -1247,6 +1247,7 @@ export default {
   "Estimated spend of its sessions today (list prices)": "它今天各会话的估算花费（按标价）",
   "Chat": "聊天",
   "Last send failed: {error}": "上次发送失败：{error}",
+  "Can't resume: {error}": "无法恢复会话：{error}",
   "Org": "组织",
   "Talk to the Chief of Staff and the team heads. Bots plan and file tickets; workers build.": "和幕僚长及各团队负责人对话。机器人只做规划和建工单，构建由 worker 完成。",
   "No Chief of Staff yet: bot add cos --role cos": "还没有幕僚长：bot add cos --role cos",
