@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { botStatus, transcriptSpend, startOfToday, sendToBot, openBot, openCommand } from '../lib/bots.js';
+import { botStatus, botError, transcriptSpend, startOfToday, sendToBot, openBot, openCommand } from '../lib/bots.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BL = path.join(ROOT, 'backlog/bin/bl');
@@ -87,6 +87,14 @@ test('botStatus: fresh claim or own run = thinking, live with a terminal = termi
   assert.equal(botStatus({ status: 'asleep' }, { now, running: true }), 'thinking');
   assert.equal(botStatus({ status: 'asleep' }, { now, live: { pid: 1 }, tty: 'ttys003' }), 'terminal');
   assert.equal(botStatus({ status: 'asleep' }, { now, live: { pid: 1 }, tty: null }), 'thinking');
+});
+
+test('botError: meta.account_error (a session from another Claude account) shows on the card; none without it', () => {
+  const text = 'session 49100ead was started under another Claude account and can\'t resume on this one.';
+  assert.deepEqual(botError({ name: 'acct-x', meta: JSON.stringify({ account_error: { at: '2026-12-13T09:00:00Z', text } }) }),
+    { at: '2026-12-13T09:00:00Z', text, kind: 'account' });
+  assert.equal(botError({ name: 'acct-y', meta: '{}' }), null);
+  assert.equal(botError({ name: 'acct-z', meta: 'not json' }), null);
 });
 
 test('transcriptSpend: today\'s assistant usage once per message id, priced', () => {

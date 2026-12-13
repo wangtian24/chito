@@ -330,6 +330,81 @@ def session_flags(bot):
     return ["--model", bot["model"], "--allowedTools", ",".join(allowed), "--disallowedTools", ",".join(disallowed)]
 
 
+# A session started under another Claude account (the laptop signed in to a different one since) refuses a plain
+# `claude --resume` (CHITO-28). bot_account_switch says what to do, owner's choice: ask (default: record it on the bot,
+# the Org card shows it, inbox rows stay unread for the daemon's next wake) | allow (resume the same session with
+# --allow-account-switch: its history is sent under the current account) | fresh (a fresh session seeded from the
+# handoff notes on the current account; the old history stays with the old account).
+ACCOUNT_RE = re.compile(r"was started with .{0,200}?this run would send its history using|--allow-account-switch \(same session\)", re.S)
+ACCOUNT_MODES = ("ask", "allow", "fresh")
+
+
+def account_mode(c):
+    v = str(B.setting(c, "bot_account_switch") or "ask").strip().lower()
+    return v if v in ACCOUNT_MODES else "ask"
+
+
+def account_error(r):
+    return bool(r.returncode or _out(r).get("is_error")) and bool(ACCOUNT_RE.search((r.stderr or "") + (r.stdout or "")))
+
+
+def account_note(sid, mode):
+    return (f"session {sid[:8]} was started under another Claude account and can't resume on this one. "
+            + {"ask": "Decide: `bl config global bot_account_switch allow` (same session, history sent under this account) "
+                      "or `fresh` (new session from the handoff notes); unread messages are delivered on the next wake.",
+               "allow": "Retrying with --allow-account-switch.",
+               "fresh": "Starting a fresh seeded session on this account."}[mode])
+
+
+def _out(r):
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1]) if (r.stdout or "").strip() else {}
+    except (ValueError, IndexError):
+        return {}
+
+
+def run_resume(c, bot, prompt, env=None, fresh=True):
+    """One headless `claude --resume <current> -p PROMPT` in the bot's home; the caller holds the claim. A session from
+    another Claude account is recorded on the bot (meta.account_error) and handled per bot_account_switch; fresh=False
+    (the roll's handoff turn) leaves a fresh start to the caller. Returns (r, out, bot): bot is the row the turn ran on
+    (a new current session after a fresh start). OSError/TimeoutExpired propagate; a failed seeded start dies."""
+    home = write_home(c, bot)
+
+    def go(b, extra=()):
+        cmd = [claude_bin(), "--resume", b["current_session"], *extra, *session_flags(b), "--output-format", "json", "-p", prompt]
+        r = subprocess.run(cmd, cwd=str(home), env={**bot_env(b), **(env or {})}, capture_output=True, text=True, timeout=START_TIMEOUT)
+        return r, _out(r)
+
+    sid, mode = bot["current_session"], account_mode(c)
+    switched = json.loads(bot_row(c, bot["name"])["meta"] or "{}").get("account_switched") or {}
+    if mode == "allow" and switched.get("mode") == "allow" and switched.get("to") == sid:
+        r, out = go(bot, ("--allow-account-switch",))   # already switched once: don't fail first on every turn
+    else:
+        r, out = go(bot)
+    if account_error(r) and "--allow-account-switch" not in r.args:
+        with B.tx(c):
+            _set_meta(c, bot, account_error={"at": B.now(), "session": sid, "mode": mode, "text": account_note(sid, mode)})
+            B.event(c, "bot", body=f"bot {bot['name']}: session {sid[:8]} was started under another Claude account ({mode})")
+        if mode == "allow":
+            touch_claim(c, bot)
+            r, out = go(bot, ("--allow-account-switch",))
+        elif mode == "fresh" and fresh:
+            touch_claim(c, bot)
+            start(c, bot_row(c, bot["name"]), quiet=True, claimed=True, keep=True)
+            touch_claim(c, bot)
+            bot = bot_row(c, bot["name"])
+            r, out = go(bot)
+        else:
+            return r, out, bot
+        if not (r.returncode or out.get("is_error")):
+            with B.tx(c):
+                _set_meta(c, bot, account_error=None, account_switched={"at": B.now(), "mode": mode, "from": sid, "to": bot["current_session"]})
+    elif not (r.returncode or out.get("is_error")) and "account_error" in json.loads(bot_row(c, bot["name"])["meta"] or "{}"):
+        with B.tx(c):   # resumed fine (signed back in to that account, or the owner continued it in a terminal)
+            _set_meta(c, bot, account_error=None)
+    return r, out, bot
+
+
 def bot_env(bot):
     env = {k: v for k, v in os.environ.items() if not re.match(r"^(BL_TICKET|BL_PROJECT|CLAUDE_CODE_SESSION_ID|CLAUDECODE)$", k)}
     env.update(BL_BOT=bot["name"], BL_AGENT=f"bot:{bot['name']}")
@@ -420,19 +495,14 @@ def chat(c, bot, text):
             start(c, bot, quiet=True, claimed=True, keep=True)   # the claim carries over to the turn
             touch_claim(c, bot)
         bot = bot_row(c, name)
-        home = write_home(c, bot)
-        cmd = [claude_bin(), "--resume", bot["current_session"], *session_flags(bot), "--output-format", "json", "-p", text]
         try:
-            r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
+            r, out, bot = run_resume(c, bot, text)
         except (OSError, subprocess.TimeoutExpired) as e:
-            B.die(f"bot {name}: could not run {cmd[0]}: {e}")
-        out = {}
-        try:
-            out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
-        except (ValueError, IndexError):
-            pass
+            B.die(f"bot {name}: could not run {claude_bin()}: {e}")
         if r.returncode or out.get("is_error"):
-            B.die(f"bot {name}: {cmd[0]} exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}")
+            if account_error(r):
+                B.die(f"bot {name}: {account_note(bot['current_session'], account_mode(c))}")
+            B.die(f"bot {name}: {claude_bin()} exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}")
         print((out.get("result") or "").strip())
         return out
     finally:
@@ -556,22 +626,19 @@ def roll(c, bot, why="forced", force=False):
         B.die(f"bot {name} is already thinking (one headless run per bot at a time)")
     ok = False
     try:
-        home = write_home(c, bot)
-        cmd = [claude_bin(), "--resume", sid, *session_flags(bot), "--output-format", "json", "-p", HANDOFF_PROMPT]
         try:
-            r = subprocess.run(cmd, cwd=str(home), env=bot_env(bot), capture_output=True, text=True, timeout=START_TIMEOUT)
+            r, out, _ = run_resume(c, bot, HANDOFF_PROMPT, fresh=False)
         except (OSError, subprocess.TimeoutExpired) as e:
             B.die(f"bot {name}: handoff turn failed: {e}")
-        out = {}
-        try:
-            out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
-        except (ValueError, IndexError):
-            pass
-        if r.returncode or out.get("is_error"):
+        # another account's session under bot_account_switch=fresh: no handoff turn (it can't run here); roll on anyway
+        skip = account_error(r) and account_mode(c) == "fresh"
+        if (r.returncode or out.get("is_error")) and not skip:
+            if account_error(r):
+                B.die(f"bot {name}: {account_note(sid, account_mode(c))}")
             B.die(f"bot {name}: handoff turn exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}")
         old = c.execute("SELECT * FROM bot_sessions WHERE bot=? AND session_id=? ORDER BY id DESC LIMIT 1", (name, sid)).fetchone()
         with B.tx(c):
-            if old and not (old["handoff"] or "").strip():   # it didn't run `bot handoff`: keep what it said instead
+            if old and not skip and not (old["handoff"] or "").strip():   # it didn't run `bot handoff`: keep what it said instead
                 note = (out.get("result") or "").strip() or "(no handoff note was written)"
                 c.execute("UPDATE bot_sessions SET handoff=? WHERE id=?", ("(from the handoff turn's reply) " + note, old["id"]))
             if old:
@@ -583,7 +650,8 @@ def roll(c, bot, why="forced", force=False):
         touch_claim(c, bot)   # the handoff turn may have used most of the claim's lifetime; the start gets a full one
         new = start(c, bot_row(c, name), quiet=True, claimed=True)
         with B.tx(c):
-            _set_meta(c, bot, roll_failed=None, roll_error=None, last_roll=B.now())
+            _set_meta(c, bot, roll_failed=None, roll_error=None, last_roll=B.now(),
+                      **({"account_error": None, "account_switched": {"at": B.now(), "mode": "fresh", "from": sid, "to": new}} if skip else {}))
         ok = True
         print(f"bot {name}: rolled {sid[:8]} → {new[:8]} ({why})")
         return new

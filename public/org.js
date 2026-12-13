@@ -48,6 +48,11 @@ function redraw(fetchK) {
 function kickBots(K) { st.at = 0; if (st.loading) st.again = true; else botsData(K); }   // a fetch in flight may predate the change
 
 const STATUS = { asleep: () => tr('asleep'), thinking: () => tr('thinking…'), terminal: () => tr('in a terminal') };
+// A bot's error line: chito's last failed send, or (kind 'account') a session from another Claude account (CHITO-28).
+function errText(e, max) {
+  if (e.kind === 'account') return tr("Can't resume: {error}", { error: e.text });
+  return tr('Last send failed: {error}', { error: max ? e.text.slice(-max) : e.text });
+}
 function statusChip(s) { const c = el('span', `org-st org-st-${s}`); c.append(el('i'), el('span', null, (STATUS[s] || (() => s))())); return c; }
 const money = n => (n >= 100 ? `$${Math.round(n)}` : `$${(n || 0).toFixed(2)}`);
 const title = b => (b.role === 'cos' ? tr('Chief of Staff') : tr('{team} head', { team: b.teamName || b.team || '?' }));
@@ -127,7 +132,7 @@ function buildSummary(K, route) {
   const box = el('div', 'org-sum');
   if (!b) return box;
   box.append(factsLine(K, b));
-  if (b.error) box.append(el('div', 'org-card-err', tr('Last send failed: {error}', { error: b.error.text.slice(-200) })));
+  if (b.error) box.append(el('div', 'org-card-err', errText(b.error, 200)));
   if (b.role === 'head') {
     const t = K.teamsData?.()?.teams?.find(x => x.key === b.team);
     const tl = t?.tiles?.length ? t.tiles : b.tiles;
@@ -337,7 +342,7 @@ function makePane(K, name) {
     }
     renderMsgs(msgs, s?.messages || [], p);
     err.hidden = !b.error;
-    err.textContent = b.error ? tr('Last send failed: {error}', { error: b.error.text }) : '';
+    err.textContent = b.error ? errText(b.error) : '';
     state.textContent = b.status === 'thinking' ? (s ? tr('{name} is thinking… the reply appears above.', { name }) : tr('{name} is starting its first session…', { name }))
       : b.status === 'terminal' ? tr('Open in a terminal: messages are queued to it (or typed in when it is idle).') : '';
     renderChain(chain, chainBtn, d.chain, p);

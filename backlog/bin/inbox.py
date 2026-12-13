@@ -361,21 +361,16 @@ def run(c, bot, rows):
     t0 = B.now()
     with B.tx(c):
         c.executemany("UPDATE inbox SET read_at=?, via='resume' WHERE id=?", [(B.now(), i) for i in ids])
-    home = BOTS.write_home(c, bot)
-    cmd = [BOTS.claude_bin(), "--resume", bot["current_session"], *BOTS.session_flags(bot), "--output-format", "json", "-p", prompt(rows)]
-    env = {**BOTS.bot_env(bot), "BL_INBOX": ",".join(map(str, ids))}
-    try:
-        r = subprocess.run(cmd, cwd=str(home), env=env, capture_output=True, text=True, timeout=BOTS.START_TIMEOUT)
+    try:   # a session from another Claude account is handled there (bot_account_switch, CHITO-28)
+        r, out, bot = BOTS.run_resume(c, bot, prompt(rows), env={"BL_INBOX": ",".join(map(str, ids))})
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"bot {name}: inbox turn failed: {e}", file=sys.stderr)
         return False
     BOTS.touch_claim(c, bot)
-    out = {}
-    try:
-        out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
-    except (ValueError, IndexError):
-        pass
     if r.returncode or out.get("is_error"):
+        if BOTS.account_error(r):
+            print(f"bot {name}: {BOTS.account_note(bot['current_session'], BOTS.account_mode(c))}", file=sys.stderr)
+            return False
         print(f"bot {name}: inbox turn exited {r.returncode}: {(r.stderr or r.stdout or '').strip()[-600:]}", file=sys.stderr)
         return False
     text = (out.get("result") or "").strip()
