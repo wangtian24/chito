@@ -260,3 +260,12 @@ print(json.dumps({"type": "result", "result": "Ready." if "--session-id" in a el
   const rows = JSON.parse(bl(['bot', 'inbox', 'growth', '--json']));
   assert.equal(rows.at(-1).body, 'and churn?'); assert.equal(rows.at(-1).thread, ask.id);
 });
+
+test('CHITO-37: parseTriage keeps the answer; formatTriage leads with it, summary only when something was filed', async () => {
+  const { formatTriage } = await import('../lib/work-orders-slack.js');
+  const r = wo.parseTriage('x\n```json\n{"tickets":[],"notes":[],"answer":" It is waiting on a slot. ","summary":"s","route":{"bot":"cos","why":"q"}}\n```');
+  assert.equal(r.answer, 'It is waiting on a slot.');
+  assert.equal(formatTriage(r), 'It is waiting on a slot.');
+  const t = formatTriage({ ...r, tickets: [{ key: 'CHITO-9', title: 'Fix', state: 'todo', project: 'CHITO', action: 'created' }] });
+  assert.match(t, /^It is waiting on a slot\.\n\n\*Filed 1 ticket\*\ns\n/);
+});
