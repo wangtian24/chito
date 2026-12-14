@@ -842,4 +842,18 @@ if (PORT === 8791 || process.env.CHITO_WORK_ORDERS === '1') startWorkOrders({
     .filter(x => x.meta && x.meta.entrypoint === 'cli')
     .sort((a, b) => (b.v.updatedAt || 0) - (a.v.updatedAt || 0))
     .map(x => ({ id: x.id, title: x.meta.title, project: x.meta.project || (x.meta.cwd ? path.basename(x.meta.cwd) : '') })),
+  // A decision answered in Slack (CHITO-35): exactly what the board's handoff form does, through the same /send, then
+  // the handoff is marked answered. Returns where the answer went, in words.
+  answerHandoff: async (sessionId, key, text) => {
+    if (!UUID_RE.test(sessionId)) throw new Error('bad session id');
+    const r = await fetch(`http://127.0.0.1:${PORT}/api/sessions/${sessionId}/send`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' },
+      body: JSON.stringify({ text, background: true, ticket: key }), signal: AbortSignal.timeout(60000),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `send failed (${r.status})`);
+    await blRun(['handoff', key, '--phase', 'discussing'], null, 60000).catch(e => console.error('chito: handoff', key, e.message));
+    return j.action === 'typed' ? 'typed into its open session' : j.action === 'queued' ? 'sent to the running session; it picks it up on its next step'
+      : j.action === 'resumed' ? 'resumed in a terminal' : 'sent to its session, which is answering in the background';
+  },
 });
