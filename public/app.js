@@ -1739,6 +1739,11 @@ $('#b-link').addEventListener('click', () => copy(`${location.origin}/s/${state.
 document.addEventListener('click', e => {
   if (state.infoOpen && !e.target.closest('#info') && !e.target.closest('#b-info')) toggleInfo(false);
 });
+// Any link off chito (arti, GitHub, …) opens in a new tab, wherever it was rendered.
+document.addEventListener('click', e => {
+  const a = e.target.closest?.('a[href]');
+  if (a && /^https?:$/.test(a.protocol) && a.origin !== location.origin && !a.target) { a.target = '_blank'; a.rel = 'noopener'; }
+}, true);
 
 function route() {
   // chito lands on Projects; the Catch up page (unread sessions) lives at /catchup.
