@@ -1,7 +1,8 @@
 // The numbers behind the Stats tab, from /api/stats (ticket timelines, sessions, quota hits) and /api/backlog
 // (tickets with their usage). Pure: compute(...) takes a filter and returns everything the page draws.
 const H = 3600e3, D = 24 * H;
-export const RANGES = [['24h', D], ['7d', 7 * D], ['30d', 30 * D], ['all', Infinity]];
+export const RANGES = [['24h', D], ['7d', 7 * D], ['30d', 30 * D], ['2mo', 60 * D], ['3mo', 90 * D], ['6mo', 180 * D], ['all', Infinity]];
+export const DEFAULT_RANGE = '30d';
 const ms = s => (s ? Date.parse(s) : NaN);
 const ov = (s, e, a, b) => Math.max(0, Math.min(e, b) - Math.max(s, a));
 export const median = xs => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -27,19 +28,25 @@ export function colorSlots(tickets) {
 }
 
 function buckets(from, to, range) {
-  const step = range === '24h' ? H : (to - from) > 120 * D ? 7 * D : D;
+  // Hourly for 24 h, daily up to 2 months (~60 bars), weekly beyond (3 months = 13 bars, 6 months = 26).
+  const step = range === '24h' ? H : (to - from) > 75 * D ? 7 * D : D;
   const start = step === H ? Math.floor(from / H) * H : new Date(new Date(from).setHours(0, 0, 0, 0)).getTime();
   const out = [];
-  for (let s = start; s < to; s += step) out.push({ s, e: s + step, done: {}, spend: 0, agentMs: 0, created: 0, n: 0 });
+  // Days and weeks step by the calendar, so a daylight-saving change doesn't shift later buckets by an hour.
+  const next = s => { if (step === H) return s + H; const d = new Date(s); d.setDate(d.getDate() + step / D); return d.getTime(); };
+  for (let s = start; s < to; s = next(s)) out.push({ s, e: next(s), done: {}, spend: 0, agentMs: 0, created: 0, n: 0 });
   return { list: out, step, at: t => out.findIndex(b => t >= b.s && t < b.e) };
 }
 
-export function compute(stats, tickets, { range = '7d', project = null, now = Date.now(), cap = 8 } = {}) {
-  const span = (RANGES.find(([k]) => k === range) || RANGES[1])[1];
+export function compute(stats, tickets, { range = DEFAULT_RANGE, project = null, now = Date.now(), cap = 8 } = {}) {
+  const span = (RANGES.find(([k]) => k === range) || RANGES.find(([k]) => k === DEFAULT_RANGE))[1];
   const byKey = new Map(tickets.map(t => [t.key, t]));
+  // The backlog's first day: capacity and the previous period don't reach back before it.
   const earliest = Math.min(...stats.timeline.map(t => ms(t.created)).filter(Number.isFinite), now - D);
-  const from = span === Infinity ? earliest : now - span, to = now;
-  const prevFrom = span === Infinity ? null : from - span;
+  const firstSession = Math.min(...stats.sessions.map(s => ms(s.start)).filter(Number.isFinite), earliest);
+  const from = span === Infinity ? firstSession : now - span, to = now;
+  // No comparison when the period before has no backlog yet (it would show 30x jumps against nothing).
+  const prevFrom = span === Infinity || from - span < earliest ? null : from - span;
   const inProj = k => !project || k === project;
   const tl = stats.timeline.filter(t => inProj(t.project));
   const sess = stats.sessions.map(s => ({ ...s, bproject: sessionProject(s, byKey) })).filter(s => !project || s.bproject === project);
@@ -86,7 +93,7 @@ export function compute(stats, tickets, { range = '7d', project = null, now = Da
       s = cut;
     }
   }
-  const hours = Math.max(1, Math.round((to - from) / H));
+  const hours = Math.max(1, Math.round((to - Math.max(from, earliest)) / H));
   const busyHours = [...hourly.values()];
   const util = sum(busyHours) / (hours * cap);
   const peak = busyHours.length ? Math.max(...busyHours) : 0;
@@ -94,13 +101,13 @@ export function compute(stats, tickets, { range = '7d', project = null, now = Da
   // Busy workers per hour (24 h, 7 d) or per bucket (longer windows).
   const conc = range === '24h' || range === '7d'
     ? Array.from({ length: Math.ceil((to - Math.floor(from / H) * H) / H) }, (_, i) => { const hs = Math.floor(from / H) * H + i * H; return { s: hs, e: hs + H, v: hourly.get(hs) || 0 }; })
-    : bk.list.map(b => ({ s: b.s, e: b.e, v: b.agentMs / (b.e - b.s) }));
+    : bk.list.map(b => ({ s: b.s, e: b.e, v: b.agentMs / Math.max(H, Math.min(b.e, to) - Math.max(b.s, from)) }));   // the last bucket is partial
 
   // Projects.
   const projects = {};
   for (const t of tl) {
     const p = projects[t.project] ||= { key: t.project, done: 0, open: 0, failed: 0, cost: 0, agentMs: 0, cycles: [], clean: 0, bounces: 0, crashes: 0, green: 0, queue: [], work: [], review: [] };
-    if (t.state === 'failed') p.failed++;
+    if (t.state === 'failed') { const f = ms(t.finished) || ms(t.created); if (!(f < from)) p.failed++; }   // failed in the window
     else if (!['done', 'canceled'].includes(t.state)) p.open++;
     p.agentMs += sum(t.work, w => ov(ms(w[0]), ms(w[1]) || now, from, to));
     for (const b of t.bounces) if (ms(b[0]) >= from) { p.bounces++; if (CRASH.has(b[1])) p.crashes++; if (b[1] === 'waiting for green main') p.green++; }

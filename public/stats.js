@@ -2,7 +2,7 @@
 // and cards two or three to a row: throughput, spend, projects, top tickets and sessions, when the floor runs,
 // why tickets bounce, cycle times and where the time goes. Everything hovers; rows and bars click through.
 import { t as tr, tp as trp, LOCALE } from '/i18n.js';
-import { compute, colorSlots, RANGES, SESSION_KINDS } from '/stats-model.js';
+import { compute, colorSlots, RANGES, DEFAULT_RANGE, SESSION_KINDS } from '/stats-model.js';
 import { insights, fmtUsd, fmtDur, REASON } from '/stats-insights.js';
 import { el, card, kpi, barList, columns, area, heatmap, splitBars, sortTable, empty } from '/stats-charts.js';
 
@@ -11,11 +11,11 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('chito.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('chito.' + k, JSON.stringify(v)); } catch { } },
 };
-const st = { data: null, loading: null, error: null, range: store.get('statsRange', '7d'), project: store.get('statsProject', null),
+const st = { data: null, loading: null, error: null, range: store.get('statsRange', DEFAULT_RANGE), project: store.get('statsProject', null),
   projSort: { col: 'spend', dir: -1 } };
-if (!RANGES.some(([k]) => k === st.range)) st.range = '7d';
+if (!RANGES.some(([k]) => k === st.range)) st.range = DEFAULT_RANGE;
 const KIND = { worker: tr('Backlog workers'), orchestrator: tr('Orchestrators'), interactive: tr('Your sessions'), agent: tr('Agent (AHS)'), headless: tr('Other headless') };
-const RANGE_LABEL = { '24h': tr('24 hours'), '7d': tr('7 days'), '30d': tr('30 days'), all: tr('All time') };
+const RANGE_LABEL = { '24h': tr('24 hours'), '7d': tr('7 days'), '30d': tr('30 days'), '2mo': tr('2 months'), '3mo': tr('3 months'), '6mo': tr('6 months'), all: tr('All time') };
 const fmtN = v => (v == null ? '–' : Math.round(v).toLocaleString(LOCALE));
 const fmtH = v => (v == null ? '–' : `${(v / H).toFixed(v < 10 * H ? 1 : 0)}h`);
 const pct = v => (v == null ? '–' : `${Math.round(v * 100)}%`);

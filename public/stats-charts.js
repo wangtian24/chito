@@ -96,7 +96,9 @@ export function columns(cols, { height = 150, every = 1, fmt = v => String(Math.
   });
   if (refLine) { const r = el('div', 'st-ref'); r.style.bottom = `${refLine / max * 100}%`; plot.append(r); }
   const axis = el('div', 'num st-axis');
-  cols.forEach((c, i) => axis.append(el('span', null, i % every === 0 || i === cols.length - 1 ? c.label : '')));
+  // Every `every`-th label plus the last; a regular one too close to the last is dropped so they don't overlap.
+  const last = cols.length - 1;
+  cols.forEach((c, i) => axis.append(el('span', null, i === last || (i % every === 0 && (every === 1 || last - i >= Math.max(2, Math.ceil(every / 2)))) ? c.label : '')));
   wrap.append(scale, plot, axis);
   return wrap;
 }
