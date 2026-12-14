@@ -1963,6 +1963,7 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .bl-cog:hover { color: var(--color-ink); background: var(--color-well); }
 .bl-cog svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .dm-work .wo-chip b { white-space: nowrap; flex-shrink: 0; }
+.dm-work .wo-chip .dm-lane { margin-left: auto; flex-shrink: 0; font: 600 10px/1.5 var(--font-body); letter-spacing: .04em; font-style: normal; color: var(--color-accent-text); }
 .settings .opt-row { grid-template-columns: 220px 1fr; }
 .fx-gauge .bl-cog { position: absolute; top: 6px; right: 6px; }
 /* Project page Details tab: repo / review / parallel / doc facts with Archive at the end */

@@ -118,7 +118,7 @@ function scheduleArgs(b) {
   const str = (v, n) => (typeof v === 'string' ? v : '').trim().slice(0, n);
   const key = str(b?.key, 40).toUpperCase(), name = str(b?.name, 120).replace(/\s+/g, ' ').replace(/^-+\s*/, ''), cron = str(b?.cron, 100).replace(/\s+/g, ' ');
   const tz = str(b?.tz, 64), spec = typeof b?.body === 'string' ? b.body.slice(0, 20000) : '', repo = str(b?.repo, 300);
-  const model = str(b?.model, 60), overlap = b?.overlap === 'queue' ? 'queue' : 'skip';
+  const model = str(b?.model, 60), overlap = b?.overlap === 'queue' ? 'queue' : 'skip', lane = b?.lane === 'normal' ? 'normal' : 'schedule';
   if (!SCHED_KEY_RE.test(key)) return { error: 'The key takes capital letters, digits and dashes (2 to 31), like MC-PULSE' };
   if (!name) return { error: 'Give the schedule a name' };
   if (!cron) return { error: 'Say when it runs (a cron line like 0 8 * * *)' };
@@ -126,10 +126,10 @@ function scheduleArgs(b) {
   if (repo && !/^[~/]/.test(repo)) return { error: 'The repo is a folder path starting with / or ~' };
   if (model && !/^[A-Za-z0-9._\-/:]+$/.test(model)) return { error: 'Unknown model' };
   if (b?.create) {
-    return { key, body: spec, args: ['schedule', 'add', key, name, '--cron', cron, '--tz', tz, '-b', '-', '--overlap', overlap,
+    return { key, body: spec, args: ['schedule', 'add', key, name, '--cron', cron, '--tz', tz, '-b', '-', '--overlap', overlap, '--lane', lane,
       ...(repo ? ['--repo', repo] : []), ...(model ? ['--model', model] : [])] };
   }
-  return { key, body: spec, args: ['schedule', 'set', key, `name=${name}`, `cron=${cron}`, `tz=${tz}`, 'body=-', `overlap=${overlap}`, `model=${model}`, `repo=${repo}`] };
+  return { key, body: spec, args: ['schedule', 'set', key, `name=${name}`, `cron=${cron}`, `tz=${tz}`, 'body=-', `overlap=${overlap}`, `lane=${lane}`, `model=${model}`, `repo=${repo}`] };
 }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
