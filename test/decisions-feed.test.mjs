@@ -108,6 +108,19 @@ test('asked again after an answer: a new post in the same thread; closed elsewhe
   assert.equal((await run(st, slack, deps)).resolved, 0);
 });
 
+test('a reply to a ticket that no longer waits on you is not sent', async () => {
+  const t = { key: 'MC-SKI-9', project: 'MC-SKI', title: 'Go/no-go: x', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('x?', [{ q: 'x?', options: ['A: Go', 'B: No'] }])) };
+  const { deps, calls } = world([t]), slack = fakeSlack(), st = {};
+  await run(st, slack, deps, { decisionsBackfill: ['MC-SKI'] });
+  t.waiting = false;   // blocked again
+  await run(st, slack, deps);
+  const th = st.decisions.tickets[t.key].ts;
+  slack.threads[th] = [{ ts: '700.1', user: ME, text: 'ok', subtype: 'thread_broadcast' }];
+  await run(st, slack, deps);
+  assert.equal(calls.answer.length + calls.decide.length, 0);
+  assert.match(slack.posts.at(-1).text, /not waiting on you now/);
+});
+
 test('readReply: numbers, letters, several questions, free text', () => {
   const one = [{ q: 'Q', options: ['A: Go', 'B: Wait', 'C: No'] }];
   const two = [{ q: 'Q1', options: ['A: x', 'B: y'] }, { q: 'Q2', options: ['A: p', 'B: q', 'C: r'] }];
@@ -117,4 +130,7 @@ test('readReply: numbers, letters, several questions, free text', () => {
   assert.deepEqual(f.readReply('2 3', two).picks, ['1. Q1 -> B: y', '2. Q2 -> C: r']);
   assert.deepEqual(f.readReply('Q2:A Q1:1 thanks', two), { picks: ['2. Q2 -> A: p', '1. Q1 -> A: x'], text: 'thanks' });
   assert.deepEqual(f.readReply('9', one), { picks: [], text: '9' });
+  assert.deepEqual(f.readReply('I think 1-2 days is fine', two), { picks: [], text: 'I think 1-2 days is fine' });
+  // Numbered steps in a body are not options.
+  assert.deepEqual(f.asksOf({ title: 'Ship it?', body: '1. Run the migration\n2. Then deploy' })[0].options, []);
 });
