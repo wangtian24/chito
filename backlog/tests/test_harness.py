@@ -71,6 +71,25 @@ class HarnessTest(unittest.TestCase):
         self.c.execute("INSERT INTO settings VALUES('global','worker_profile','\"lean\"')")
         self.assertNotIn("--disallowedTools", self.bl["worker_command"](self.c, b, None, "prompt"))
 
+    def test_small_tool_output_lines(self):
+        lines = self.bl["SMALL_TOOL_OUTPUT_LINES"]
+        self.assertTrue(lines.startswith("Keep tool output small;") and lines.endswith("and Read each one once."))
+        t = self.c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()
+        plain = self.bl["worker_command"](self.c, t, "opus", "prompt")
+        self.assertNotIn("Keep tool output small", plain[plain.index("--append-system-prompt") + 1])
+        self.assertEqual(self.bl["worker_instruction"](t, self.c), self.bl["worker_instruction"]())
+        self.c.execute("INSERT INTO settings VALUES('label:small-output','worker_tool_output','\"small\"')")
+        self.assertNotIn(lines, self.bl["worker_instruction"](t, self.c))   # unlabeled ticket: unchanged
+        self.c.execute("UPDATE tickets SET labels=? WHERE key='A-1'", (json.dumps(["small-output"]),))
+        t = self.c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()
+        cmd = self.bl["worker_command"](self.c, t, "opus", "prompt")
+        ins = cmd[cmd.index("--append-system-prompt") + 1]
+        self.assertEqual(ins, self.bl["worker_instruction"]() + "\n" + lines)   # appended at the end: shared prefix kept
+        self.c.execute("INSERT INTO settings VALUES('project:B','harness','\"codex\"')")
+        self.c.execute("UPDATE tickets SET labels=? WHERE key='B-1'", (json.dumps(["small-output"]),))
+        b = self.c.execute("SELECT * FROM tickets WHERE key='B-1'").fetchone()
+        self.assertIn(lines, self.bl["worker_command"](self.c, b, None, "prompt")[-1])
+
     def test_quota_is_project_scoped(self):
         self.bl["note_quota"](self.c, "A-1", "status 429 too many requests", "test")
         self.assertIsNotNone(self.bl["quota_until"](self.c, "A"))

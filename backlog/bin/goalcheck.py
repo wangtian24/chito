@@ -438,7 +438,7 @@ def nudge(c, row, ag, me):
         # always claude: the session being resumed is a claude one (resumable() checked), whatever the project uses now
         B.accounts.apply(c, t["project"], env)
         cmd = ["claude", "--resume", got[0], *B.accounts.resume_flags(c), "-p", nudge_prompt(row, t), "--model", model,
-               "--permission-mode", "bypassPermissions", "--append-system-prompt", B.worker_instruction(t)]
+               "--permission-mode", "bypassPermissions", "--append-system-prompt", B.worker_instruction(t, c)]
         pr = subprocess.Popen(cmd, cwd=got[1], env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
     except (ValueError, OSError) as e:
         if lf:
