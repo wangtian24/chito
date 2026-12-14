@@ -63,3 +63,29 @@ test('compute: done, spend per ticket, clean runs, bounces and the window', () =
   const color = colorSlots(tickets);
   assert.equal(color('A'), 'var(--st-c1)');
 });
+
+test('compute: 2/3/6-month windows, their buckets and the previous period; 30 days by default', () => {
+  const now = Date.parse('2026-12-14T00:00:00Z'), D = 864e5;
+  const at = d => new Date(now - d * D).toISOString();
+  const tl = (key, daysAgo, state = 'done') => ({ key, project: 'A', state, created: at(daysAgo + 1), finished: at(daysAgo), firstClaim: at(daysAgo + 1),
+    work: [[at(daysAgo + 1), at(daysAgo), 'daemon', null]], review: [], bounces: [], fails: 0 });
+  const stats = { timeline: [tl('A-1', 10), tl('A-2', 45), tl('A-3', 80), tl('A-4', 150), tl('A-5', 250), tl('A-6', 100, 'failed')],
+    sessions: [10, 45, 80, 150, 250].map((d, i) => ({ id: 's' + i, kind: 'worker', ticket: 'A-' + (i + 1), start: at(d), cost: 1, ms: 0, input: 0, output: 0, cacheRead: 0 })), quota: [] };
+  const tickets = stats.timeline.map(t => ({ key: t.key, project: 'A' }));
+  const n = range => compute(stats, tickets, { range, now, cap: 4 });
+  assert.deepEqual(['30d', '2mo', '3mo', '6mo', 'all'].map(r => n(r).cur.n), [1, 2, 3, 4, 5]);
+  assert.deepEqual(['30d', '2mo', '3mo', '6mo'].map(r => n(r).cur.spend), [1, 2, 3, 4]);
+  assert.equal(n('30d').prev.n, 1);                     // A-2, 30-60 days back
+  assert.equal(n('6mo').prev, null);                    // 180-360 days back starts before the backlog did
+  assert.ok(n('6mo').buckets.list.every(b => new Date(b.s).getHours() === 0));   // calendar steps survive DST
+  const last = n('6mo').conc.at(-1);
+  assert.ok(last.e > now && last.v >= 0);
+  assert.equal(n('2mo').buckets.step, D);               // daily up to 2 months
+  assert.equal(n('3mo').buckets.step, 7 * D);           // weekly beyond
+  assert.ok(n('6mo').buckets.list.length <= 27);
+  assert.equal(n('6mo').conc.length, n('6mo').buckets.list.length);
+  assert.equal(n('3mo').projects[0].failed, 0);         // A-6 failed 100 days ago: outside 3 months
+  assert.equal(n('6mo').projects[0].failed, 1);
+  assert.equal(compute(stats, tickets, { now }).range, '30d');
+  assert.equal(compute(stats, tickets, { now, range: 'bogus' }).cur.n, 1);   // unknown saved value → 30 days
+});
