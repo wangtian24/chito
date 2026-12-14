@@ -113,6 +113,46 @@ class ScheduleTest(unittest.TestCase):
         self.assertIn("https://arti.example/s/x", p)
         self.assertIn(f"bl output {k2} --md", p)
 
+    def test_check_skips_when_nothing_changed(self):
+        """MC-COST-LAB-6: a pre-check exiting 1 skips the run (no ticket, next slot advances); exit 0 fires and the
+        run's prompt shows what the check printed; any other exit or a timeout fails open and fires."""
+        self.add(cron="20 * * * *")
+        bl, c = self.bl, self.c
+        def set_check(cmd):
+            m = json.loads(c.execute("SELECT meta FROM schedules").fetchone()[0]); m["check"] = cmd
+            c.execute("UPDATE schedules SET meta=?", (json.dumps(m),))
+        def tick(at):
+            checks = bl["due_schedule_checks"](c, utc(at))
+            return bl["schedule_tick"](c, "test", utc(at), checks=checks)
+        set_check("echo 'pending: []'; exit 1")
+        done = tick("2026-12-05T16:00")
+        self.assertEqual(len(done), 1)
+        self.assertIn("its check found nothing to do (pending: [])", done[0][1])
+        self.assertEqual(c.execute("SELECT count(*) FROM tickets").fetchone()[0], 0)
+        self.assertEqual(c.execute("SELECT next_at FROM schedules").fetchone()[0], "2026-12-05T16:20:00Z")
+        set_check("echo '1 new request: MC-5X34V3'")
+        self.assertEqual(tick("2026-12-05T16:20"), [("P", "fired P-1")])
+        t = c.execute("SELECT * FROM tickets WHERE key='P-1'").fetchone()
+        self.assertIn("1 new request: MC-5X34V3", bl["build_prompt"](c, t))
+        c.execute("UPDATE tickets SET state='done'")
+        set_check("exit 3")
+        self.assertEqual(tick("2026-12-05T17:20"), [("P", "fired P-2")])
+        self.assertIn("exited 3", json.loads(c.execute("SELECT meta FROM tickets WHERE key='P-2'").fetchone()[0])["check_output"])
+        # no checks passed (an old caller): fires as before
+        c.execute("UPDATE tickets SET state='done'")
+        set_check("exit 1")
+        self.assertEqual(bl["schedule_tick"](c, "test", utc("2026-12-05T18:20")), [("P", "fired P-3")])
+
+    def test_check_timeout_fails_open(self):
+        self.add()
+        bl = self.bl
+        bl["run_schedule_check"].__globals__["SCHEDULE_CHECK_TIMEOUT"] = 1
+        self.addCleanup(lambda: bl["run_schedule_check"].__globals__.__setitem__("SCHEDULE_CHECK_TIMEOUT", 60))
+        self.c.execute("UPDATE schedules SET meta=?", (json.dumps({"check": "sleep 5; exit 1"}),))
+        fire, note = bl["run_schedule_check"](self.c.execute("SELECT * FROM schedules").fetchone())
+        self.assertTrue(fire)
+        self.assertIn("timed out", note)
+
 
 if __name__ == "__main__":
     unittest.main()

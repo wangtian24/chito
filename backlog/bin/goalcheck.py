@@ -185,13 +185,20 @@ def parse_reply(text):
     return {"p": round(p, 3), "unmet": unmet, "reason": _clip(str(d.get("reason") or ""), 400)}
 
 
+# The check is one prompt in, one JSON object out, no tools ("don't use tools" in PROMPT). Without these flags each call
+# carried ~40k tokens of harness (user settings' plugins and hooks, MCP servers, skills, tool schemas) for a ~2k prompt:
+# ~46.7k -> ~5.5k tokens, $0.087 -> $0.010 a check; on 32 replayed checks the nudge decision matched the original 30/32,
+# the same as re-running the old call (MC-COST-LAB-6, ~$54/wk).
+LEAN_FLAGS = ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands"]
+
+
 def ask_model(prompt, model, project=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BL_") and k != "CLAUDE_CODE_SESSION_ID"}
     B.accounts.apply(B.connect(), project, env)
     # One call, never resumed: a 1h cache write (2x input) buys nothing over a 5m one (1.25x). MC-COST-LAB-2: -$29/wk.
     env["FORCE_PROMPT_CACHING_5M"] = "1"
-    r = subprocess.run(["claude", "-p", prompt, "--model", model], cwd=str(Path.home()), env=env,
-                       capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["claude", "-p", prompt, "--model", model, *LEAN_FLAGS], cwd=str(Path.home()), env=env,
+                       capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     if r.returncode != 0 or not r.stdout.strip():
         raise RuntimeError(f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}")
     return parse_reply(r.stdout)
