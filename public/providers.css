@@ -37,3 +37,14 @@
 .pv-bar { position: relative; }
 .pv-stop { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--color-ink); opacity: .6; }
 .pv-use { display: flex; align-items: center; gap: var(--space-md); font: 500 13px var(--font-display); color: var(--color-ink-2); }
+.pv-prov { display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-xl) 0 var(--space-md); }
+.pv-prov:first-of-type { margin-top: 0; }
+.pv-prov img { border-radius: 6px; }
+.pv-prov h2 { margin: 0; font: 650 17px var(--font-display); color: var(--color-ink); }
+.pv-use { flex-wrap: wrap; gap: var(--space-md) var(--space-xl); }
+.pv-wf { display: flex; align-items: center; gap: var(--space-sm); }
+.pv-uses summary { cursor: pointer; font: 500 13px var(--font-display); color: var(--color-ink-2); }
+.pv-use-row { display: grid; grid-template-columns: 70px 72px max-content minmax(0, 1fr); gap: var(--space-sm); align-items: baseline; padding: 3px 0; font: 400 13px var(--font-body); }
+.pv-use-row .pv-muted { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-use-at { color: var(--color-muted); font-size: 12.5px; }
+.pv-none { min-height: 52px; display: flex; align-items: center; font: 500 13px var(--font-display); color: var(--color-muted); }

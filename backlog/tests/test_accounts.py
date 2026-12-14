@@ -142,6 +142,33 @@ class AccountsTest(unittest.TestCase):
         self.assertTrue((self.alt / "agents").is_symlink())
         self.assertEqual(sorted(json.loads((self.alt / ".claude.json").read_text())["mcpServers"]), ["x", "y"])
 
+    def test_codex_workforce_stop_at_and_uses(self):
+        cx = Path(self.tmp.name) / "codex"
+        cx.mkdir()
+        (cx / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "SECRETCODEX", "account_id": "a"}}))
+        usage = Path(self.tmp.name) / "cxusage.json"
+        usage.write_text(json.dumps({"email": "me@x", "plan_type": "plus", "rate_limit": {
+            "primary_window": {"used_percent": 91, "limit_window_seconds": 18000, "reset_at": 4070908800},
+            "secondary_window": {"used_percent": 20, "limit_window_seconds": 604800, "reset_at": 4071081600}}}))
+        self.env.update({"CODEX_HOME": str(cx), "BL_CODEX_USAGE_URL": usage.as_uri(), "BL_CODEX_BIN": "true",
+                         "BL_NO_KEYCHAIN": "1", "BL_CLAUDE_USAGE_URL": usage.as_uri()})
+        self.bl("config", "P", "harness", "codex")                      # assigning it is logged
+        self.bl("provider", "stop-at", "codex", "90")
+        d = json.loads(self.bl("account", "usage", "--json").stdout)
+        self.assertNotIn("SECRETCODEX", json.dumps(d))
+        self.assertEqual(d["codex"]["windows"]["five_hour"]["pct"], 91.0)
+        self.assertEqual(d["codex"]["plan"], "plus")
+        self.assertEqual(d["codex"]["limited_until"], "2099-01-01T00:00:00Z")   # 91% >= its 90%: ticket work waits
+        self.assertEqual(d["codex"]["projects"], ["P"])
+        self.assertTrue(self.py("print(json.dumps(bool(G['quota_until'](c, 'P'))))"))
+        self.bl("provider", "log", "codex", "review", "--who", "sess-1", "--detail", "gpt, repo, ok")
+        uses = json.loads(self.bl("provider", "uses", "codex", "--json").stdout)
+        self.assertEqual([u["purpose"] for u in uses], ["review", "assigned"])
+        # out of the workforce: it can't be assigned to a project or ticket
+        self.bl("provider", "workforce", "codex", "off")
+        r = self.bl("config", "P", "harness", "codex", ok=False)
+        self.assertIn("not in the workforce", r.stderr)
+
     def test_rm_default_when_another_exists(self):
         self.add_alt()
         self.bl("account", "rm", "main")

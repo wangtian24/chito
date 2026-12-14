@@ -39,7 +39,15 @@ DEFAULTS = {
     "account_quota": {},
     "account_usage": {},          # global {name: {at, email, plan, tier, windows: {five_hour: {pct, resets_at}, ...}, error}}
     "account_usage_minutes": 5,   # the daemon refreshes account_usage this often (bl account usage), with 2+ accounts
+    "workforce": {},              # global {provider: false} keeps it out of ticket work (codex, pi, claude:NAME); default in
+    "provider_usage": {},         # global {"codex": snapshot}: other providers' usage, refreshed with account_usage
+    "provider_stop_at": {},       # global {"codex": 90}: ticket work on it stops at this % of any window (leave 10% free)
 }
+
+USES_SCHEMA = """CREATE TABLE IF NOT EXISTS provider_uses(
+  id INTEGER PRIMARY KEY, provider TEXT NOT NULL, purpose TEXT NOT NULL, who TEXT, detail TEXT, actor TEXT, at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS provider_uses_p ON provider_uses(provider, at);"""
+CODEX_USAGE_URL = os.environ.get("BL_CODEX_USAGE_URL") or "https://chatgpt.com/backend-api/wham/usage"
 
 USAGE_URL = os.environ.get("BL_CLAUDE_USAGE_URL") or "https://api.anthropic.com/api/oauth/usage"
 WINDOW_LABELS = {"five_hour": "5-hour", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus",
@@ -72,6 +80,40 @@ def configured(c):
             seen.add(a["name"])
             out.append({"name": a["name"], "dir": a.get("dir") or "", "stop_at": stop_at_of(a)})
     return out or list(DEFAULTS["accounts"])
+
+
+def in_workforce(c, provider):
+    """Whether bl may give ticket work to this provider (codex, pi, or claude:NAME). Review and hand use never asks."""
+    return (B.setting(c, "workforce") or {}).get(provider, True) is not False
+
+
+def log_use(c, provider, purpose, who=None, detail=None, actor=None):
+    """Record one use of a provider (a worker run, a review, a project switched to it). Caller may hold a tx."""
+    c.execute("INSERT INTO provider_uses(provider,purpose,who,detail,actor,at) VALUES(?,?,?,?,?,?)",
+              (provider, purpose, who, (detail or "")[:300], actor or B.agent_id(), B.now()))
+
+
+def migrate(c):
+    c.executescript(USES_SCHEMA)
+
+
+def provider_stop_at(c, provider):
+    return stop_at_of({"stop_at": (B.setting(c, "provider_stop_at") or {}).get(provider, 100)})
+
+
+def provider_limited_until(c, provider):
+    """When a non-Claude provider's ticket work must wait: a window at its stop-at (or the plan's limit) until it resets."""
+    snap = (B.setting(c, "provider_usage") or {}).get(provider) or {}
+    cap = provider_stop_at(c, provider)
+    full = [w["resets_at"] for w in (snap.get("windows") or {}).values() if w.get("pct", 0) >= cap and w.get("resets_at")]
+    until = max(full) if full else None
+    return until if until and until > B.now() else None
+
+
+def recent_uses(c, provider, n=8):
+    rows = c.execute("SELECT * FROM provider_uses WHERE provider=? ORDER BY id DESC LIMIT ?", (provider, n)).fetchall()
+    day = c.execute("SELECT count(*) FROM provider_uses WHERE provider=? AND at>=?", (provider, B.later(-24 * 60))).fetchone()[0]
+    return [dict(r) for r in rows], day
 
 
 def stop_at_of(a):
@@ -115,7 +157,7 @@ def quotas(c):
 
 def candidates(c, project=None):
     """Account names in the order this project tries them."""
-    names = [a["name"] for a in configured(c)]
+    names = [a["name"] for a in configured(c) if in_workforce(c, f"claude:{a['name']}")] or [configured(c)[0]["name"]]
     pref = B.setting(c, "account", project) or "auto"
     if pref == "auto" or pref not in names:
         return names
@@ -330,6 +372,56 @@ def usage_one(acct):
     return snap
 
 
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def codex_usage():
+    """Codex (ChatGPT sign-in): login, plan and the 5-hour / weekly windows Codex's /status shows. Read-only; the
+    token in ~/.codex/auth.json is sent only to ChatGPT's usage endpoint and never printed or stored."""
+    snap = {"at": B.now(), "installed": bool(shutil.which(os.environ.get("BL_CODEX_BIN") or "codex")), "home": str(codex_home()),
+            "windows": {}, "error": None}
+    try:
+        r = subprocess.run([os.environ.get("BL_CODEX_BIN") or "codex", "login", "status"], capture_output=True, text=True, timeout=15)
+        snap["login"] = (r.stdout or r.stderr).strip().splitlines()[0][:120] if (r.stdout or r.stderr).strip() else None
+        snap["loggedIn"] = r.returncode == 0
+    except Exception as e:
+        snap["loggedIn"], snap["login"] = False, str(e)[:120]
+    try:
+        auth = json.loads((codex_home() / "auth.json").read_text())
+    except Exception:
+        snap["error"] = "no ~/.codex/auth.json"
+        return snap
+    snap["auth_mode"] = auth.get("auth_mode")
+    tok = auth.get("tokens") or {}
+    if not tok.get("access_token"):
+        snap["error"] = "signed in with an API key: no plan windows to show" if auth.get("OPENAI_API_KEY") else "no sign-in token"
+        return snap
+    req = urllib.request.Request(CODEX_USAGE_URL, headers={"Authorization": f"Bearer {tok['access_token']}",
+                                                          "ChatGPT-Account-Id": tok.get("account_id") or "",
+                                                          "User-Agent": "codex_cli_rs", "originator": "codex_cli_rs"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            d = json.loads(r.read())
+    except Exception as e:
+        snap["error"] = f"usage request failed: {getattr(e, 'code', '') or type(e).__name__}"
+        return snap
+    from datetime import datetime, timezone
+    rl = d.get("rate_limit") or {}
+    for k, label in (("primary_window", None), ("secondary_window", None)):
+        w = rl.get(k)
+        if not isinstance(w, dict) or w.get("used_percent") is None:
+            continue
+        secs = w.get("limit_window_seconds") or 0
+        key = "five_hour" if secs and secs <= 6 * 3600 else "seven_day" if secs >= 6 * 86400 else k
+        snap["windows"][key] = {"label": {"five_hour": "5-hour", "seven_day": "Weekly"}.get(key, k), "pct": float(w["used_percent"]),
+                                "resets_at": datetime.fromtimestamp(w["reset_at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if w.get("reset_at") else None}
+    snap.update(email=d.get("email"), plan=d.get("plan_type"), limit_reached=bool(rl.get("limit_reached")),
+                models={m: {"available": v.get("available"), "available_at": iso(v.get("available_at"))}
+                        for m, v in (d.get("model_usage") or {}).items() if isinstance(v, dict)})
+    return snap
+
+
 def refresh_usage(c):
     """Fetch every account's usage, store it (account_usage), and keep account_quota in step: a window at 100% marks
     the account limited until that window resets; all windows clear (under 98%) lifts a recorded limit early."""
@@ -343,8 +435,10 @@ def refresh_usage(c):
             sib = next((m for m, x in snaps.items() if m != n and x.get("email") == sn["email"] and x["windows"]), None)
             if sib:
                 sn["windows"], sn["via"] = snaps[sib]["windows"], sib
+    cx = codex_usage()
     with B.tx(c):
         c.execute("INSERT OR REPLACE INTO settings VALUES('global','account_usage',?)", (json.dumps(snaps),))
+        c.execute("INSERT OR REPLACE INTO settings VALUES('global','provider_usage',?)", (json.dumps({"codex": cx}),))
         q = quotas(c)
         for n, sn in snaps.items():
             cap = stop.get(n, 100)
@@ -383,11 +477,21 @@ def details(c, snaps=None):
                      "usage_at": sn.get("at"), "usage_error": sn.get("error"), "limited_until": q.get(a["name"]),
                      "projects": sorted(proj.get(a["name"], [])), "is_default": gpref == a["name"], "next": nxt == a["name"],
                      "shared": shared})
+    for r in rows:
+        r["workforce"] = in_workforce(c, f"claude:{r['name']}")
+        r["uses"], r["uses_day"] = recent_uses(c, f"claude:{r['name']}")
+    cx = dict((B.setting(c, "provider_usage") or {}).get("codex") or {})
+    cx["workforce"] = in_workforce(c, "codex")
+    cx["stop_at"] = provider_stop_at(c, "codex")
+    cx["limited_until"] = provider_limited_until(c, "codex")
+    cx["uses"], cx["uses_day"] = recent_uses(c, "codex")
+    cx["projects"] = sorted(r["scope"].split(":", 1)[1] for r in c.execute(
+        "SELECT scope FROM settings WHERE key='harness' AND value='\"codex\"' AND scope LIKE 'project:%'"))
     emails = [r["email"] for r in rows if r["email"]]
     for r in rows:
         r["duplicate_of"] = next((x["name"] for x in rows if x is not r and r["email"] and x["email"] == r["email"]), None)
     return {"accounts": rows, "default": gpref, "fallback": bool(B.setting(c, "account_fallback")), "next": nxt,
-            "usage_minutes": B.setting(c, "account_usage_minutes"), "logins": len(set(emails))}
+            "usage_minutes": B.setting(c, "account_usage_minutes"), "logins": len(set(emails)), "codex": cx}
 
 
 def cmd_account(a):
@@ -534,7 +638,57 @@ def cmd_account(a):
     B.die(f"unknown account action {act}")
 
 
+def cmd_provider(a):
+    """bl provider log PROVIDER PURPOSE [--who X] [--detail Y]   record a use (the codex-review skill calls this)
+       bl provider workforce PROVIDER on|off                       let bl give it ticket work, or not
+       bl provider uses [PROVIDER]                                 recent uses"""
+    c = B.connect()
+    if a.action == "log":
+        if not a.provider or not a.purpose:
+            B.die("bl provider log PROVIDER PURPOSE [--who X] [--detail Y]")
+        with B.tx(c):
+            log_use(c, a.provider, a.purpose, a.who, a.detail)
+            if a.purpose != "workforce":   # a review or other hand use: say so in the log, where people look
+                B.event(c, "provider", body=f"{a.provider} used for {a.purpose}" + (f" by {a.who}" if a.who else "") + (f": {a.detail}" if a.detail else ""))
+        return
+    if a.action == "workforce":
+        if not a.provider or a.purpose not in ("on", "off"):
+            B.die("bl provider workforce PROVIDER on|off")
+        with B.tx(c):
+            w = B.setting(c, "workforce") or {}
+            w[a.provider] = a.purpose == "on"
+            c.execute("INSERT OR REPLACE INTO settings VALUES('global','workforce',?)", (json.dumps(w),))
+            B.event(c, "provider", body=f"{a.provider} {'joins' if a.purpose == 'on' else 'leaves'} the workforce")
+        print("ok")
+        return
+    if a.action == "stop-at":
+        # bl provider stop-at codex 90: ticket work on codex waits once any window reaches 90% (10% left for you)
+        if not a.provider or not str(a.purpose or "").isdigit():
+            B.die("bl provider stop-at PROVIDER PERCENT (100 = use it all)")
+        with B.tx(c):
+            m = B.setting(c, "provider_stop_at") or {}
+            m[a.provider] = stop_at_of({"stop_at": a.purpose})
+            c.execute("INSERT OR REPLACE INTO settings VALUES('global','provider_stop_at',?)", (json.dumps(m),))
+        print(f"{a.provider}: ticket work stops at {m[a.provider]}% of any usage window")
+        return
+    if a.action == "uses":
+        q = "SELECT * FROM provider_uses" + (" WHERE provider=?" if a.provider else "") + " ORDER BY id DESC LIMIT 30"
+        rows = [dict(r) for r in c.execute(q, (a.provider,) if a.provider else ())]
+        B.out(a, rows, "\n".join(f"{r['at']}  {r['provider']:16} {r['purpose']:10} {r['who'] or '':24} {r['detail'] or ''}" for r in rows))
+        return
+
+
 def add_parser(P):
+    p = P("provider", cmd_provider)
+    p.add_argument("action", choices=["log", "workforce", "uses", "stop-at"])
+    p.add_argument("provider", nargs="?")
+    p.add_argument("purpose", nargs="?")
+    p.add_argument("--who")
+    p.add_argument("--detail")
+    _account_parser(P)
+
+
+def _account_parser(P):
     p = P("account", cmd_account)
     p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir", "usage", "details", "order", "stop-at"])
     p.add_argument("name", nargs="?")
