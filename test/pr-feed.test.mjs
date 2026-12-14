@@ -55,3 +55,32 @@ test('the cutoff is saved before the first GitHub call, and a failed call keeps 
   await tick({ load: () => st, save: s => { saved = JSON.parse(JSON.stringify(s)); }, list: async () => { throw new Error('gh down'); }, post: async () => {} });
   assert.equal(saved?.since, '2026-12-12T00:00:00Z');
 });
+
+// CHITO-32: tsuki was never in #mapcouch-prs, so nothing posted for a day; the feed listed only 100 merges from 3 days.
+import { postSlack, overdue, listFrom, OVERDUE_MS } from '../lib/pr-feed.js';
+
+test('a poster not in the channel falls through to the next; other errors are thrown, not retried elsewhere', async () => {
+  const calls = [];
+  const send = async (tok, text) => { calls.push(tok); return tok === 'tsuki' ? { ok: false, error: 'not_in_channel' } : { ok: true }; };
+  await postSlack('hi', { send, tokens: [['T', 'tsuki'], ['M', 'mc']] });
+  assert.deepEqual(calls, ['tsuki', 'mc']);
+  calls.length = 0;
+  const down = async tok => { calls.push(tok); return { ok: false, error: 'ratelimited' }; };
+  await assert.rejects(postSlack('hi', { send: down, tokens: [['T', 'tsuki'], ['M', 'mc']] }), /ratelimited/);
+  assert.deepEqual(calls, ['tsuki']);
+  await assert.rejects(postSlack('hi', { send, tokens: [['T', 'tsuki'], ['M', '']] }), /not_in_channel/);
+  await assert.rejects(postSlack('hi', { send, tokens: [['T', ''], ['M', '']] }), /no Slack token/);
+});
+
+test('merges unposted 15+ minutes after merging are flagged overdue', () => {
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  const got = overdue([pr(1, new Date(now - OVERDUE_MS - 60e3).toISOString()), pr(2, new Date(now - 5 * 60e3).toISOString())], now);
+  assert.deepEqual(got.map(o => o.number), [1]);
+  assert.equal(got[0].minutes, 16);
+});
+
+test('a restart after downtime lists from the start (up to 14 days back), not just 3 days', () => {
+  const now = Date.parse('2026-12-20T00:00:00Z');
+  assert.equal(listFrom({ since: '2026-12-12T22:52:48Z' }, now), '2026-12-12T22:52:48Z');
+  assert.equal(listFrom({ since: '2026-11-01T00:00:00Z' }, now), '2026-12-06T00:00:00Z');
+});
