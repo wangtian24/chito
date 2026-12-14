@@ -10,6 +10,18 @@ const sum = (xs, f = x => x) => xs.reduce((n, x) => n + (f(x) || 0), 0);
 // Retries that cost a worker run: a crash, a usage limit or a lost lease. Parked, paused and new-blocker
 // returns are the system working as designed; waiting for a green main is its own (big) bucket.
 export const CRASH = new Set(['worker exited', 'orchestrator exited', 'quota', 'lease expired']);
+// What became of an interrupted run (a bounce [at, reason, runMs, next] from /api/stats, CHITO-34): 'resumed' (the next
+// run resumed its Claude session), 'continued' (a fresh session that got its notes and branch), 'instant' (it died
+// within a minute, so there was nothing to redo), 'restarted' (its work started over from zero), or 'pending' (no
+// run since). Only 'restarted' is spend with nothing to show.
+export const INSTANT_MS = 60e3;
+export function lostFate(b) {
+  if (b[3] === 'resumed') return 'resumed';
+  if (b[2] != null && b[2] < INSTANT_MS) return 'instant';
+  if (b[3] === 'continued') return 'continued';
+  if (b[3] === 'started') return 'restarted';
+  return b[2] == null && b[3] === undefined ? 'restarted' : 'pending';   // an old two-field bounce: assume the worst
+}
 export const SESSION_KINDS = ['worker', 'orchestrator', 'interactive', 'agent', 'headless'];
 
 // Which backlog project a session belongs to (worker ticket's project, orchestrator's project) or null.
@@ -110,7 +122,7 @@ export function compute(stats, tickets, { range = DEFAULT_RANGE, project = null,
     if (t.state === 'failed') { const f = ms(t.finished) || ms(t.created); if (!(f < from)) p.failed++; }   // failed in the window
     else if (!['done', 'canceled'].includes(t.state)) p.open++;
     p.agentMs += sum(t.work, w => ov(ms(w[0]), ms(w[1]) || now, from, to));
-    for (const b of t.bounces) if (ms(b[0]) >= from) { p.bounces++; if (CRASH.has(b[1])) p.crashes++; if (b[1] === 'waiting for green main') p.green++; }
+    for (const b of t.bounces) if (ms(b[0]) >= from) { p.bounces++; if (CRASH.has(b[1]) && lostFate(b) === 'restarted') p.crashes++; if (b[1] === 'waiting for green main') p.green++; }
   }
   for (const d of cur.done) {
     const p = projects[d.project]; p.done++; p.cost += d.cost; if (d.clean) p.clean++;
@@ -124,7 +136,14 @@ export function compute(stats, tickets, { range = DEFAULT_RANGE, project = null,
 
   // Why tickets bounce, cycle-time histogram, sessions by kind / model.
   const reasons = {};
-  for (const t of tl) for (const b of t.bounces) if (ms(b[0]) >= from && ms(b[0]) < to) reasons[b[1]] = (reasons[b[1]] || 0) + 1;
+  // Interrupted runs (crash, usage limit, lost lease) by what became of them; restarted[reason] counts the ones redone from zero.
+  const lost = { total: 0, resumed: 0, continued: 0, instant: 0, pending: 0, restarted: {} };
+  for (const t of tl) for (const b of t.bounces) if (ms(b[0]) >= from && ms(b[0]) < to) {
+    reasons[b[1]] = (reasons[b[1]] || 0) + 1;
+    if (!CRASH.has(b[1])) continue;
+    const f = lostFate(b); lost.total++;
+    if (f === 'restarted') lost.restarted[b[1]] = (lost.restarted[b[1]] || 0) + 1; else lost[f]++;
+  }
   const EDGES = [15 * 6e4, 30 * 6e4, H, 2 * H, 4 * H, 8 * H, D, 3 * D, Infinity];
   const hist = EDGES.map(() => 0);
   for (const d of cur.done) if (d.cycle != null) hist[EDGES.findIndex(e => d.cycle < e)]++;
@@ -142,6 +161,6 @@ export function compute(stats, tickets, { range = DEFAULT_RANGE, project = null,
   const queueMed = median(cur.done.map(d => d.queue).filter(v => v != null)), workMed = median(cur.done.map(d => d.work));
   const stuck = tl.filter(t => t.state === 'in_review').map(t => ({ key: t.key, since: ms(t.review[t.review.length - 1]?.[0]) })).filter(x => x.since && now - x.since > 12 * H);
 
-  return { from, to, range, project, cap, cur, prev, buckets: bk, heat, util, peak, idleHours, hours, projects: projRows, reasons, hist, EDGES,
+  return { from, to, range, project, cap, cur, prev, buckets: bk, heat, util, peak, idleHours, hours, projects: projRows, reasons, lost, hist, EDGES,
     kinds, models, tok, quota, winSess, stuck, spinning, queueMed, workMed, conc, open: tl.filter(t => t.state === 'in_progress').length };
 }

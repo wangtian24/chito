@@ -2,7 +2,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { timelines, bounceReason, actorKind, sessionKind } from '../lib/stats.js';
-import { compute, colorSlots, sessionProject } from '../public/stats-model.js';
+import { register } from 'node:module';
+import { compute, colorSlots, sessionProject, lostFate } from '../public/stats-model.js';
+
+// The page's modules import each other as '/x.js' (served from public/); map that for the ones loaded here.
+const PUB = new URL('../public/', import.meta.url).href;
+register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, next) {
+  if (s.startsWith('/') && !s.startsWith('//') && (c.parentURL || '').startsWith(${JSON.stringify(PUB)})) return next(${JSON.stringify(PUB)} + s.slice(1), c);
+  return next(s, c);
+}`));
+globalThis.document ??= { documentElement: {} };   // i18n.js sets the page's lang on load
+const { insights } = await import('../public/stats-insights.js');
 
 const ev = (ticket, kind, at, body = '', actor = 'daemon:1:1', data = '{}') => ({ ticket, kind, at, body, actor, data });
 
@@ -30,7 +40,53 @@ test('timelines rebuild work and review intervals, bounces and failures', () => 
   assert.equal(tl.firstClaim, '2026-11-10T01:00:00Z');
   assert.deepEqual(tl.work, [['2026-11-10T01:00:00Z', '2026-11-10T01:30:00Z', 'daemon', 'opus'], ['2026-11-10T02:00:00Z', '2026-11-10T03:00:00Z', 'orchestrator', null]]);
   assert.deepEqual(tl.review, [['2026-11-10T03:00:00Z', '2026-11-10T04:00:00Z']]);
-  assert.deepEqual(tl.bounces, [['2026-11-10T01:30:00Z', 'worker exited']]);
+  assert.deepEqual(tl.bounces, [['2026-11-10T01:30:00Z', 'worker exited', 30 * 60e3, null]]);
+});
+
+test('timelines: a bounce records how long the lost run went and whether the next run resumed it (CHITO-34)', () => {
+  const tickets = [{ key: 'P-1', project: 'P', state: 'in_progress', created: '2026-11-10T00:00:00Z' }];
+  const events = [
+    ev('P-1', 'claim', '2026-11-10T01:00:00Z'),
+    ev('P-1', 'state', '2026-11-10T01:00:05Z', 'in_progress → todo: usage limit; retry after 2026-11-10T02:00:00Z'),
+    ev('P-1', 'claim', '2026-11-10T02:00:00Z'),
+    ev('P-1', 'spawn', '2026-11-10T02:00:01Z', '', 'daemon', '{"resumed":null,"continued":true}'),
+    ev('P-1', 'state', '2026-11-10T02:40:00Z', 'in_progress → todo: worker exited (143) without reporting'),
+    ev('P-1', 'claim', '2026-11-10T03:00:00Z'),
+    ev('P-1', 'spawn', '2026-11-10T03:00:01Z', '', 'daemon', '{"resumed":"abc"}'),
+    ev('P-1', 'state', '2026-11-10T03:30:00Z', 'in_progress → todo: lease expired'),
+  ];
+  const [tl] = timelines(events, tickets).values();
+  assert.deepEqual(tl.bounces, [['2026-11-10T01:00:05Z', 'quota', 5e3, 'continued'], ['2026-11-10T02:40:00Z', 'worker exited', 40 * 60e3, 'resumed'],
+    ['2026-11-10T03:30:00Z', 'lease expired', 30 * 60e3, null]]);
+  assert.deepEqual(tl.bounces.map(lostFate), ['instant', 'resumed', 'pending']);
+  assert.equal(lostFate(['x', 'quota', 10 * 60e3, 'started']), 'restarted');
+  assert.equal(lostFate(['x', 'quota', 10 * 60e3, 'continued']), 'continued');
+});
+
+test('Stats card counts only lost runs that started over from scratch (CHITO-34)', () => {
+  const now = Date.parse('2026-11-11T00:00:00Z'), M = 60e3;
+  const b = (h, reason, run, next) => [`2026-11-10T${String(h).padStart(2, '0')}:00:00Z`, reason, run, next];
+  const tl = { key: 'A-1', project: 'A', state: 'done', created: '2026-11-10T00:00:00Z', finished: '2026-11-10T23:00:00Z', firstClaim: '2026-11-10T01:00:00Z',
+    work: [['2026-11-10T01:00:00Z', '2026-11-10T23:00:00Z', 'daemon', 'opus']], review: [], fails: 0,
+    bounces: [b(2, 'quota', 30 * M, 'resumed'), b(3, 'quota', 5e3, 'started'), b(4, 'worker exited', 40 * M, 'resumed'), b(5, 'lease expired', 20 * M, 'resumed'),
+      b(6, 'worker exited', 25 * M, 'started'), b(7, 'parked', 10 * M, 'resumed')] };
+  const stats = { timeline: [tl], sessions: [], quota: [] };
+  const m = compute(stats, [{ key: 'A-1', project: 'A' }], { range: '24h', now, cap: 4 });
+  assert.deepEqual(m.lost, { total: 5, resumed: 3, continued: 0, instant: 1, pending: 0, restarted: { 'worker exited': 1 } });
+  assert.equal(m.projects.find(p => p.key === 'A').crashes, 1);
+  const card = insights(m).find(x => /interrupted runs|started over/.test(x.head));
+  assert.equal(card.head, '5 interrupted runs, 1 redone from scratch');
+  assert.match(card.body, /3 resumed their earlier session/);
+  assert.match(card.body, /1 stopped within a minute/);
+  assert.match(card.body, /Started over: Worker exited 1/);
+  assert.doesNotMatch(card.body, /Each lost run starts over/);
+  // Mostly restarted: the warning, with only the redone runs counted.
+  tl.bounces = [b(2, 'quota', 30 * M, 'started'), b(3, 'quota', 20 * M, 'started'), b(4, 'worker exited', 40 * M, 'started'), b(5, 'quota', 30 * M, 'resumed')];
+  const w = insights(compute(stats, [{ key: 'A-1', project: 'A' }], { range: '24h', now, cap: 4 })).find(x => /started over/.test(x.head));
+  assert.equal(w.tone, 'warn');
+  assert.equal(w.head, '3 worker runs started over from scratch');
+  assert.match(w.body, /^Usage limit 2, Worker exited 1\. Their work was redone from zero/);
+  assert.match(w.body, /1 resumed their earlier session/);
 });
 
 test('session kinds come from the first prompt and entrypoint', () => {

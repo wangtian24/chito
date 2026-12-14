@@ -42,7 +42,9 @@ DEFAULTS = {
     "workforce": {},              # global {provider: false} keeps it out of ticket work (codex, pi, claude:NAME); default in
     "provider_usage": {},         # global {"codex": snapshot}: other providers' usage, refreshed with account_usage
     "provider_stop_at": {},       # global {"codex": 90}: ticket work on it stops at this % of any window (leave 10% free)
+    "claim_margin_pct": 5,        # no new ticket claims once every account is within this many points of its stop-at (CHITO-34); 0 = off
 }
+USAGE_FRESH_MINUTES = 15          # near_limit trusts a usage snapshot this old at most
 
 USES_SCHEMA = """CREATE TABLE IF NOT EXISTS provider_uses(
   id INTEGER PRIMARY KEY, provider TEXT NOT NULL, purpose TEXT NOT NULL, who TEXT, detail TEXT, actor TEXT, at TEXT NOT NULL);
@@ -180,6 +182,28 @@ def limited_until(c, project=None):
     if cand and all(n in q for n in cand):
         return min(q[n] for n in cand)
     return None
+
+
+def near_limit(c, project=None):
+    """CHITO-34: whether to hold new claims because every account this project may use is close to its limit (a
+    window within claim_margin_pct points of the account's stop-at, in a fresh usage snapshot). Runs started this
+    close to a limit are mostly cut off by it and come back as lost runs. Returns a short reason, or None."""
+    margin = B.setting(c, "claim_margin_pct", project) or 0
+    if margin <= 0:
+        return None
+    snaps, accts = B.setting(c, "account_usage") or {}, {a["name"]: a for a in configured(c)}
+    q, oldest = quotas(c), B.later(-USAGE_FRESH_MINUTES)
+    why = []
+    for n in candidates(c, project) if project else list(accts):
+        if n in q:
+            continue   # already at its limit: quota_until's job
+        sn = snaps.get(n) or {}
+        stop = accts.get(n, {}).get("stop_at", 100)
+        hot = [w for w in (sn.get("windows") or {}).values() if w.get("pct", 0) >= stop - margin]
+        if not hot or (sn.get("at") or "") < oldest:
+            return None   # this account has room (or we don't know): claims go ahead
+        why.append(f"{n} " + ", ".join("%s %.0f%%" % (w.get("label", "?"), w["pct"]) for w in hot))
+    return "; ".join(why) or None
 
 
 def apply(c, project, env, name=None):

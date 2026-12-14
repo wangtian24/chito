@@ -4,7 +4,7 @@
 SQLite at $BL_DB (default ~/.backlog/backlog.db). Stdlib only. Every write goes through here.
 Part of chito (github.com/wangtian24/chito); design in backlog/docs/design.md.
 """
-import argparse, json, os, re, shlex, shutil, signal, socket, sqlite3, subprocess, sys, time
+import argparse, json, os, re, shlex, shutil, signal, socket, sqlite3, subprocess, sys, time, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -629,8 +629,9 @@ def stop_project_work(c, key, reason, orchestrators_only=False):
         if wp:
             pids.add(int(wp))
     pids = [x for x in pids if alive(x)]
-    kill_pids(pids)
     released = []
+    # Release first, then kill: the daemon polling a dead worker whose ticket is still in_progress would record the
+    # pause as "worker exited (143)", a lost run in Stats (CHITO-34).
     with tx(c):
         for t in c.execute(f"SELECT * FROM tickets WHERE project=? AND state='in_progress' AND {held}", (p["key"],)).fetchall():
             release_ticket(c, t, reason, count_failure=False)
@@ -639,6 +640,7 @@ def stop_project_work(c, key, reason, orchestrators_only=False):
         c.execute("UPDATE projects SET owner=NULL WHERE key=? AND owner LIKE 'orch%'", (p["key"],))
         if pids or released:
             event(c, "project", project=p["key"], body=f"stopped {len(pids)} processes, released {', '.join(released) or 'no tickets'}: {reason}")
+    kill_pids(pids)
     return len(pids), released
 
 def set_project_status(c, key, new, reason=""):
@@ -778,6 +780,11 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
         reap(c)
         if not force and quota_until(c, project):
             return None, f"paused for usage limit until {quota_until(c, project)}"
+        # interactive claims (mode session) are the human's call; the daemon and orchestrators hold
+        near = (None if force or mode == "session" or (project and setting(c, "harness", project) != "claude")
+                else accounts.near_limit(c, project))
+        if near:   # CHITO-34: a run started this close to the limit would most likely be cut off by it
+            return None, f"usage near its limit ({near}); no new claims until it drops or resets"
         if not force and mode == "daemon":
             if not setting(c, "daemon_enabled"):
                 return None, "daemon paused"
@@ -2202,27 +2209,82 @@ def cmd_milestone(a):
 
 
 # ---------------------------------------------------------------- workers (shared by bl run and the daemon)
-def previous_session(c, t, cwd):
-    """The Claude session of this ticket's last interrupted attempt, to resume instead of starting over: the
-    session that wrote events for the previous claim (not one that finished the ticket), whose transcript still
-    exists for this worktree. Returns (session_id, why it stopped) or (None, None)."""
-    claims = c.execute("SELECT id, actor FROM events WHERE ticket=? AND kind='claim' ORDER BY id DESC LIMIT 2", (t["key"],)).fetchall()
-    if len(claims) < 2:
-        return None, None
-    prev, cur = claims[1], claims[0]
-    r = c.execute("SELECT session_id FROM events WHERE ticket=? AND actor=? AND session_id IS NOT NULL AND id>? AND id<? "
-                  "ORDER BY id DESC LIMIT 1", (t["key"], prev["actor"], prev["id"], cur["id"])).fetchone()
-    if not r:
-        return None, None
-    why = c.execute("SELECT body FROM events WHERE ticket=? AND kind='state' AND id>? AND id<? ORDER BY id DESC LIMIT 1",
-                    (t["key"], prev["id"], cur["id"])).fetchone()
-    why = why["body"] if why else "interrupted"
-    if "→ done" in why or "→ canceled" in why:
-        return None, None
+def transcript_exists(c, cwd, sid):
+    """Whether Claude still has session `sid`'s transcript for this worktree, in ~/.claude or any account's config dir."""
     slug = re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve()))
-    if not (Path.home() / ".claude" / "projects" / slug / f"{r['session_id']}.jsonl").exists():
-        return None, None
-    return r["session_id"], why
+    homes = [accounts.home_claude()] + [Path(d) for d in (accounts.dir_of(a) for a in accounts.configured(c)) if d]
+    return any((h / "projects" / slug / f"{sid}.jsonl").exists() for h in homes)
+
+LOST_CLAIMS = 6   # how many interrupted attempts back previous_session looks for a session to resume
+
+def previous_session(c, t, cwd):
+    """The Claude session of this ticket's last interrupted attempt, to resume instead of starting over (CHITO-34).
+    Walks back over earlier claims, newest first: an attempt's session is the one that wrote events for it, else the
+    one its spawn recorded (the --session-id it was started with, or the session it resumed: a run cut off before
+    it wrote anything still has one), else the
+    attempt before (one that died within seconds, before its session wrote anything). Stops at an attempt that
+    finished the ticket. The transcript must still exist for this worktree. Returns (session_id, why it stopped) or
+    (None, None)."""
+    claims = c.execute("SELECT id, actor FROM events WHERE ticket=? AND kind='claim' ORDER BY id DESC LIMIT ?",
+                       (t["key"], LOST_CLAIMS + 1)).fetchall()
+    why = None
+    for prev, nxt in zip(claims[1:], claims):
+        states = [r["body"] for r in c.execute("SELECT body FROM events WHERE ticket=? AND kind='state' AND id>? AND id<? "
+                                               "ORDER BY id DESC", (t["key"], prev["id"], nxt["id"]))]
+        for b in states:   # newest first: a finish not followed by a restart (a goal-check nudge is one) ends the search
+            if "→ in_progress" in b:
+                break
+            if "→ done" in b or "→ canceled" in b:
+                return None, None   # that attempt finished the ticket; a reopen after it starts fresh
+        why = why or (states[0] if states else "interrupted")   # the latest interruption is what the session is told
+        if (prev["actor"] or "").startswith("cc:"):
+            continue   # an interactive session: never resume it headlessly (the user may have it open)
+        r = c.execute("SELECT session_id FROM events WHERE ticket=? AND actor=? AND session_id IS NOT NULL AND id>? AND id<? "
+                      "ORDER BY id DESC LIMIT 1", (t["key"], prev["actor"], prev["id"], nxt["id"])).fetchone()
+        sid = r["session_id"] if r else None
+        if not sid:
+            sp = c.execute("SELECT data FROM events WHERE ticket=? AND kind='spawn' AND id>? AND id<? ORDER BY id DESC LIMIT 1",
+                           (t["key"], prev["id"], nxt["id"])).fetchone()
+            d = json.loads(sp["data"] or "{}") if sp else {}
+            sid = d.get("session") or d.get("resumed")
+        if sid and transcript_exists(c, cwd, sid):
+            return sid, why
+    return None, None
+
+def earlier_work(c, t, cwd):
+    """For a ticket that ran before but whose session can't be resumed (CHITO-34): what the earlier attempts left in
+    the worktree (branch, commits not on origin/main, uncommitted files), so the fresh worker continues from there.
+    Progress notes are already in the prompt (Notes on this ticket). [] when there is no earlier attempt."""
+    if c.execute("SELECT count(*) FROM events WHERE ticket=? AND kind='claim'", (t["key"],)).fetchone()[0] < 2:
+        return []
+    def git(*args):
+        try:
+            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=10)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    base = next((b for b in ("origin/HEAD", "origin/main", "origin/master") if git("rev-parse", "--verify", "-q", b)), "")
+    commits = git("log", "--oneline", "-15", f"{base}..HEAD") if base else ""
+    dirty = git("status", "--short")
+    L = ["## Earlier attempts on this ticket (their session could not be resumed)",
+         "This ticket ran before and was interrupted (a usage limit, a dead worker or a lost lease). Don't start over: "
+         "read the notes above and what is already in this worktree, then continue from there."]
+    L.append(f"- Worktree {cwd}, branch `{branch or '?'}`.")
+    if commits:
+        L += [f"- Commits already on this branch (not on {base}):"] + [f"    {x}" for x in commits.splitlines()]
+    if dirty:
+        lines = dirty.splitlines()
+        L += ["- Uncommitted changes left by the earlier attempt:"] + [f"    {x}" for x in lines[:20]] + (
+            [f"    … and {len(lines) - 20} more"] if len(lines) > 20 else [])
+    if not commits and not dirty:
+        L.append("- No commits or uncommitted changes were left in the worktree.")
+    pr = c.execute("SELECT body FROM events WHERE ticket=? AND body LIKE '%/pull/%' ORDER BY id DESC LIMIT 1", (t["key"],)).fetchone()
+    if pr:
+        m = re.search(r"https://github\.com/\S+/pull/\d+", pr["body"])
+        if m:
+            L.append(f"- A PR was mentioned earlier: {m.group(0)} (check its state with `gh pr view`).")
+    return L + [""]
 
 def resume_prompt(t, why):
     k, p = t["key"], t["project"]
@@ -2260,13 +2322,17 @@ def spawn_worker(c, t, ag, actor):
             raise ValueError(f"{harness} is not in the workforce (chito → Providers, or bl provider workforce {harness} on)")
         acct = accounts.apply(c, t["project"], env) if harness == "claude" else None
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
+        earlier, new_sid = [], None
         if sid:
             cmd = worker_command(c, t, model, resume_prompt(t, why))
             cmd[1:1] = ["--resume", sid, *accounts.resume_flags(c)]      # claude --resume <sid> -p <prompt> …
         else:
-            cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, build_prompt(c, t))
+            earlier = [] if custom else earlier_work(c, t, cwd)
+            cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, "\n".join([build_prompt(c, t), "", *earlier]).rstrip())
             if not custom and harness == "claude":
                 env["BL_PROMPT_IN_ARGV"] = t["key"]   # the session-start hook skips re-printing the same prompt
+                new_sid = str(uuid.uuid4())           # known up front, so even a run cut off before it ran bl can be resumed
+                cmd[1:1] = ["--session-id", new_sid]
         pr = subprocess.Popen(cmd, shell=isinstance(cmd, str), cwd=cwd, env=env, stdout=lf,
                               stderr=subprocess.STDOUT, start_new_session=True)
         pr.bl_account = acct
@@ -2277,9 +2343,11 @@ def spawn_worker(c, t, ag, actor):
         return None
     with tx(c):
         accounts.log_use(c, f"claude:{acct}" if acct else harness, "workforce", t["key"], f"worker, model {model or 'default'}", actor=ag)
-        event(c, "spawn", t["key"], body=f"{harness} worker {'resumed session ' + sid[:8] if sid else 'started'} in {cwd} (model {model or 'default'}"
+        how = ("resumed session " + sid[:8] if sid else "started, continuing from the earlier attempt's notes and branch" if earlier else "started")
+        event(c, "spawn", t["key"], body=f"{harness} worker {how} in {cwd} (model {model or 'default'}"
                    f"{', account ' + acct if acct and accounts.multi(c) else ''})",
-              actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid, "account": acct})
+              actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid,
+                              "session": sid or new_sid, "continued": bool(earlier), "account": acct})
     return pr, lf
 
 USAGE_JOB = {"t": 0.0, "pr": None}

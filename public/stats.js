@@ -106,7 +106,7 @@ export function renderStatsTab(root, h) {
     { key: 'spend', label: tr('Spend'), num: true, fmt: fmtUsd }, { key: 'perDone', label: tr('$ / ticket'), num: true, fmt: fmtUsd },
     { key: 'cycle', label: tr('Cycle'), num: true, fmt: fmtDur, title: tr('Median claim to done') },
     { key: 'cleanPct', label: tr('Clean'), num: true, fmt: pct, title: tr('Done tickets with no crash or failure') },
-    { key: 'crashes', label: tr('Lost runs'), num: true, title: tr('Worker exits, usage limits and lost leases') },
+    { key: 'crashes', label: tr('Lost runs'), num: true, title: tr('Runs cut off by a worker exit, usage limit or lost lease that then started over from scratch (resumed ones don\'t count)') },
     { key: 'green', label: tr('Red-main waits'), num: true, title: tr('Finished PRs sent back to wait for a green main') },
     { key: 'agentMs', label: tr('Agent h'), num: true, fmt: fmtH }, { key: 'perAgentH', label: tr('$ / agent h'), num: true, fmt: fmtUsd }];
   const tbl = m.projects.length ? sortTable(cols, m.projects, st.projSort, { onRow: r => set('project', st.project === r.key ? null : r.key), onSort: h.rerender, rowTitle: () => tr('Click to filter the page to this project') }) : empty();
