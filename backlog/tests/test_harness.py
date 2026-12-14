@@ -46,6 +46,31 @@ class HarnessTest(unittest.TestCase):
         cmd = self.bl["worker_command"](self.c, t, model, "prompt")
         self.assertEqual(cmd[1:7], ["--print", "--approve", "--provider", "together", "--model", model])
 
+    def test_lean_worker_profile(self):
+        t = self.c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()
+        full = self.bl["worker_command"](self.c, t, "opus", "prompt")
+        self.assertNotIn("--disallowedTools", full)
+        self.c.execute("UPDATE tickets SET labels=? WHERE key='A-1'", (json.dumps(["lean"]),))
+        self.c.execute("INSERT INTO settings VALUES('label:lean','worker_profile','\"lean\"')")
+        t = self.c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()
+        cmd = self.bl["worker_command"](self.c, t, "opus", "prompt")
+        self.assertEqual(cmd[:len(full)], full)   # same prefix; the profile only appends flags
+        tools = cmd[cmd.index("--disallowedTools") + 1].split(",")
+        self.assertIn("Workflow", tools)
+        for used in ("Bash", "Read", "Edit", "Write", "Agent", "Task", "Skill", "ToolSearch", "Monitor", "ScheduleWakeup", "TaskStop"):
+            self.assertNotIn(used, tools)
+        off = json.loads(cmd[cmd.index("--settings") + 1])["skillOverrides"]
+        self.assertEqual(off["anthropic-skills:pdf"], "off")
+        for used in ("backlog-worker", "pr-description", "codex-review", "tsuki-client", "wrapup", "mapcouch-local-deploy",
+                     "superpowers:systematic-debugging", "dataviz", "map-study"):
+            self.assertNotIn(used, off)
+        denied = [d["serverName"] for d in json.loads(cmd[cmd.index("--settings") + 1])["deniedMcpServers"]]
+        self.assertEqual(denied, ["claude.ai Claude Docs"])
+        self.c.execute("INSERT INTO settings VALUES('project:B','harness','\"codex\"')")
+        b = self.c.execute("SELECT * FROM tickets WHERE key='B-1'").fetchone()
+        self.c.execute("INSERT INTO settings VALUES('global','worker_profile','\"lean\"')")
+        self.assertNotIn("--disallowedTools", self.bl["worker_command"](self.c, b, None, "prompt"))
+
     def test_quota_is_project_scoped(self):
         self.bl["note_quota"](self.c, "A-1", "status 429 too many requests", "test")
         self.assertIsNotNone(self.bl["quota_until"](self.c, "A"))
