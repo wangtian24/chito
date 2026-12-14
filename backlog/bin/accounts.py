@@ -110,7 +110,8 @@ def pick(c, project=None):
 def limited_until(c, project=None):
     """When every account this project may use is at its limit: the earliest reset. Else None."""
     q = quotas(c)
-    cand = candidates(c, project)
+    # no project (the daemon's own gate, bots): pause only when every account is limited, whatever the default prefers
+    cand = candidates(c, project) if project else [x["name"] for x in configured(c)]
     if cand and all(n in q for n in cand):
         return min(q[n] for n in cand)
     return None
