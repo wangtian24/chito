@@ -651,6 +651,8 @@ export default {
   "Not good enough: put the milestone back to active": "还不够好：把里程碑退回进行中",
   "The milestone card on the project's roadmap": "项目路线图上的里程碑卡片",
   "Deployment": "部署",
+  "Commits": "提交",
+  "merges on main, newest first, from the local clone": "main 上的合并，最新在前，读自本地克隆",
   "in under a minute": "不到一分钟后",
   "in {n}m": "{n} 分钟后",
   "in {h}h {m}m": "{h} 小时 {m} 分钟后",
