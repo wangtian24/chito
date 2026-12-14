@@ -90,6 +90,42 @@ class AccountsTest(unittest.TestCase):
                       "print(json.dumps([n, e.get('CLAUDE_CONFIG_DIR'), G['accounts'].resume_flags(c)]))")
         self.assertEqual(out, ["alt", str(self.alt), ["--allow-account-switch"]])
 
+    def test_usage_marks_and_lifts_limits(self):
+        self.add_alt()
+        import time
+        exp = int(time.time() * 1000) + 3600_000
+        (self.alt / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "sk-ant-oat-SECRETVALUE", "expiresAt": exp,
+                                                                                 "subscriptionType": "max", "rateLimitTier": "t5"}}))
+        usage = Path(self.tmp.name) / "usage.json"
+        self.env.update({"BL_NO_KEYCHAIN": "1", "BL_CLAUDE_USAGE_URL": usage.as_uri()})
+        usage.write_text(json.dumps({"five_hour": None, "seven_day": {"utilization": 100.0, "utilization_precise": 100.0,
+                                                                      "resets_at": "2099-01-01T11:59:59.8+00:00"}}))
+        d = json.loads(self.bl("account", "usage", "--json").stdout)
+        alt = next(a for a in d["accounts"] if a["name"] == "alt")
+        self.assertEqual(alt["windows"]["seven_day"]["pct"], 100.0)
+        self.assertEqual(alt["limited_until"], "2099-01-01T11:59:59Z")
+        self.assertEqual(alt["plan"], "max")
+        self.assertEqual(alt["cld"], "cld 2")
+        self.assertNotIn("SECRETVALUE", json.dumps(d))                      # the token never leaves read_oauth
+        main = next(a for a in d["accounts"] if a["name"] == "main")
+        self.assertTrue(main["usage_error"])                         # no readable token for main in this test
+        self.assertEqual(d["next"], "main")
+        # room again: the recorded limit lifts
+        usage.write_text(json.dumps({"seven_day": {"utilization": 12.0, "resets_at": "2099-01-01T11:59:59+00:00"}}))
+        d = json.loads(self.bl("account", "usage", "--json").stdout)
+        self.assertIsNone(next(a for a in d["accounts"] if a["name"] == "alt")["limited_until"])
+        # stored: details reads it back without a request
+        d = json.loads(self.bl("account", "details", "--json").stdout)
+        self.assertEqual(next(a for a in d["accounts"] if a["name"] == "alt")["windows"]["seven_day"]["pct"], 12.0)
+
+    def test_rm_default_when_another_exists(self):
+        self.add_alt()
+        self.bl("account", "rm", "main")
+        out = self.py("print(json.dumps([a['name'] for a in G['accounts'].configured(c)]))")
+        self.assertEqual(out, ["alt"])
+        r = self.bl("account", "rm", "alt", ok=False)
+        self.assertNotEqual(r.returncode, 0)
+
     def test_cld(self):
         self.add_alt()
         bindir = Path(self.tmp.name) / "bin"

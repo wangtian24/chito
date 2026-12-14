@@ -1,0 +1,36 @@
+/* Providers (public/providers.js): Claude accounts, their usage and details. */
+.view-providers .topbar, .view-providers .convo, .view-providers .composer, .view-providers .info { display: none !important; }
+.providers-inner { max-width: 1240px; }
+.pv-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-lg); margin-bottom: var(--space-xl); }
+.pv-top h1 { margin: 0; font: 650 24px/1.2 var(--font-display); letter-spacing: -0.02em; color: var(--color-ink); }
+.pv-sub { margin: var(--space-2xs) 0 0; color: var(--color-ink-2); font: 400 14px/1.45 var(--font-body); }
+.pv-muted { margin: 0; color: var(--color-muted); font: 400 13.5px/1.5 var(--font-body); }
+.pv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: var(--space-lg); }
+.pv-card { display: grid; gap: var(--space-lg); align-content: start; padding: var(--space-lg) var(--space-xl); border: 1px solid var(--color-rule); border-radius: var(--radius-box); background: var(--color-surface, transparent); }
+.pv-head { display: grid; gap: var(--space-xs); }
+.pv-title { display: flex; align-items: baseline; gap: var(--space-sm); min-width: 0; }
+.pv-title h2 { margin: 0; font: 650 18px/1.2 var(--font-display); letter-spacing: -0.01em; color: var(--color-ink); }
+.pv-n { font: 600 12px var(--font-mono, monospace); color: var(--color-muted); }
+.pv-email { color: var(--color-ink-2); font: 400 14px var(--font-body); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-tags { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.pv-tag { font: 500 12px/1 var(--font-display); padding: 4px 7px; border-radius: 4px; background: var(--color-well); color: var(--color-ink-2); }
+.pv-tag.next { background: var(--color-accent-wash); color: var(--color-accent); }
+.pv-tag.warn { color: var(--bl-amber); }
+.pv-usage { display: grid; gap: var(--space-md); }
+.pv-meter { display: grid; gap: 5px; }
+.pv-meter-head { display: flex; justify-content: space-between; align-items: baseline; font: 500 13px var(--font-display); color: var(--color-ink); }
+.pv-pct { font: 600 13px var(--font-mono, monospace); }
+.pv-bar { height: 8px; border-radius: 4px; background: var(--color-well); overflow: hidden; }
+.pv-bar i { display: block; height: 100%; border-radius: 4px; background: var(--bl-done, var(--color-accent)); }
+.pv-meter.high .pv-bar i { background: var(--bl-amber); }
+.pv-meter.full .pv-bar i { background: var(--bl-failed); }
+.pv-meter.full .pv-pct { color: var(--bl-failed); }
+.pv-reset { font: 400 12.5px var(--font-body); color: var(--color-muted); }
+.pv-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--space-lg); margin: 0; }
+.pv-facts dt { font: 500 12.5px/1.5 var(--font-display); color: var(--color-muted); }
+.pv-facts dd { margin: 0; font: 400 13.5px/1.5 var(--font-body); color: var(--color-ink); overflow-wrap: anywhere; }
+.pv-facts dd.mono { font-family: var(--font-mono, monospace); font-size: 12.5px; }
+.pv-projects { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.pv-actions { display: flex; gap: var(--space-sm); }
+.pv-opts { margin-top: var(--space-2xl); max-width: 860px; display: grid; gap: var(--space-sm); }
+.pv-opts h3 { margin: 0 0 var(--space-xs); font: 600 15px var(--font-display); color: var(--color-ink); }

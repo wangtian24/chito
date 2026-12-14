@@ -12,8 +12,11 @@ Settings (bl config):
 
 Every place bl starts `claude` calls apply(c, project, env): it picks the account and sets CLAUDE_CONFIG_DIR.
 """
+import hashlib
 import json
 import os
+import time
+import urllib.request
 import shutil
 import subprocess
 import sys
@@ -34,7 +37,13 @@ DEFAULTS = {
     "account": "auto",
     "account_fallback": True,
     "account_quota": {},
+    "account_usage": {},          # global {name: {at, email, plan, tier, windows: {five_hour: {pct, resets_at}, ...}, error}}
+    "account_usage_minutes": 5,   # the daemon refreshes account_usage this often (bl account usage), with 2+ accounts
 }
+
+USAGE_URL = os.environ.get("BL_CLAUDE_USAGE_URL") or "https://api.anthropic.com/api/oauth/usage"
+WINDOW_LABELS = {"five_hour": "5-hour", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus",
+                 "seven_day_sonnet": "Weekly Sonnet", "seven_day_oauth_apps": "Weekly apps"}
 
 # What a second config dir shares with ~/.claude (symlinks). The sign-in (.credentials.json, keychain entry,
 # .claude.json's oauthAccount) and per-process state stay separate.
@@ -210,6 +219,138 @@ def link_dir(target):
     return made
 
 
+# ---------------------------------------------------------------- usage (the numbers Claude's /usage shows)
+# Read-only: the account's own OAuth access token, as Claude Code stored it (macOS keychain "Claude Code-credentials",
+# suffixed with the first 8 hex of sha256(config dir) for a non-default dir; else <dir>/.credentials.json), sent only to
+# Anthropic's usage endpoint. Tokens are never printed or stored. An expired token is not refreshed here (that would
+# rotate the refresh token under Claude Code): the account shows "token expired" until Claude itself next runs on it.
+def cred_service(acct):
+    d = dir_of(acct)
+    return "Claude Code-credentials" + (f"-{hashlib.sha256(d.encode()).hexdigest()[:8]}" if d else "")
+
+
+def read_oauth(acct):
+    """(oauth dict or {}, where it came from). Keychain first, then the dir's .credentials.json."""
+    found = []
+    if sys.platform == "darwin" and not os.environ.get("BL_NO_KEYCHAIN"):
+        try:
+            r = subprocess.run(["security", "find-generic-password", "-s", cred_service(acct), "-w"],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                found.append(((json.loads(r.stdout).get("claudeAiOauth") or {}), f"keychain: {cred_service(acct)}"))
+        except Exception:
+            pass
+    f = Path(dir_of(acct) or home_claude()) / ".credentials.json"
+    try:
+        found.append(((json.loads(f.read_text()).get("claudeAiOauth") or {}), str(f)))
+    except Exception:
+        pass
+    now_ms = time.time() * 1000
+    live = [x for x in found if x[0].get("accessToken") and (x[0].get("expiresAt") or 0) > now_ms]
+    if live:
+        return max(live, key=lambda x: x[0].get("expiresAt") or 0)
+    return found[0] if found else ({}, None)
+
+
+def fetch_usage(token, timeout=12):
+    req = urllib.request.Request(USAGE_URL, headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
+                                                    "User-Agent": "claude-cli (bl account usage)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def windows_of(raw):
+    out = {}
+    for k, v in (raw or {}).items():
+        if isinstance(v, dict) and v.get("utilization") is not None and (k in WINDOW_LABELS or k.startswith(("five_", "seven_"))):
+            out[k] = {"label": WINDOW_LABELS.get(k, k.replace("_", " ")), "pct": float(v.get("utilization_precise", v["utilization"])),
+                      "resets_at": v.get("resets_at")}
+    return out
+
+
+def iso(ts):
+    """Normalize Anthropic's 2026-12-14T11:59:59.86+00:00 to bl's 2026-12-14T11:59:59Z."""
+    if not ts:
+        return None
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+
+
+def usage_one(acct):
+    st = auth_status(acct)
+    o, src = read_oauth(acct)
+    snap = {"at": B.now(), "email": st.get("email"), "loggedIn": bool(st.get("loggedIn")), "loginExpiresAt": st.get("loginExpiresAt"),
+            "plan": o.get("subscriptionType"), "tier": o.get("rateLimitTier"), "cred": src,
+            "tokenExpiresAt": iso(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(o["expiresAt"] / 1000))) if o.get("expiresAt") else None,
+            "windows": {}, "error": None}
+    if not o.get("accessToken") or (o.get("expiresAt") or 0) <= time.time() * 1000:
+        snap["error"] = "token expired or not readable; it refreshes the next time Claude runs on this account" if src else "no sign-in token found"
+        return snap
+    try:
+        snap["windows"] = windows_of(fetch_usage(o["accessToken"]))
+    except Exception as e:
+        snap["error"] = f"usage request failed: {getattr(e, 'code', '') or type(e).__name__}"
+    return snap
+
+
+def refresh_usage(c):
+    """Fetch every account's usage, store it (account_usage), and keep account_quota in step: a window at 100% marks
+    the account limited until that window resets; all windows clear (under 98%) lifts a recorded limit early."""
+    snaps = {a["name"]: usage_one(a) for a in configured(c)}
+    # accounts signed in to the same login share one quota: lend numbers to a sibling whose token isn't readable
+    for n, sn in snaps.items():
+        if not sn["windows"] and sn.get("email"):
+            sib = next((m for m, x in snaps.items() if m != n and x.get("email") == sn["email"] and x["windows"]), None)
+            if sib:
+                sn["windows"], sn["via"] = snaps[sib]["windows"], sib
+    with B.tx(c):
+        c.execute("INSERT OR REPLACE INTO settings VALUES('global','account_usage',?)", (json.dumps(snaps),))
+        q = quotas(c)
+        for n, sn in snaps.items():
+            full = [w for w in sn["windows"].values() if w["pct"] >= 100 and iso(w["resets_at"])]
+            if full:
+                until = max(iso(w["resets_at"]) for w in full)
+                if q.get(n) != until:
+                    note(c, n, until, "usage at 100% (" + ", ".join(w["label"] for w in full) + ")", actor="bl:usage")
+            elif sn["windows"] and n in q and all(w["pct"] < 98 for w in sn["windows"].values()):
+                clear(c, n)
+                room = ", ".join("%s %.0f%%" % (w["label"], w["pct"]) for w in sn["windows"].values())
+                B.event(c, "quota", body=f"account {n} has room again ({room}); limit lifted", actor="bl:usage")
+    return snaps
+
+
+def details(c, snaps=None):
+    """Everything the Providers page shows, per account (no secrets)."""
+    snaps = snaps if snaps is not None else (B.setting(c, "account_usage") or {})
+    q = quotas(c)
+    proj = {}
+    for r in c.execute("SELECT scope, value FROM settings WHERE key='account' AND scope LIKE 'project:%'"):
+        proj.setdefault(json.loads(r["value"]), []).append(r["scope"].split(":", 1)[1])
+    gpref = B.setting(c, "account") or "auto"
+    nxt = pick(c)
+    rows = []
+    for i, a in enumerate(configured(c), 1):
+        d = Path(dir_of(a) or home_claude())
+        shared = {n: ("linked" if (d / n).is_symlink() else "own" if (d / n).exists() else "missing")
+                  for n in SHARED if (home_claude() / n).exists()} if dir_of(a) else {}
+        sn = snaps.get(a["name"]) or {}
+        rows.append({"n": i, "name": a["name"], "dir": str(d), "default_dir": not dir_of(a), "cld": f"cld {i}",
+                     "cred": sn.get("cred") or cred_service(a), "email": sn.get("email"), "loggedIn": sn.get("loggedIn"),
+                     "loginExpiresAt": sn.get("loginExpiresAt"), "plan": sn.get("plan"), "tier": sn.get("tier"),
+                     "tokenExpiresAt": sn.get("tokenExpiresAt"), "windows": sn.get("windows") or {}, "via": sn.get("via"),
+                     "usage_at": sn.get("at"), "usage_error": sn.get("error"), "limited_until": q.get(a["name"]),
+                     "projects": sorted(proj.get(a["name"], [])), "is_default": gpref == a["name"], "next": nxt == a["name"],
+                     "shared": shared})
+    emails = [r["email"] for r in rows if r["email"]]
+    for r in rows:
+        r["duplicate_of"] = next((x["name"] for x in rows if x is not r and r["email"] and x["email"] == r["email"]), None)
+    return {"accounts": rows, "default": gpref, "fallback": bool(B.setting(c, "account_fallback")), "next": nxt,
+            "usage_minutes": B.setting(c, "account_usage_minutes"), "logins": len(set(emails))}
+
+
 def cmd_account(a):
     c = B.connect()
     act = a.action
@@ -218,17 +359,31 @@ def cmd_account(a):
         rows = []
         for i, acct in enumerate(configured(c), 1):
             st = auth_status(acct) if not getattr(a, "fast", False) else {}
-            rows.append({"n": i, "name": acct["name"], "dir": dir_of(acct) or str(home_claude()),
+            rows.append({"n": i, "name": acct["name"], "dir": dir_of(acct) or str(home_claude()), "checked": bool(st),
                          "loggedIn": st.get("loggedIn"), "email": st.get("email"),
                          "loginExpiresAt": st.get("loginExpiresAt"), "limited_until": q.get(acct["name"])})
         projects = {r["scope"].split(":", 1)[1]: json.loads(r["value"])
                     for r in c.execute("SELECT scope, value FROM settings WHERE key='account' AND scope LIKE 'project:%'")}
         B.out(a, {"accounts": rows, "default": B.setting(c, "account") or "auto",
                   "fallback": bool(B.setting(c, "account_fallback")), "projects": projects},
-              "\n".join(f"{r['n']}  {r['name']:8} {('signed in as ' + (r['email'] or '?')) if r['loggedIn'] else 'NOT signed in':40} "
+              "\n".join(f"{r['n']}  {r['name']:8} {('signed in as ' + (r['email'] or '?')) if r['loggedIn'] else 'NOT signed in' if r['checked'] else '':40} "
                         f"{r['dir']}{'  LIMITED until ' + r['limited_until'] if r['limited_until'] else ''}" for r in rows)
               + f"\ndefault: {B.setting(c, 'account') or 'auto'}, fallback {'on' if B.setting(c, 'account_fallback') else 'off'}"
               + "".join(f"\n  {p}: {v}" for p, v in sorted(projects.items())))
+        return
+    if act == "usage":
+        snaps = refresh_usage(c)
+        if getattr(a, "quiet", False):
+            return
+        if getattr(a, "json", False):
+            B.out(a, details(c, snaps), "")
+            return
+        for n, sn in snaps.items():
+            w = "  ".join(f"{x['label']} {x['pct']:.0f}% (resets {x['resets_at'][:16] if x['resets_at'] else '?'})" for x in sn["windows"].values())
+            print(f"{n:10} {sn.get('email') or '?':28} {w or sn.get('error') or 'no usage reported'}{'  [via ' + sn['via'] + ']' if sn.get('via') else ''}")
+        return
+    if act == "details":
+        B.out(a, details(c), json.dumps(details(c), indent=1))
         return
     if act == "add":
         if not a.name or a.name == "auto":
@@ -274,8 +429,8 @@ def cmd_account(a):
     if act == "rm":
         accts = configured(c)
         a.name = (find(c, a.name) or {}).get("name", a.name)
-        if a.name == accts[0]["name"] and not dir_of(accts[0]):
-            B.die("the default account stays")
+        if len(accts) < 2:
+            B.die("the last account stays (add another first)")
         with B.tx(c):
             c.execute("INSERT OR REPLACE INTO settings VALUES('global','accounts',?)",
                       (json.dumps([x for x in accts if x["name"] != a.name]),))
@@ -315,12 +470,13 @@ def cmd_account(a):
 
 def add_parser(P):
     p = P("account", cmd_account)
-    p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir"])
+    p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir", "usage", "details"])
     p.add_argument("name", nargs="?")
     p.add_argument("value", nargs="?")
     p.add_argument("--dir")
     p.add_argument("--email")
     p.add_argument("--fast", action="store_true", help="ls without asking claude for each sign-in")
+    p.add_argument("--quiet", action="store_true", help="usage: refresh and store, print nothing (the daemon)")
     p.add_argument("--fallback", action="store_true")
     p.add_argument("--no-fallback", action="store_true")
     return p

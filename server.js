@@ -131,6 +131,8 @@ const STATIC = {
   '/deploy.js': ['public/deploy.js', 'text/javascript'],
   '/schedules.js': ['public/schedules.js', 'text/javascript'],
   '/schedules.css': ['public/schedules.css', 'text/css'],
+  '/providers.js': ['public/providers.js', 'text/javascript'],
+  '/providers.css': ['public/providers.css', 'text/css'],
   '/teams.js': ['public/teams.js', 'text/javascript'],
   '/team-icons.js': ['public/team-icons.js', 'text/javascript'],
   '/teams.css': ['public/teams.css', 'text/css'],
@@ -557,7 +559,7 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
     }
-    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/') || p === '/org' || p.startsWith('/org/')) {
+    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/providers' || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/') || p === '/org' || p.startsWith('/org/')) {
       return sendStatic(req, res, path.join(ROOT, 'public/index.html'), 'text/html; charset=utf-8');
     }
     // Self-hosted theme fonts (scripts/fetch-fonts.mjs): content-named, so they never change and cache for good.
@@ -629,6 +631,15 @@ const server = http.createServer(async (req, res) => {
       if (p.endsWith('/run')) { checkWorkOrders(); return send(res, 202, { ok: true, ...workOrdersStatus(), running: true }); }
       let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
       try { saveWorkOrders(body || {}); return send(res, 200, { ok: true, ...workOrdersStatus() }); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    // Providers (public/providers.js): Claude accounts with usage; ?refresh=1 asks Anthropic now (bl account usage).
+    if (p === '/api/providers' && req.method === 'GET') {
+      try {
+        const live = url.searchParams.get('refresh') === '1';
+        const d = JSON.parse(await blRun(['account', live ? 'usage' : 'details', '--json'], null, 90000));
+        if (live) refreshAccount();
+        return send(res, 200, d);
+      } catch (e) { return send(res, 500, { error: e.message }); }
     }
     if (p === '/api/daemon' && req.method === 'GET') {
       try { return send(res, 200, await daemonSettings()); } catch (e) { return send(res, 500, { error: e.message }); }

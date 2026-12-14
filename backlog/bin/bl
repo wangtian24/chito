@@ -2252,6 +2252,24 @@ def spawn_worker(c, t, ag, actor):
               actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid, "account": acct})
     return pr, lf
 
+USAGE_JOB = {"t": 0.0, "pr": None}
+
+def usage_tick(c):
+    """With 2+ Claude accounts: refresh their usage (bl account usage --quiet) every account_usage_minutes, in a child
+    process so a slow request never holds up the daemon. A window at 100% marks the account limited ahead of any run."""
+    pr = USAGE_JOB["pr"]
+    if pr and pr.poll() is None:
+        return
+    mins = setting(c, "account_usage_minutes") or 0
+    if not mins or not accounts.multi(c) or time.monotonic() - USAGE_JOB["t"] < 60 * mins:
+        return
+    USAGE_JOB["t"] = time.monotonic()
+    try:
+        USAGE_JOB["pr"] = subprocess.Popen([sys.executable, str(SELF), "account", "usage", "--quiet"], stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        USAGE_JOB["pr"] = None
+
 FAST_FAIL_SECONDS, FAST_FAIL_TICKETS = 10, 3
 PROBING = {"on": False}   # the daemon is probing after a pause: one instant failure re-pauses
 FAST_FAILS = []   # consecutive workers that exited non-zero within FAST_FAIL_SECONDS without reporting: ticket keys
@@ -2515,6 +2533,7 @@ def cmd_daemon(a):
                 notify(c, None, "usage-limit pause over; trying one worker before resuming fully")
             PROBING["on"] = probe is not None
             collect_children(c, children, me)
+            usage_tick(c)
             if not DRAIN["draining"] and source_changed():
                 DRAIN["draining"] = True
                 with tx(c):

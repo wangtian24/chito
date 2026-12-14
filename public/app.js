@@ -3,6 +3,7 @@ import DOMPurify from '/vendor/purify.js';
 import { makeChords } from '/keys.js';
 import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
+import { isProvidersPath, renderProviders, startProvidersPolling, stopProvidersPolling, load as loadProviders } from '/providers.js';
 import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath, resetSchedules, closeScheduleReport, hideScheduleReport } from '/schedules.js';
 import { syncTeamsNav } from '/teams.js';
 import { setOrgRenderer } from '/org.js';
@@ -1426,12 +1427,15 @@ function setView(view) {
   document.body.classList.toggle('view-backlog', view === 'backlog');
   document.body.classList.toggle('view-deploy', view === 'deploy');
   document.body.classList.toggle('view-schedules', view === 'schedules');
+  document.body.classList.toggle('view-providers', view === 'providers');
   $('#board').hidden = view !== 'artifacts';
   $('#backlog').hidden = view !== 'backlog';
   // A ticket's side panel belongs to the board (and opens over Deployment); leaving them, say through one of its session links, closes it.
   if (view !== 'backlog' && view !== 'deploy' && view !== 'schedules') $('#bl-drawer').hidden = true;
   $('#deploy').hidden = view !== 'deploy';
   $('#schedules').hidden = view !== 'schedules';
+  $('#providers').hidden = view !== 'providers';
+  if (view === 'providers') { renderProviders(); loadProviders(); startProvidersPolling(); } else stopProvidersPolling();
   if (view === 'schedules') { renderSchedules(); startSchedulesPolling(); } else { stopSchedulesPolling(); hideScheduleReport(); }
   if (view === 'backlog') { renderBacklog(); startBacklogPolling(); } else stopBacklogPolling();
   if (view === 'deploy') { document.title = `${t('Deployment')} · chito`; renderDeploy(); startDeployPolling(); syncTicketPanel(); } else stopDeployPolling();
@@ -1451,7 +1455,7 @@ document.querySelectorAll('.views .view-tab').forEach(t => t.addEventListener('c
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   e.preventDefault();
   const path = t.dataset.path?.split(' ')[0] ||   // data-path may list several prefixes (Org: /org /teams); the first is where it goes
-    { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules' }[t.dataset.view] || '/catchup';
+    { artifacts: '/artifacts', backlog: '/projects', deploy: '/deploy', schedules: '/schedules', providers: '/providers' }[t.dataset.view] || '/catchup';
   if (t.dataset.view === 'schedules') resetSchedules();
   if (location.pathname !== path) history.pushState({}, '', path);
   route();
@@ -1744,7 +1748,8 @@ function route() {
   const backlog = !!parseBacklogPath(location.pathname);
   const deploy = location.pathname === '/deploy';
   const schedules = isSchedulesPath(location.pathname);
-  setView(artifacts ? 'artifacts' : backlog ? 'backlog' : deploy ? 'deploy' : schedules ? 'schedules' : 'sessions');
+  const providers = isProvidersPath(location.pathname);
+  setView(artifacts ? 'artifacts' : backlog ? 'backlog' : deploy ? 'deploy' : schedules ? 'schedules' : providers ? 'providers' : 'sessions');
   if (m) {
     if (m[1] !== state.activeId) openSession(m[1], { push: false });
     else if (location.hash) { const t = document.getElementById(location.hash.slice(1)); if (t) scrollWithin($('#convo'), t); }
@@ -1754,7 +1759,7 @@ function route() {
     document.body.classList.remove('has-session');
     $('#thread').textContent = '';
     setHeader(null);
-    if (!artifacts && !backlog && !deploy && !schedules) { document.title = 'chito'; renderLanding(); }
+    if (!artifacts && !backlog && !deploy && !schedules && !providers) { document.title = 'chito'; renderLanding(); }
   }
 }
 window.addEventListener('popstate', route);
@@ -1764,7 +1769,7 @@ const initialQ = new URL(location.href).searchParams.get('q');
 if (initialQ) $('#q').value = initialQ;
 // The Projects (also /), Deployment and Schedules pages load their own data, so they render without waiting for the
 // session list; the session pages and Catch up need the list first.
-const ownData = location.pathname === '/' || !!parseBacklogPath(location.pathname) || location.pathname === '/deploy' || isSchedulesPath(location.pathname);   // / lands on Projects
+const ownData = location.pathname === '/' || !!parseBacklogPath(location.pathname) || location.pathname === '/deploy' || isSchedulesPath(location.pathname) || isProvidersPath(location.pathname);   // / lands on Projects
 const listLoaded = loadList();
 if (ownData) route();
 await listLoaded;
