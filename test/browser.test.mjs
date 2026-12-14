@@ -156,3 +156,19 @@ test('search finds a ticket by key and Enter opens it; the session header links 
   await page.waitForSelector(`#session-tickets .session-ticket[href="/projects/${tk.project}/${tk.key}"]`);
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-tickets.png') });
 });
+
+test('a link off chito opens in a new tab; a chito link stays in this one', { skip }, async () => {
+  await page.goto(BASE + '/projects');
+  await page.context().route('https://example.test/**', r => r.fulfill({ body: 'ok' }));
+  await page.evaluate(() => {
+    for (const [id, href] of [['x-ext', 'https://example.test/pr/1'], ['x-int', '/deploy']]) {
+      const a = Object.assign(document.createElement('a'), { id, href, textContent: id });
+      document.body.prepend(a);
+    }
+  });
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#x-ext')]);
+  assert.equal(popup.url(), 'https://example.test/pr/1');
+  await popup.close();
+  assert.equal(new URL(page.url()).pathname, '/projects');
+  assert.equal(await page.getAttribute('#x-int', 'target'), null);
+});
