@@ -421,7 +421,7 @@ test('express orders: bl go --now and "Started now (express)"; ordinary orders s
     await wo.tick({
       slack,
       states: async keys => Object.fromEntries(keys.map(k => [k, { state: 'todo', title: 't', project: 'CHITO' }])),
-      go: async (keys, opts) => { calls.push({ keys, now: !!opts?.now }); },
+      go: async (keys, opts) => { calls.push({ keys, now: !!opts?.now }); return keys.map(key => ({ key, express_ready: !!opts?.now })); },
       triage: async () => wo.parseTriage('```json\n' + JSON.stringify({ tickets: [{ key: 'CHITO-99', action: 'created' }], express, summary: 'Filed.' }) + '\n```'),
     });
     assert.deepEqual(calls, [{ keys: ['CHITO-99'], now: express }]);
@@ -429,6 +429,17 @@ test('express orders: bl go --now and "Started now (express)"; ordinary orders s
     if (express) { assert.match(reply, /Started now \(express\):\* CHITO-99/); assert.doesNotMatch(reply, /Queued/); }
     else { assert.match(reply, /Queued: CHITO-99 starts when a daemon slot is free/); assert.doesNotMatch(reply, /express/); }
   }
+  // a blocked express ticket is not reported as started
+  const slack = fakeSlack();
+  slack.top.push({ ts: later(43), user: ME, text: 'chito: fix the board' });
+  await wo.tick({
+    slack,
+    states: async keys => Object.fromEntries(keys.map(k => [k, { state: 'todo', title: 't', project: 'CHITO' }])),
+    go: async keys => keys.map(key => ({ key, express_ready: key === 'CHITO-1' })),
+    triage: async () => ({ tickets: [{ key: 'CHITO-1', action: 'created' }, { key: 'CHITO-2', action: 'created' }], notes: [], links: [], summary: 'Filed.', express: true }),
+  });
+  const reply = slack.posts.map(p => p.text).join('\n');
+  assert.match(reply, /Started now \(express\):\* CHITO-1,/); assert.match(reply, /Queued: CHITO-2 starts/);
   assert.match(wo.triagePrompt({ text: 'x', thread: '', tickets: [], settings: {}, author: ME }), /"express"/);
   assert.equal(wo.parseTriage('```json\n{"tickets":[],"express":"yes"}\n```').express, undefined);
 });

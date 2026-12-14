@@ -325,7 +325,6 @@ ORDER BY t.priority, t.id
 
 EXEC = "coalesce(json_extract(t.meta,'$.executor'), p.executor, 'session')"
 GO = "coalesce(json_extract(t.meta,'$.go'), 0) IN (1, 'true', '1')"
-NOW = "coalesce(json_extract(t.meta,'$.now'), 0) IN (1, 'true', '1')"
 # CHITO-36: a worker in an express slot is a ticket whose meta.express_agent is the agent holding it now
 EXPRESS_RUN = "(t.state='in_progress' AND coalesce(t.claimed_by='' || json_extract(t.meta,'$.express_agent'), 0))"
 
@@ -831,8 +830,8 @@ def claim_express(c, key, agent, lease=None):
     rows = [t for t in express_ready(c, agent) if not key or t["key"] == key]
     if not rows:
         return None, "nothing ready"
-    t = rows[0]
-    if harness_for(c, t) == "claude" and not accounts.pick_any(c, t["project"]):
+    t = next((r for r in rows if harness_for(c, r) != "claude" or accounts.pick_any(c, r["project"])), None)
+    if not t:
         return None, "every Claude account is at its usage limit"
     m = json.loads(t["meta"] or "{}"); m["express_agent"] = agent
     mins = lease or setting(c, "lease_minutes", t["project"], json.loads(t["labels"]))
@@ -893,7 +892,9 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
                       (owner, now(), t["project"]))
         mins = lease or setting(c, "lease_minutes", t["project"], json.loads(t["labels"]))
         unpark(c, t["key"])
+        # a normal claim is never an express run, even if a reused agent name matches an old express_agent
         c.execute("UPDATE tickets SET state='in_progress', claimed_by=?, attempts=attempts+1, lease_until=?, "
+                  "meta=json_remove(coalesce(meta,'{}'),'$.express_agent'), "
                   "started=coalesce(started, ?), updated=? WHERE key=? AND state='todo'",
                   (agent, later(mins), now(), now(), t["key"]))
         event(c, "claim", t["key"], body=f"claimed by {agent} (attempt {t['attempts'] + 1})", actor=agent)
@@ -1308,7 +1309,8 @@ def cmd_go(a):
                   "go: runs even while the project is paused")
             p = project_row(c, t["project"])
             ex = m.get("executor") or p["executor"] or "session"
-            out.append({"key": t["key"], "go": not a.off, "now": bool(m.get("now")), "state": t["state"], "project": t["project"], "project_status": p["status"],
+            out.append({"key": t["key"], "go": not a.off, "now": bool(m.get("now")), "state": t["state"],
+                        "express_ready": bool(m.get("now")) and any(r["key"] == t["key"] for r in express_ready(c)), "project": t["project"], "project_status": p["status"],
                         "executor": ex, "blocked": bool(open_blockers(c, t["key"]))})
     if a.json:
         print(json.dumps(out)); return
@@ -1321,7 +1323,7 @@ def cmd_go(a):
         if o["state"] in ("done", "canceled"):
             note += f" (it is {o['state']}: bl reopen it to run again)"
         if o.get("now"):
-            note = " (express: the daemon starts it at once)" + (" once its blockers finish" if o["blocked"] else "")
+            note = " (express: the daemon starts it at once)" if o["express_ready"] else " (express once it can run)" + note
         print(f"{o['key']} {'go' if o['go'] else 'no go'}{' now' if o.get('now') else ''} [{o['state']}]{note}")
 
 def cmd_set(a):
@@ -2803,7 +2805,7 @@ def cmd_daemon(a):
                         seq += 1
                         return f"{me}:{seq}"
                     try:
-                        goalcheck.daemon_tick(c, goals, children, me, next_ag, cap)
+                        goalcheck.daemon_tick(c, goals, children, me, next_ag, cap + len(express_now & set(children)))
                     except Exception as e:   # never take the daemon down over a goal check
                         print(f"[{now()}] goal check tick failed: {e}", flush=True)
                 if setting(c, "bot_rolls") and spawning(c) and not quota_until(c):
@@ -3424,7 +3426,7 @@ def auto_projects(c, children, orchs, me, probe_active=None):
         if not rd:
             continue
         cap = setting(c, "daemon_max_parallel")
-        if len(children) + len(orchs) >= cap:
+        if len(children) - len(set(express_running(c)) & set(children)) + len(orchs) >= cap:   # express runs take no slot
             return
         if adopting or len(rd) >= setting(c, "orchestrate_min_ready", p["key"]):
             ag = f"orchs:{p['key']}:{int(time.time()) % 1000000}"
