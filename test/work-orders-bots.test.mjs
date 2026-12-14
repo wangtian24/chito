@@ -112,7 +112,7 @@ test('a prefixed order goes to the bot, its answer comes to the thread, and repl
   assert.equal(triaged, 0);
 });
 
-test('without a prefix the triage decides: a question is routed to a head and the thread says who; work stays tickets', async () => {
+test('without a prefix the triage decides: a team discussion is routed to a head and the thread says who; work stays tickets', async () => {
   const slack = fakeSlack(), f = fakeBots(); const seen = [];
   const deps = { slack, ...f.deps, states: async k => Object.fromEntries(k.map(x => [x, { state: 'todo', project: 'MC-OPS', title: 'Fix it' }])),
     triage: async a => { seen.push(a);
@@ -124,18 +124,20 @@ test('without a prefix the triage decides: a question is routed to a head and th
   await wo.tick(deps);
   // The triage saw who can take questions.
   const prompt = wo.triagePrompt(seen[0]);
-  assert.match(prompt, /- ops: head of team OPS/); assert.match(prompt, /- cos: Chief of Staff/); assert.match(prompt, /"route":\{"bot":"<name>"/);
-  assert.equal(f.asks.length, 2);
+  assert.match(prompt, /- ops: head of team OPS/); assert.match(prompt, /"route":\{"bot":"<name>"/);
+  // CHITO-37: the triage is the CoS; the cos bot is no route and no fallback.
+  assert.doesNotMatch(prompt, /- cos:|when it spans teams, has no head, or is unclear/); assert.match(prompt, /You are the Chief of Staff/);
+  assert.equal(f.asks.length, 1);
   assert.deepEqual([f.asks[0].name, f.asks[0].text, f.asks[0].from], ['ops', 'why did 5xx spike last night?', `channel:slack:${q}`]);
   const qPost = slack.posts.find(p => p.thread === q);
-  assert.match(qPost.text, /^\*A question, so I asked \*ops\* \(head of OPS\)\*: about prod errors/);
+  assert.match(qPost.text, /^\*A team discussion, so I asked \*ops\* \(head of OPS\)\*: about prod errors/);
   assert.equal(slack.posts.filter(p => p.thread === q).length, 1);   // nothing filed: no "Nothing filed" post
   // Work: tickets as before, no bot.
   assert.match(slack.posts.find(p => p.thread === w).text, /^\*Filed 1 ticket\*/);
   assert.equal(wo.loadState().orders[w].bot, undefined);
-  // A route to a bot that doesn't exist goes to the CoS.
-  assert.equal(f.asks[1].name, 'cos');
-  assert.match(slack.posts.find(p => p.thread === x).text, /asked \*cos\* \(Chief of Staff\)\*: spans teams/);
+  // A route to a bot that doesn't exist no longer falls back to the CoS: the triage's own reply stands.
+  assert.match(slack.posts.find(p => p.thread === x).text, /^\*Nothing filed\*/);
+  assert.doesNotMatch(slack.posts.filter(p => p.thread === x).map(p => p.text).join('\n'), /asked/);
   // In an order with tickets, a routed question doesn't take the thread over: a plain reply still goes to the triage.
   const wo2 = wo.loadState().orders[w]; wo2.bot = 'ops'; wo2.inbox = 5;
   const st2 = wo.loadState(); st2.orders[w] = wo2; fs.writeFileSync(process.env.CHITO_WO_STATE, JSON.stringify(st2));
@@ -149,6 +151,28 @@ test('without a prefix the triage decides: a question is routed to a head and th
   await wo.tick(deps);
   assert.equal(seen.length, before);
   assert.deepEqual([f.asks.at(-1).name, f.asks.at(-1).thread], ['ops', f.asks[0].id]);
+});
+
+test('CHITO-37: a question the triage answers itself gets one reply, no bot; a cos route is ignored; "cos:" still reaches cos', async () => {
+  const slack = fakeSlack(), f = fakeBots(); let triaged = 0;
+  const deps = { slack, ...f.deps, states: async () => ({}),
+    triage: async a => { triaged++;
+      if (/moving/.test(a.text)) return { tickets: [], notes: [], links: [], summary: 'Checked the daemon.', answer: 'CHITO-9 waits on quota for account work; personal has room, so I ran bl go.', route: { bot: 'ops', why: 'daemon' } };
+      return { tickets: [], notes: [], links: [], summary: 'Spans teams.', route: { bot: 'cos', why: 'spans teams' } }; } };
+  const q = later(60), s2 = later(61), c = later(62);
+  slack.top.push({ ts: q, user: ME, text: "why isn't CHITO-9 moving?" }, { ts: s2, user: ME, text: 'thoughts on the roadmap?' }, { ts: c, user: ME, text: 'cos: reconcile the week' });
+  await wo.tick(deps);
+  const qPosts = slack.posts.filter(p => p.thread === q);
+  assert.equal(qPosts.length, 1);
+  assert.match(qPosts[0].text, /^CHITO-9 waits on quota/);
+  assert.doesNotMatch(qPosts[0].text, /Nothing filed|asked|Checked the daemon/);
+  assert.ok(slack.reactions.includes(`+white_check_mark@${q}`));
+  assert.equal(wo.loadState().orders[q].bot, undefined);
+  // The triage naming cos is not followed.
+  assert.doesNotMatch(slack.posts.filter(p => p.thread === s2).map(p => p.text).join('\n'), /asked/);
+  // Only the explicit prefix reaches cos, without the triage.
+  assert.deepEqual(f.asks.map(a => [a.name, a.text]), [['cos', 'reconcile the week']]);
+  assert.equal(triaged, 2);
 });
 
 test('a bot ask that fails says so; an answer that never comes is given up after a day', async () => {
@@ -171,7 +195,7 @@ test('a bot ask that fails says so; an answer that never comes is given up after
 
 test('?help explains talking to a bot', async () => {
   const g = wo.usageGuide('work-orders');
-  assert.match(g, /\*Talk to a bot\*/); assert.match(g, /`to growth: …`/); assert.match(g, /question goes to the head of its team/);
+  assert.match(g, /\*Talk to a bot\*/); assert.match(g, /`to growth: …`/); assert.match(g, /a question I look up and answer here myself/);
 });
 
 test('API: POST /api/bots/NAME/ask and GET /api/bots/inbox/ID (mocked deps)', async () => {
