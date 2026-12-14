@@ -135,6 +135,16 @@ class BriefTest(unittest.TestCase):
         self.env["BL_BRIEF_NOW"] = AT("08:31", "2026-12-06")   # the 6th still gets its own brief
         self.assertTrue(json.loads(self.bot("brief", "--check", "--json"))["due"])
 
+    def test_old_pulse_left_out(self):
+        # a paused pulse: its last report is days old, so the brief must not quote its numbers (MC-COST-LAB-23)
+        old = self.pulse_run("done", AT("08:00", "2026-12-01"))
+        self.at("08:31")
+        self.bot("brief", "--due", "--no-wake")
+        body = self.rows("cos")[0]["body"]
+        self.assertNotIn(old, body)
+        self.assertNotIn("sign-ups 41/wk", body)
+        self.assertIn("No current pulse report; use the numbers in team status", body)
+
     def test_cos_rules_and_tools(self):
         home = (self.d / "bots" / "cos" / "CLAUDE.md").read_text()
         self.assertIn("bot brief - <<'EOF'", home)

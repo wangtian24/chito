@@ -202,7 +202,8 @@ in that thread keep talking to the same bot (`--thread` = the first inbox id); a
 **The morning brief.** Each morning after the 8 AM MC-PULSE run finishes (8:30 if there is none, 10:00 if it is still
 going) the daemon wakes the Chief of Staff once. It reads every team's status, asks a head only when it needs an answer,
 and writes one brief with `bot brief`: a 3-line TL;DR, one line per team (number, what moved, what waits on you) and the
-decisions waiting on you. It shows at the top of Overview and on the Org page and is posted once to the teams channel.
+decisions waiting on you. A pulse report older than `brief_pulse_max_age_hours` (48) is left out, so a paused pulse's
+old numbers are not quoted. It shows at the top of Overview and on the Org page and is posted once to the teams channel.
 `bot brief --check` says when it is due, `bot brief --now` asks for one by hand, `bl config global bot_brief false`
 turns it off.
 
