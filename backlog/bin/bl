@@ -13,6 +13,7 @@ import teams  # noqa: E402  teams.py: bl team, projects.team/desk, team memo (CH
 import moves  # noqa: E402  moves.py: bl move-project, ticket_aliases (old keys keep working)
 import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOTS)
 import goalcheck  # noqa: E402  goalcheck.py: bl goal, the post-finish goal checker and its nudges (CHITO-18)
+import accounts  # noqa: E402  accounts.py: bl account, which Claude account (CLAUDE_CONFIG_DIR) runs what (CHITO-ACCOUNTS)
 import fresh_base  # noqa: E402  fresh_base.py: new worktrees start from freshly fetched origin/<default> (MC-OPS-227)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
@@ -72,6 +73,7 @@ DEFAULTS = {
     ),
 }
 DEFAULTS.update(goalcheck.DEFAULTS)
+DEFAULTS.update(accounts.DEFAULTS)
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -686,6 +688,8 @@ def quota_until(c, project=None):
     if project:
         pq = setting(c, "quota_until", project) or ""
         q = max(q, pq)
+    if not (project and setting(c, "harness", project) != "claude"):
+        q = max(q, accounts.limited_until(c, project) or "")   # every account this project may use is at its limit
     return q if q and q > now() else None
 
 def detect_quota(text):
@@ -730,11 +734,16 @@ def reset_at(m, now_utc=None):
         t += timedelta(days=1)
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-def note_quota(c, key, text, actor, project=None):
-    """Pause the affected project; a projectless event pauses all claims."""
+def note_quota(c, key, text, actor, project=None, account=None):
+    """Pause the affected project; a projectless event pauses all claims. A Claude run that knows its account
+    marks only that account (accounts.py): later runs fall back to another account, and claims wait only when none is free."""
     _, reset = detect_quota(text)
     project = project or (ticket(c, key)["project"] if key else None)
     until = reset or later(setting(c, "quota_backoff_minutes", project))
+    if account:
+        line = (next((l for l in reversed(text.splitlines()) if QUOTA_RE.search(l)), "") or (text.splitlines() or [""])[0])[:200]
+        accounts.note(c, account, until, line, actor=actor, key=key, project=project)
+        return until
     cur = quota_until(c, project) or ""
     if until > cur:
         c.execute("INSERT OR REPLACE INTO settings VALUES(?,?,?)", (f"project:{project}" if project else "global", "quota_until", json.dumps(until)))
@@ -2222,22 +2231,25 @@ def spawn_worker(c, t, ag, actor):
         scopes = [f"label:{x}" for x in json.loads(t["labels"])] + [f"project:{t['project']}", "global"]
         custom = next((r for scope in scopes if (r := c.execute(
             "SELECT value FROM settings WHERE scope=? AND key='worker_cmd'", (scope,)).fetchone())), None)
+        acct = accounts.apply(c, t["project"], env) if harness == "claude" else None
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
         if sid:
             cmd = worker_command(c, t, model, resume_prompt(t, why))
-            cmd[1:1] = ["--resume", sid]      # claude --resume <sid> -p <prompt> …
+            cmd[1:1] = ["--resume", sid, *accounts.resume_flags(c)]      # claude --resume <sid> -p <prompt> …
         else:
             cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, build_prompt(c, t))
         pr = subprocess.Popen(cmd, shell=isinstance(cmd, str), cwd=cwd, env=env, stdout=lf,
                               stderr=subprocess.STDOUT, start_new_session=True)
+        pr.bl_account = acct
     except (ValueError, OSError) as e:
         lf.write(f"bl: worker could not start: {e}\n"); lf.close()
         with tx(c):
             release_ticket(c, ticket(c, t["key"]), f"worker could not start: {e}", count_failure=True, actor=actor)
         return None
     with tx(c):
-        event(c, "spawn", t["key"], body=f"{harness} worker {'resumed session ' + sid[:8] if sid else 'started'} in {cwd} (model {model or 'default'})",
-              actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid})
+        event(c, "spawn", t["key"], body=f"{harness} worker {'resumed session ' + sid[:8] if sid else 'started'} in {cwd} (model {model or 'default'}"
+                   f"{', account ' + acct if acct and accounts.multi(c) else ''})",
+              actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid, "account": acct})
     return pr, lf
 
 FAST_FAIL_SECONDS, FAST_FAIL_TICKETS = 10, 3
@@ -2269,12 +2281,13 @@ def collect_children(c, children, actor, project=None):
                 hit, _ = detect_quota(tail)
                 fast = fast_fail(k, pr.returncode, time.monotonic() - t0, setting(c, "poll_seconds", t["project"]))
                 with tx(c):
+                    acct = getattr(pr, "bl_account", None)
                     if hit:
-                        until = note_quota(c, k, tail, actor)
+                        until = note_quota(c, k, tail, actor, account=acct)
                         new = release_ticket(c, ticket(c, k), f"usage limit; retry after {until}", count_failure=False, actor=actor)
                     elif fast:   # an unrecognised limit message most likely: pause, then the daemon probes with one worker
                         # an unknown wall is account-wide: a global pause, after which the daemon probes with one worker
-                        until = note_quota(c, None, f"{fast} (last: {k})\n{tail}", actor)
+                        until = note_quota(c, None, f"{fast} (last: {k})\n{tail}", actor, account=acct)
                         hit = True
                         new = release_ticket(c, ticket(c, k), f"usage limit suspected ({fast}); retry after {until}",
                                              count_failure=False, actor=actor)
@@ -2733,6 +2746,7 @@ def brief_humans(c, briefs, me):
         env = {k: v for k, v in os.environ.items() if k not in ("BL_IN_ORCH", "CLAUDE_CODE_SESSION_ID", "BL_TICKET", "BL_DAEMON", "BL_OWNER", "BL_ORCH_PROJECT")}
         env.update({"BL_AGENT": ag, "BL_DB": str(DB), "PATH": f"{Path(__file__).resolve().parent}:{os.environ.get('PATH', '')}"})
         model = str(setting(c, "brief_model", p["key"]))
+        accounts.apply(c, p["key"], env)
         pr = subprocess.Popen(["claude", "-p", brief_prompt(c, t), "--model", model, "--permission-mode", "bypassPermissions",
                                "--append-system-prompt", f"You are preparing backlog ticket {t['key']} for the human: brief them and ask; don't decide for them."],
                               cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
@@ -2804,6 +2818,7 @@ def tldr_backfill(c, jobs):
         LOGS.mkdir(parents=True, exist_ok=True)
         out = LOGS / f"tldr-{t['key']}.txt"
         env = {k: v for k, v in os.environ.items() if not k.startswith("BL_") and k != "CLAUDE_CODE_SESSION_ID"}
+        accounts.apply(c, t["project"], env)
         try:
             with open(out, "w") as f:
                 pr = subprocess.Popen(["claude", "-p", tldr_prompt(t, pk), "--model", str(setting(c, "tldr_model"))],
@@ -3003,6 +3018,7 @@ def generate_report(c, key, by):
         event(c, "report", project=p["key"], body=f"wrap-up session started ({model}, by {by})", actor=by)
     env = {k: v for k, v in os.environ.items() if not k.startswith("BL_") and k != "CLAUDE_CODE_SESSION_ID"}
     env["BL_DB"] = str(DB)   # it doesn't need bl, but if it looks, it sees the same DB
+    accounts.apply(c, p["key"], env)
     err, md = None, ""
     try:
         prompt = wrapup_prompt(c, p["key"])
@@ -3151,7 +3167,7 @@ def auto_projects(c, children, orchs, me, probe_active=None):
             (pr.returncode != 0 or bool(ready(c, pk, me, None, "auto1")))
         with tx(c):
             left = c.execute("SELECT * FROM tickets WHERE state='in_progress' AND claimed_by=?", (ag,)).fetchall()
-            until = note_quota(c, None, tail, me, project=pk) if hit else None
+            until = note_quota(c, None, tail, me, project=pk, account=getattr(pr, "bl_account", None)) if hit else None
             for t in left:
                 release_ticket(c, t, "usage limit" if hit else f"orchestrator exited ({pr.returncode})", count_failure=not hit, actor=me)
             c.execute("UPDATE projects SET owner=NULL WHERE key=? AND owner=?", (pk, ag))
@@ -3201,6 +3217,7 @@ def auto_projects(c, children, orchs, me, probe_active=None):
                         "PATH": f"{Path(__file__).resolve().parent}:{os.environ.get('PATH', '')}"})
             claude_only = all(harness_for(c, t) == "claude" for t in rd)
             if claude_only:
+                env["BL_ORCH_ACCOUNT"] = accounts.apply(c, p["key"], env)
                 prompt = orchestrator_prompt(c, p["key"], ag)
                 cmd = ["claude", "-p", prompt, "--model", env["BL_MODEL"], "--permission-mode", "bypassPermissions",
                        "--append-system-prompt", f"You are the backlog orchestrator for {p['key']}. Keep going until nothing is ready."]
@@ -3212,6 +3229,7 @@ def auto_projects(c, children, orchs, me, probe_active=None):
                 env["BL_DAEMON"] = "1"
             pr = subprocess.Popen(cmd,
                                   cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+            pr.bl_account = env.get("BL_ORCH_ACCOUNT")
             orchs[p["key"]] = (pr, ag, time.monotonic(), lf)
             with tx(c):
                 if claude_only:
@@ -3823,6 +3841,7 @@ def main():
     p = P("move", cmd_move); p.add_argument("key"); p.add_argument("state"); p.add_argument("--reason")
     p.add_argument("--force-merge", dest="force_merge", action="store_true", help="mark done even though a linked PR is not merged")
     p.add_argument("--reset", action="store_true", help="with todo: reset attempts")
+    accounts.add_parser(P)
     p = P("set", cmd_set); p.add_argument("key"); p.add_argument("fields", nargs="+", help="field=value")
     p = P("config", cmd_config); p.add_argument("scope", help="global | MAP | project:MAP | repo:/path/to/repo | label:ui")
     p.add_argument("key", nargs="?"); p.add_argument("value", nargs="?"); p.add_argument("extra", nargs="*")
@@ -3894,6 +3913,7 @@ teams.bind(globals())
 moves.bind(globals())
 bots.bind(globals())
 goalcheck.bind(globals())
+accounts.bind(globals())
 
 if __name__ == "__main__":
     main()

@@ -18,6 +18,7 @@ import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog
 import { startPrFeed, prFeedStatus } from './lib/pr-feed.js';
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
+import { withAccount, resumeFlags, refreshAccount } from './lib/accounts.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
 import { handleBots, sendToBot, openBot, invalidateBots, warmBots } from './lib/bots.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders, flushTeamsPosts } from './lib/work-orders.js';
@@ -54,6 +55,12 @@ function blArgs(b) {
       const choice = workerModel(value);
       return k && choice && ['config', k, 'harness', choice.harness, 'model', choice.model];
     }
+    case 'project-account': {   // auto | NAME (then the others when it is at its limit) | NAME! (that account only)
+      const m = String(value ?? '').match(/^(auto|[A-Za-z0-9_-]{1,30})(!?)$/);
+      if (!k || !m) return null;
+      return m[1] === 'auto' ? ['account', 'use', k, 'auto'] : ['account', 'use', k, m[1], m[2] ? '--no-fallback' : '--fallback'];
+    }
+    case 'account-clear': return (key == null || KEY_RE.test(String(key))) && ['account', 'clear', ...(key ? [String(key)] : [])];
     case 'project-name': {
       const v = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
       return k && v && ['project', 'set', k, `name=${v}`];
@@ -193,7 +200,7 @@ function backgroundArgs(meta, prompt) {
   if (meta.source === 'codex') return [BG_BIN.codex, ['exec', 'resume', meta.id, prompt]];
   const mode = lastPermissionMode(meta.file);
   const flags = CLAUDE_FLAGS ? CLAUDE_FLAGS.split(/\s+/).filter(Boolean) : [];
-  return [BG_BIN.claude, ['--resume', meta.id, ...flags, ...(mode ? ['--permission-mode', mode] : []),
+  return [BG_BIN.claude, ['--resume', meta.id, ...resumeFlags(), ...flags, ...(mode ? ['--permission-mode', mode] : []),
     ...(BG_ALLOWED_TOOLS ? ['--allowedTools', BG_ALLOWED_TOOLS] : []), '-p', prompt]];
 }
 
@@ -206,7 +213,7 @@ function bgInfo(id) {
 function bgEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^(BL_|CLAUDE_CODE_)|^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT)$/.test(k)) delete env[k];
-  return env;
+  return withAccount(env);   // the Claude account bl picks (lib/accounts.js)
 }
 
 // cmd overrides what runs ({ bin, args, env, input: text for its stdin }): a bot's turn is `bl bot chat NAME`, with the bot's own flags (lib/bots.js).
@@ -314,11 +321,15 @@ function blRun(args, input, timeout = 20000) {
 }
 
 async function daemonSettings() {
-  const [status, config] = await Promise.all([
+  const [status, config, accounts] = await Promise.all([
     blRun(['daemon', 'status', '--json']).then(JSON.parse).catch(e => ({ error: e.message })),
     blRun(['config', 'global', '--json']).then(JSON.parse),
+    blRun(['account', 'ls', '--json'], null, 60000).then(JSON.parse).catch(e => ({ error: e.message })),
   ]);
-  return { status, effective: config.effective, set: Object.keys(config.set || {}), options: DAEMON_SETTINGS };
+  refreshAccount();
+  const names = (accounts.accounts || []).map(a => a.name);
+  return { status, effective: config.effective, set: Object.keys(config.set || {}), accounts,
+    options: { ...DAEMON_SETTINGS, account: ['auto', ...names] } };
 }
 
 // The terminal a live session runs in, or null when it has none (a daemon's `claude -p`).
