@@ -213,6 +213,15 @@ summary) appears as `*Growth head:* …`, at most 4 posts per bot per day (`bl c
 replies keep talking to it, `cos: …` switches. A top-level message there goes to the bot it names (`to growth: …`), or
 to the Chief of Staff. It uses the work orders' token, allow list and check schedule.
 
+**Decisions in the work-orders channel** (lib/decisions-feed.js). Every ticket waiting on you (a handoff or briefing
+awaiting your answer, an unblocked human ticket; not failures) gets one 🙋 (`:raising_hand:`) thread there, once its
+briefing is ready: the ticket, a one-line TL;DR, then the questions with numbered options and every link to look at. A
+reply in that thread is your answer: `2` (or `B`) picks that option, `2 1` / `Q1:2 Q2:A` answer several questions, words
+after it are passed along. It goes to the waiting session exactly like the board's handoff form; a ticket with no
+session takes it as its decision and is resolved. A question raised again gets a new post in the same thread; an
+answer from chito, done or canceled is said there. The first run posts only `decisionsBackfill` projects in
+~/.config/chito/work-orders.json and records the rest silently; `"decisions": false` turns it off.
+
 **Asking a bot over HTTP** (channel-agnostic, for other front ends such as yupp-agent):
 
 | Call | Body / answer |

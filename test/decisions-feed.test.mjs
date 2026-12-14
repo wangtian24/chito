@@ -1,0 +1,120 @@
+// Decisions in Slack (CHITO-35): one thread per ticket waiting on the owner, a reply there is the answer.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const f = await import('../lib/decisions-feed.js');
+
+const ME = 'UOWNER1', BOT = 'UBOT';
+function fakeSlack() {
+  let n = 100;
+  const s = {
+    posts: [], reactions: [], threads: {},
+    replies: async (_c, ts) => [{ ts, user: BOT }, ...(s.threads[ts] || [])],
+    post: async (_c, thread, text, broadcast) => { const ts = `${++n}.000`; s.posts.push({ ts, thread, text, broadcast: !!broadcast }); return ts; },
+    react: async (_c, ts, name) => { s.reactions.push(`+${name}@${ts}`); },
+    unreact: async (_c, ts, name) => { s.reactions.push(`-${name}@${ts}`); },
+  };
+  return s;
+}
+const packet = (tldr, asks) => ({ tldr, summary: `${tldr} (summary)`, body: 'See https://arti.example/s/doc-x for the numbers.', links: [{ label: 'Write-up', url: 'https://arti.example/s/doc-x' }], asks });
+const ho = (phase, pk, extra = {}) => ({ handoff: { phase, updated: new Date().toISOString(), session: '11111111-2222-3333-4444-555555555555', packet: pk, ...extra } });
+
+function world(tickets) {
+  const calls = { answer: [], decide: [] };
+  const deps = {
+    waiting: async () => tickets.filter(t => t.waiting !== false && !['done', 'canceled'].includes(t.state)),
+    show: async k => ({ events: [], ...tickets.find(t => t.key === k) }),
+    answer: async (s, k, text) => { calls.answer.push({ s, k, text }); return 'sent to its session'; },
+    decide: async (k, text) => { calls.decide.push({ k, text }); },
+  };
+  return { deps, calls };
+}
+const run = (st, slack, deps, settings = {}) => f.decisionsPass(st, { slack, ch: 'C1', me: BOT, allowed: [ME], settings, deps, log: { error() {} } });
+
+test('first run posts only the backfill projects; later new waits are posted once', async () => {
+  const tickets = [
+    { key: 'MC-COST-LAB-18', project: 'MC-COST-LAB', title: 'Go/no-go: 85% (human)', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Stop new claims at 85%?', [{ q: 'Stop at 85%?', options: ['A: Go at 85%', 'B: Go at 90%', 'C: No-go'], note: 'A/B: a worker sets it.' }])) },
+    { key: 'MC-PAYMENT-1', project: 'MC-PAYMENT', title: 'Get an EIN', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Get an EIN', [])) },
+  ];
+  const { deps } = world(tickets), slack = fakeSlack(), st = {};
+  let r = await run(st, slack, deps, { decisionsBackfill: ['MC-COST-LAB', 'MC-SKI'] });
+  assert.equal(r.posted, 1);
+  const [root, detail] = slack.posts;
+  assert.match(root.text, /^:raising_hand: \*Decide\* <[^|]+MC-COST-LAB-18\|MC-COST-LAB-18>/);
+  assert.match(root.text, /Stop new claims at 85%/);
+  assert.equal(detail.thread, root.ts);
+  assert.match(detail.text, /\*1\.\* A: Go at 85%\n.*\*2\.\* B: Go at 90%/);
+  assert.match(detail.text, /<https:\/\/arti\.example\/s\/doc-x\|Write-up>/);
+  assert.ok(st.decisions.tickets['MC-PAYMENT-1'].seeded);
+
+  // Nothing new: nothing posted again.
+  r = await run(st, slack, deps);
+  assert.equal(r.posted, 0); assert.equal(slack.posts.length, 2);
+
+  // A new ticket waiting on you in any project: its own thread.
+  tickets.push({ key: 'MC-GROWTH-52', project: 'MC-GROWTH', title: 'Decide: who draws Aurel?', state: 'todo', assignee: 'human', body: 'Pick one:\n- A: You draw them\n- B: Agents draw them', meta: ho('awaiting', null) });
+  r = await run(st, slack, deps);
+  assert.equal(r.posted, 1);
+  assert.match(slack.posts.at(-1).text, /\*1\.\* You draw them/);
+  // Still preparing its briefing: wait for it.
+  tickets.push({ key: 'MC-SKI-277', project: 'MC-SKI', title: 'Owner decision: mock', state: 'todo', assignee: 'human', meta: { handoff: { phase: 'preparing' }, brief: { pending: true } } });
+  assert.equal((await run(st, slack, deps)).posted, 0);
+});
+
+test('a reply picks the option and reaches the session; no session = the ticket decision', async () => {
+  const t1 = { key: 'MC-COST-LAB-18', project: 'MC-COST-LAB', title: 'Go/no-go: 85%', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('85%?', [{ q: 'Stop at 85%?', options: ['A: Go at 85%', 'B: Go at 90%', 'C: No-go'] }])) };
+  const t2 = { key: 'MC-SKI-277', project: 'MC-SKI', title: 'Owner go/no-go: mock', body: 'Go / change list.', state: 'todo', assignee: 'human', meta: { brief: { error: 'exited' } } };
+  const { deps, calls } = world([t1, t2]), slack = fakeSlack(), st = {};
+  await run(st, slack, deps, { decisionsBackfill: ['MC-COST-LAB', 'MC-SKI'] });
+  const th1 = st.decisions.tickets['MC-COST-LAB-18'].ts, th2 = st.decisions.tickets['MC-SKI-277'].ts;
+  slack.threads[th1] = [{ ts: '500.1', user: ME, text: '2' }, { ts: '500.2', user: 'USOMEONE', text: '3' }];
+  slack.threads[th2] = [{ ts: '501.1', user: ME, text: '1 looks great' }];
+  const r = await run(st, slack, deps);
+  assert.equal(r.replies, 2);
+  assert.deepEqual(calls.answer.map(c => c.text), ['[MC-COST-LAB-18 handoff feedback] (from Slack) Stop at 85%? -> B: Go at 90%']);
+  assert.equal(calls.answer[0].s, '11111111-2222-3333-4444-555555555555');
+  assert.deepEqual(calls.decide, [{ k: 'MC-SKI-277', text: 'Owner go/no-go: mock -> Go\nlooks great' }]);
+  assert.ok(slack.reactions.includes('+white_check_mark@500.1'));
+  assert.ok(slack.posts.some(p => p.thread === th1 && /Got it/.test(p.text)));
+  // Read once.
+  await run(st, slack, deps);
+  assert.equal(calls.answer.length, 1);
+});
+
+test('asked again after an answer: a new post in the same thread; closed elsewhere: said so', async () => {
+  const t = { key: 'MC-COST-LAB-19', project: 'MC-COST-LAB', title: 'Go/no-go: lean harness', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Lean harness?', [{ q: 'Pilot?', options: ['A: Go', 'B: No'] }])) };
+  const { deps } = world([t]), slack = fakeSlack(), st = {};
+  await run(st, slack, deps, { decisionsBackfill: ['MC-COST-LAB'] });
+  const th = st.decisions.tickets[t.key].ts;
+  slack.threads[th] = [{ ts: '600.1', user: ME, text: 'A' }];
+  t.meta.handoff.phase = 'discussing';
+  await run(st, slack, deps);
+  const n = slack.posts.length;
+  // The session asks a follow-up: a new packet, awaiting again.
+  t.meta = ho('awaiting', packet('Pilot on 10 or 20 tickets?', [{ q: 'How many?', options: ['10', '20'] }]));
+  await run(st, slack, deps);
+  const again = slack.posts.slice(n);
+  assert.equal(again.length, 1);
+  assert.equal(again[0].thread, th); assert.ok(again[0].broadcast);
+  assert.match(again[0].text, /Asked again.*\n[\s\S]*\*1\.\* 10/);
+  // Answered in chito, then done.
+  t.meta.handoff.phase = 'discussing';
+  await run(st, slack, deps);
+  assert.match(slack.posts.at(-1).text, /Answered in chito/);
+  t.state = 'done'; t.result = 'Set it.'; t.waiting = false;
+  const r = await run(st, slack, deps);
+  assert.equal(r.resolved, 1);
+  assert.match(slack.posts.at(-1).text, /Resolved:.*is done/);
+  assert.ok(slack.reactions.includes(`+white_check_mark@${th}`));
+  assert.equal((await run(st, slack, deps)).resolved, 0);
+});
+
+test('readReply: numbers, letters, several questions, free text', () => {
+  const one = [{ q: 'Q', options: ['A: Go', 'B: Wait', 'C: No'] }];
+  const two = [{ q: 'Q1', options: ['A: x', 'B: y'] }, { q: 'Q2', options: ['A: p', 'B: q', 'C: r'] }];
+  assert.deepEqual(f.readReply('2', one), { picks: ['Q -> B: Wait'], text: '' });
+  assert.deepEqual(f.readReply('C, not now', one).picks, ['Q -> C: No']);
+  assert.deepEqual(f.readReply('a cat would know', one), { picks: [], text: 'a cat would know' });
+  assert.deepEqual(f.readReply('2 3', two).picks, ['1. Q1 -> B: y', '2. Q2 -> C: r']);
+  assert.deepEqual(f.readReply('Q2:A Q1:1 thanks', two), { picks: ['2. Q2 -> A: p', '1. Q1 -> A: x'], text: 'thanks' });
+  assert.deepEqual(f.readReply('9', one), { picks: [], text: '9' });
+});
