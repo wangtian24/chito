@@ -174,6 +174,14 @@ def pick(c, project=None):
     return next((n for n in candidates(c, project) if n not in q), None)
 
 
+def pick_any(c, project=None):
+    """CHITO-36 (express runs): the project's account if it has quota, else any configured account with quota left,
+    even where the project's account_fallback is off. None when every account is at its limit."""
+    q = quotas(c)
+    names = candidates(c, project) + [a["name"] for a in configured(c)]
+    return next((n for n in names if n not in q), None)
+
+
 def limited_until(c, project=None):
     """When every account this project may use is at its limit: the earliest reset. Else None."""
     q = quotas(c)

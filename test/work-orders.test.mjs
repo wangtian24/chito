@@ -412,6 +412,38 @@ test('tickets filed from an order get bl go, so a paused project does not hold t
   assert.match(wo.triagePrompt({ text: 'x', thread: '', tickets: [], settings: {}, author: ME }), /bl go/);
 });
 
+// CHITO-36: an order about chito / the ticket system goes in the express lane (bl go --now) and the reply says so.
+test('express orders: bl go --now and "Started now (express)"; ordinary orders say queued', async () => {
+  for (const express of [true, false]) {
+    const slack = fakeSlack();
+    const calls = [];
+    slack.top.push({ ts: later(express ? 41 : 42), user: ME, text: express ? 'chito: daemon should start my orders at once' : 'add a random look mode' });
+    await wo.tick({
+      slack,
+      states: async keys => Object.fromEntries(keys.map(k => [k, { state: 'todo', title: 't', project: 'CHITO' }])),
+      go: async (keys, opts) => { calls.push({ keys, now: !!opts?.now }); return keys.map(key => ({ key, express_ready: !!opts?.now })); },
+      triage: async () => wo.parseTriage('```json\n' + JSON.stringify({ tickets: [{ key: 'CHITO-99', action: 'created' }], express, summary: 'Filed.' }) + '\n```'),
+    });
+    assert.deepEqual(calls, [{ keys: ['CHITO-99'], now: express }]);
+    const reply = slack.posts.map(p => p.text).join('\n');
+    if (express) { assert.match(reply, /Started now \(express\):\* CHITO-99/); assert.doesNotMatch(reply, /Queued/); }
+    else { assert.match(reply, /Queued: CHITO-99 starts when a daemon slot is free/); assert.doesNotMatch(reply, /express/); }
+  }
+  // a blocked express ticket is not reported as started
+  const slack = fakeSlack();
+  slack.top.push({ ts: later(43), user: ME, text: 'chito: fix the board' });
+  await wo.tick({
+    slack,
+    states: async keys => Object.fromEntries(keys.map(k => [k, { state: 'todo', title: 't', project: 'CHITO' }])),
+    go: async keys => keys.map(key => ({ key, express_ready: key === 'CHITO-1' })),
+    triage: async () => ({ tickets: [{ key: 'CHITO-1', action: 'created' }, { key: 'CHITO-2', action: 'created' }], notes: [], links: [], summary: 'Filed.', express: true }),
+  });
+  const reply = slack.posts.map(p => p.text).join('\n');
+  assert.match(reply, /Started now \(express\):\* CHITO-1,/); assert.match(reply, /Queued: CHITO-2 starts/);
+  assert.match(wo.triagePrompt({ text: 'x', thread: '', tickets: [], settings: {}, author: ME }), /"express"/);
+  assert.equal(wo.parseTriage('```json\n{"tickets":[],"express":"yes"}\n```').express, undefined);
+});
+
 // CHITO-25: a deploy gets its own bold line with an emoji in the order's thread.
 test('deploys: live posts 🚀 once, a failed deploy ⚠️ once, a rollback ↩️; the first pass only seeds', async () => {
   const now = (Date.now() / 1000 - 1).toFixed(6);   // an order from before this existed
