@@ -128,6 +128,11 @@ test('CHITO-39: open threads move to the decisions channel; a late reply in the 
   const { deps, calls } = world([open, shut]), slack = fakeSlack(), st = {};
   await run(st, slack, deps, { decisionsBackfill: ['MC-COST-LAB'] }, 'CWO');
   shut.state = 'done'; shut.waiting = false;
+  // Answered (its session is on it): stays put; asked again later, the new question moves.
+  const asked = { key: 'MC-COST-LAB-30', project: 'MC-COST-LAB', title: 'Gate', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Gate?', [{ q: 'Gate?', options: ['A: Go', 'B: No'] }])) };
+  const w0 = world([open, shut, asked]); Object.assign(deps, { waiting: w0.deps.waiting, show: w0.deps.show });
+  await run(st, slack, deps, {}, 'CWO');
+  st.decisions.tickets[asked.key].answeredAt = new Date().toISOString();
   await run(st, slack, deps, {}, 'CWO');   // resolved in the old channel
   const oldTs = st.decisions.tickets[open.key].ts, n = slack.posts.length;
   const r = await run(st, slack, deps, {}, 'CDEC');
@@ -140,6 +145,13 @@ test('CHITO-39: open threads move to the decisions channel; a late reply in the 
   assert.equal(posts[2].c, 'CWO'); assert.equal(posts[2].thread, oldTs); assert.match(posts[2].text, /Moved to <#CDEC>: https:\/\/slack\.example\/archives\/CDEC\//);
   assert.equal(posts.length, 3);
   assert.equal(st.decisions.tickets[shut.key].channel, 'CWO');   // resolved ones stay
+  assert.equal(st.decisions.tickets[asked.key].channel, 'CWO');   // answered ones stay
+  asked.meta = ho('awaiting', packet('Gate, round 2?', [{ q: 'Which?', options: ['10', '20'] }]), { updated: new Date(Date.now() + 60e3).toISOString() });
+  const q = slack.posts.length;
+  assert.equal((await run(st, slack, deps, {}, 'CDEC')).moved, 1);
+  const qp = slack.posts.slice(q);
+  assert.equal(qp.length, 3, qp.map(p => p.text).join('\n---\n'));   // root + detail + pointer, no second "Asked again"
+  assert.match(qp[1].text, /\*1\.\* 10/); assert.equal(st.decisions.tickets[asked.key].channel, 'CDEC');
   assert.equal((await run(st, slack, deps, {}, 'CDEC')).moved, 0);   // once
   // A late reply in the old thread is honored and answered there.
   slack.threads[oldTs] = [{ ts: '900.1', user: ME, text: '2' }];
