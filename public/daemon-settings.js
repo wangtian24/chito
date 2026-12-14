@@ -67,7 +67,8 @@ function statusCard() {
   if (!d.alive) bits.push(t('Start it with bl daemon install'));
   const sub = el('div', 'wo-sub', bits.join(' · '));
   const counts = el('div', 'wo-counts');
-  for (const [n, label] of [[d.workers ?? 0, tp(d.workers ?? 0, 'worker', 'workers')], [d.in_flight ?? 0, t('in flight')], [d.runs_today ?? 0, tp(d.runs_today ?? 0, 'run today', 'runs today')]]) {
+  for (const [n, label] of [[d.workers ?? 0, tp(d.workers ?? 0, 'worker', 'workers')], [d.in_flight ?? 0, t('in flight')], [d.runs_today ?? 0, tp(d.runs_today ?? 0, 'run today', 'runs today')],
+    ...(d.schedule_max ? [[`${(d.scheduled || []).length}/${d.schedule_max}`, t('scheduled')]] : [])]) {
     const c = el('span', 'wo-count'); c.append(el('b', null, String(n)), el('span', null, label)); counts.append(c);
   }
   const left = el('div', 'wo-card-main'); left.append(head, sub, counts);
@@ -86,6 +87,8 @@ function statusCard() {
       a.href = `/projects/${encodeURIComponent(w.key.replace(/-\d+$/, ''))}/${encodeURIComponent(w.key)}`;
       a.title = w.title;
       a.append(el('b', null, w.key), el('span', null, w.title));
+      const lane = (d.scheduled || []).includes(w.key) ? t('SCHEDULED') : (d.express || []).includes(w.key) ? t('EXPRESS') : null;
+      if (lane) a.append(el('em', 'dm-lane', lane));
       list.append(a);
     }
     card.append(list);
@@ -117,7 +120,8 @@ function render() {
     group(t('Capacity'),
       row(t('Daemon workers'), t('Tickets the daemon works on at once'), seg('daemon_max_parallel')),
       row(t('All in flight'), t('Every executor together: daemon, sessions and bl run'), seg('global_max_parallel')),
-      row(t('Runs per day'), t('The daemon stops starting new workers after this many today'), seg('daemon_max_runs_per_day', { 1000000: t('No cap') }))),
+      row(t('Runs per day'), t('The daemon stops starting new workers after this many today'), seg('daemon_max_runs_per_day', { 1000000: t('No cap') })),
+      row(t('Schedule lane'), t('Schedule runs at once, outside the caps above; they wait only for Claude quota'), seg('daemon_schedule_max', { 0: t('Off') }))),
     group(t('Workers'),
       row(t('Model'), t('Default for tickets; a project or ticket can pick its own'), seg('model', { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' })),
       row(t('Review'), t('Self: the worker merges. PR: leaves a PR. Ask: hands it to you'), seg('review', { self: t('Self'), pr: t('PR'), ask: t('Ask') })),

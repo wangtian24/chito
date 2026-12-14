@@ -279,6 +279,7 @@ function detail(s) {
   fact(t('Next run'), s.enabled ? `${when(s.next_at, s.tz)} (${inTime(s.next_at)})` : t('Paused'));
   fact(t('Runs'), tp(runs.length, '{n} run', '{n} runs') + (runs.some(r => r.usage) ? ` · ${cost({ cost: runs.reduce((n, r) => n + (r.usage?.cost || 0), 0) })}` : ''));
   fact(t('Overlap'), s.overlap === 'skip' ? t('Skip a run while the last one is going') : t('Queue runs'));
+  fact(t('Lane'), laneOf(s) === 'normal' ? t('Waits for a daemon slot') : t('Starts on time (schedule lane)'));
   box.append(facts);
 
   const spec = el('details', 'sc-spec');
@@ -335,7 +336,7 @@ function output(r, s) {
   hl.append(el('h3', null, when(runAt(r), s.tz)));
   const facts = el('div', 'sc-out-facts');
   facts.append(statePill(r.state), el('span', 'num', r.key));
-  for (const x of [r.meta?.trigger === 'manual' ? t('by hand') : null, took(r) && t('took {d}', { d: took(r) }), cost(r.usage)]) if (x) facts.append(el('span', null, x));
+  for (const x of [r.meta?.trigger === 'manual' ? t('by hand') : null, r.meta?.sched_agent ? t('schedule lane') : null, took(r) && t('took {d}', { d: took(r) }), cost(r.usage)]) if (x) facts.append(el('span', null, x));
   hl.append(facts);
   const x = el('button', 'btn bl-close sc-close', '×'); x.type = 'button';
   x.title = t('Close'); x.setAttribute('aria-label', t('Close'));
@@ -356,7 +357,7 @@ function output(r, s) {
     fullOutput(r).then(full => { if (full?.md) { body.firstChild?.replaceWith(fixPics(md(full.md), o.files, box)); } });
   } else if (r.result) body.append(md(r.result));
   else body.append(el('p', 'sc-muted', r.state === 'in_progress' ? t('Running now; the output shows here when it finishes.')
-    : r.state === 'todo' ? t('Waiting for a worker slot.') : t('No output recorded.')));
+    : r.state === 'todo' ? (laneOf(s) === 'normal' ? t('Waiting for a worker slot.') : t('Starting in the schedule lane; it waits only for Claude quota.')) : t('No output recorded.')));
   box.append(body);
   if (o.files?.length) {
     const g = el('div', 'sc-pics');
@@ -416,10 +417,13 @@ const PRESETS = [
 ];
 const MODELS = [['', t('Default (Opus)')], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5']];
 const OVERLAPS = [['skip', t('Skip while the last run is going')], ['queue', t('Queue runs')]];
+// CHITO-41: schedule runs start at once in their own lane (outside the daemon's slots and daily cap); normal waits for a slot
+const LANES = [['schedule', t('Start on time')], ['normal', t('Wait for a daemon slot')]];
+const laneOf = s => (s.meta?.lane === 'normal' ? 'normal' : 'schedule');
 const tzLocal = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 function openForm(s) {
-  editing = s ? { create: false, key: s.key, name: s.name, cron: s.cron, tz: s.tz, body: s.body || '', overlap: s.overlap, model: s.model || '', repo: s.repo || '' }
-    : { create: true, key: '', name: '', cron: '0 8 * * *', tz: tzLocal(), body: '', overlap: 'skip', model: '', repo: '' };
+  editing = s ? { create: false, key: s.key, name: s.name, cron: s.cron, tz: s.tz, body: s.body || '', overlap: s.overlap, lane: laneOf(s), model: s.model || '', repo: s.repo || '' }
+    : { create: true, key: '', name: '', cron: '0 8 * * *', tz: tzLocal(), body: '', overlap: 'skip', lane: 'schedule', model: '', repo: '' };
   confirmRm = null;
   renderSchedules();
 }
@@ -461,6 +465,13 @@ function form(f) {
     ov.append(b);
   }
   row(t('Overlap'), ov);
+  const ln = el('div', 'sc-presets');
+  for (const [v, l] of LANES) {
+    const b = el('button', 'btn' + (f.lane === v ? ' on' : ''), l); b.type = 'button';
+    b.addEventListener('click', () => { f.lane = v; ln.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+    ln.append(b);
+  }
+  row(t('Lane'), ln, t('On time: runs start at once, outside the daemon\'s slots and daily cap; they wait only when no Claude account has quota'));
   row(t('Repo'), inp('repo', '~/workspace/…'), t('Optional: runs then work in a fresh worktree of it'));
   const bar = el('div', 'sc-form-bar');
   const save = el('button', 'btn primary', f.create ? t('Create schedule') : t('Save')); save.type = 'submit';
