@@ -2248,7 +2248,7 @@ def previous_session(c, t, cwd):
     Walks back over earlier claims, newest first: an attempt's session is the one that wrote events for it, else the
     one its spawn recorded (the --session-id it was started with, or the session it resumed: a run cut off before
     it wrote anything still has one), else the
-    attempt before (one that died within seconds, before its session wrote anything). Stops at an attempt that
+    attempt before (one that died within seconds, before its session wrote anything, or ran on another harness). Stops at an attempt that
     finished the ticket. The transcript must still exist for this worktree. Returns (session_id, why it stopped) or
     (None, None)."""
     claims = c.execute("SELECT id, actor FROM events WHERE ticket=? AND kind='claim' ORDER BY id DESC LIMIT ?",
@@ -2265,14 +2265,14 @@ def previous_session(c, t, cwd):
         why = why or (states[0] if states else "interrupted")   # the latest interruption is what the session is told
         if (prev["actor"] or "").startswith("cc:"):
             continue   # an interactive session: never resume it headlessly (the user may have it open)
+        sp = c.execute("SELECT data FROM events WHERE ticket=? AND kind='spawn' AND id>? AND id<? ORDER BY id DESC LIMIT 1",
+                       (t["key"], prev["id"], nxt["id"])).fetchone()
+        d = json.loads(sp["data"] or "{}") if sp else {}
+        if d.get("harness") not in (None, "claude"):
+            continue   # a codex (or other harness) attempt has no Claude session: look at the attempt before it
         r = c.execute("SELECT session_id FROM events WHERE ticket=? AND actor=? AND session_id IS NOT NULL AND id>? AND id<? "
                       "ORDER BY id DESC LIMIT 1", (t["key"], prev["actor"], prev["id"], nxt["id"])).fetchone()
-        sid = r["session_id"] if r else None
-        if not sid:
-            sp = c.execute("SELECT data FROM events WHERE ticket=? AND kind='spawn' AND id>? AND id<? ORDER BY id DESC LIMIT 1",
-                           (t["key"], prev["id"], nxt["id"])).fetchone()
-            d = json.loads(sp["data"] or "{}") if sp else {}
-            sid = d.get("session") or d.get("resumed")
+        sid = (r["session_id"] if r else None) or d.get("session") or d.get("resumed")
         if sid and transcript_exists(c, cwd, sid):
             return sid, why
     return None, None
