@@ -173,6 +173,7 @@ def connect():
     moves.migrate(c)
     bots.migrate(c)
     goalcheck.migrate(c)
+    accounts.migrate(c)
     if c.execute("SELECT 1 FROM projects WHERE status='active' LIMIT 1").fetchone():
         try:
             c.execute("UPDATE projects SET status='executing' WHERE status='active'")
@@ -688,8 +689,11 @@ def quota_until(c, project=None):
     if project:
         pq = setting(c, "quota_until", project) or ""
         q = max(q, pq)
-    if not (project and setting(c, "harness", project) != "claude"):
+    h = setting(c, "harness", project) if project else "claude"
+    if h == "claude":
         q = max(q, accounts.limited_until(c, project) or "")   # every account this project may use is at its limit
+    else:
+        q = max(q, accounts.provider_limited_until(c, h) or "")   # codex/pi at its leave-free level or its plan limit
     return q if q and q > now() else None
 
 def detect_quota(text):
@@ -1245,6 +1249,11 @@ def cmd_set(a):
                 mk = k[5:] if k.startswith("meta.") else k
                 if mk == "harness" and v and v not in ("claude", "codex", "pi"):
                     die("harness must be claude, codex or pi")
+                if mk == "harness" and v and v != "claude":
+                    if not accounts.in_workforce(c, v):
+                        die(f"{v} is not in the workforce: turn it on in chito → Providers (bl provider workforce {v} on)")
+                    accounts.log_use(c, v, "assigned", t["key"], f"ticket set to {v}")
+                    event(c, "provider", t["key"], body=f"{t['key']} will run on {v}")
                 if v == "": meta.pop(mk, None)
                 else:
                     try: meta[mk] = json.loads(v)
@@ -1272,6 +1281,11 @@ def cmd_config(a):
         for key, value in pairs:
             if key == "harness" and value is not None and value not in ("claude", "codex", "pi"):
                 die("harness must be claude, codex or pi")
+            if key == "harness" and value and value != "claude":
+                if not accounts.in_workforce(c, value):
+                    die(f"{value} is not in the workforce: turn it on in chito → Providers (bl provider workforce {value} on)")
+                accounts.log_use(c, value, "assigned", scope, f"{scope} set to {value}")
+                event(c, "provider", project=scope.split(":", 1)[1] if scope.startswith("project:") else None, body=f"{scope} will run on {value}")
             if value is None:
                 c.execute("DELETE FROM settings WHERE scope=? AND key=?", (scope, key))
             else:
@@ -2231,6 +2245,8 @@ def spawn_worker(c, t, ag, actor):
         scopes = [f"label:{x}" for x in json.loads(t["labels"])] + [f"project:{t['project']}", "global"]
         custom = next((r for scope in scopes if (r := c.execute(
             "SELECT value FROM settings WHERE scope=? AND key='worker_cmd'", (scope,)).fetchone())), None)
+        if harness != "claude" and not accounts.in_workforce(c, harness):
+            raise ValueError(f"{harness} is not in the workforce (chito → Providers, or bl provider workforce {harness} on)")
         acct = accounts.apply(c, t["project"], env) if harness == "claude" else None
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
         if sid:
@@ -2247,6 +2263,7 @@ def spawn_worker(c, t, ag, actor):
             release_ticket(c, ticket(c, t["key"]), f"worker could not start: {e}", count_failure=True, actor=actor)
         return None
     with tx(c):
+        accounts.log_use(c, f"claude:{acct}" if acct else harness, "workforce", t["key"], f"worker, model {model or 'default'}", actor=ag)
         event(c, "spawn", t["key"], body=f"{harness} worker {'resumed session ' + sid[:8] if sid else 'started'} in {cwd} (model {model or 'default'}"
                    f"{', account ' + acct if acct and accounts.multi(c) else ''})",
               actor=ag, data={"cwd": cwd, "log": lf.name, "pid": pr.pid, "model": model, "harness": harness, "resumed": sid, "account": acct})
@@ -3253,6 +3270,7 @@ def auto_projects(c, children, orchs, me, probe_active=None):
             with tx(c):
                 if claude_only:
                     c.execute("UPDATE projects SET owner=?, owner_heartbeat=? WHERE key=?", (ag, now(), p["key"]))
+                    accounts.log_use(c, f"claude:{env.get('BL_ORCH_ACCOUNT')}", "workforce", p["key"], "orchestrator", actor=ag)
                 event(c, "run", project=p["key"], body=(f"daemon adopted the stalled project: " if adopting else "") +
                       f"{'Claude session' if claude_only else 'bl run'} orchestrator started for {len(rd)} ready tickets", actor=ag,
                       data={"pid": pr.pid, "log": lf.name, "cwd": cwd, "adopted": adopting, "kind": "claude" if claude_only else "bl-run"})

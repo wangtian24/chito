@@ -85,17 +85,16 @@ function card(a) {
   tags.append(el('span', 'pv-tag', a.n === 1 ? t('Used first') : t('Used after {name}', { name: data.accounts[a.n - 2].name })));
   if (a.next) tags.append(el('span', 'pv-tag next', t('Runs next')));
   if (a.is_default) tags.append(el('span', 'pv-tag', t('Default')));
-  if (a.limited_until) tags.append(el('span', 'pv-tag warn', t('Limited until {when}', { when: when(a.limited_until) })));
+  if (a.limited_until) tags.append(el('span', 'pv-tag warn', t('Limited until {when}', { when: untilText(a.limited_until) })));
   if (a.duplicate_of) tags.append(el('span', 'pv-tag warn', t('Same login as {name}', { name: a.duplicate_of })));
   if (a.loggedIn === false) tags.append(el('span', 'pv-tag warn', t('Not signed in: bl account login {name}', { name: a.name })));
   head.append(title, tags);
   c.append(head);
 
   const usage = el('div', 'pv-usage');
-  const ws = Object.entries(a.windows || {});
-  if (ws.length) ws.forEach(([k, w]) => usage.append(meter(w, k, a.stop_at || 100)));
-  else usage.append(el('p', 'pv-muted', a.usage_error || t('No usage yet; press Refresh')));
-  if (a.via && ws.length) usage.append(el('p', 'pv-muted', t('Numbers from {name}: same login, its token is the readable one', { name: a.via })));
+  const has = usageRows(usage, a.windows, a.stop_at || 100);
+  if (!has) usage.append(el('p', 'pv-muted', a.usage_error || t('No usage yet; press Refresh')));
+  if (a.via && has) usage.append(el('p', 'pv-muted', t('Numbers from {name}: same login, its token is the readable one', { name: a.via })));
   c.append(usage);
 
   const dl = el('dl', 'pv-facts');
@@ -119,12 +118,8 @@ function card(a) {
   }
   c.append(dl);
 
-  const use = el('div', 'pv-use');
-  use.append(el('span', null, t('bl uses it up to')));
-  const levels = ['100', '90', '80', '70', '50'];
-  use.append(seg(String(a.stop_at || 100), levels, Object.fromEntries(levels.map(v => [v, `${v}%`])), v => action('account-stop-at', a.name, v)));
-  use.title = t('Work stops going to this account once any usage window reaches this; the rest is left for you');
-  c.append(use);
+  c.append(controls(`claude:${a.name}`, a, v => action('account-stop-at', a.name, v)));
+  c.append(usesList(a.uses, a.uses_day));
 
   const acts = el('div', 'pv-actions');
   if (a.n > 1) {
@@ -145,6 +140,97 @@ function card(a) {
   }
   if (acts.childNodes.length) c.append(acts);
   return c;
+}
+
+// "bl uses it up to": 50–100% in steps of 5; the rest of every usage window is left for you. And whether bl may give
+// it ticket work at all (the workforce); out of the workforce it still works by hand and for reviews, and is logged.
+function controls(provider, x, onStop) {
+  const box = el('div', 'pv-use');
+  const wrap = el('label', 'bl-sel'); wrap.append(el('span', null, t('bl uses it up to')));
+  const sel = el('select'); sel.setAttribute('aria-label', t('bl uses it up to'));
+  for (let v = 100; v >= 50; v -= 5) {
+    const o = el('option', null, v === 100 ? t('100% (all of it)') : t('{n}% ({left}% left for you)', { n: v, left: 100 - v }));
+    o.value = String(v); sel.append(o);
+  }
+  sel.value = String(x.stop_at || 100); sel.disabled = busy;
+  sel.title = t('Work stops going to it once any usage window reaches this; the rest is left for you');
+  sel.addEventListener('change', () => onStop(sel.value));
+  wrap.append(sel);
+  const wf = el('div', 'pv-wf');
+  wf.append(el('span', null, t('Runs tickets')),
+    seg(String(x.workforce !== false), ['true', 'false'], { true: t('Yes'), false: t('No') },
+      v => action('provider-workforce', provider, v === 'true' ? 'on' : 'off')));
+  wf.title = t('No: bl never gives it ticket work; you can still use it by hand and for reviews, and every use is listed here');
+  box.append(wrap, wf);
+  return box;
+}
+
+// Recent uses (provider_uses): worker and orchestrator runs, reviews, projects or tickets switched to it.
+const PURPOSE = { workforce: () => t('ran'), review: () => t('review'), assigned: () => t('assigned') };
+function usesList(uses, day) {
+  const box = el('details', 'pv-uses');
+  const sum = el('summary', null, uses?.length ? tp(day || 0, '{n} use in the last 24 hours', '{n} uses in the last 24 hours') : t('No uses recorded yet'));
+  box.append(sum);
+  for (const u of uses || []) {
+    const r = el('div', 'pv-use-row');
+    const who = u.who || '';
+    const w = /^[A-Z][A-Z0-9-]*-\d+$/.test(who) ? Object.assign(el('a', null, who), { href: `/projects/${encodeURIComponent(who.replace(/-\d+$/, ''))}/${encodeURIComponent(who)}` })
+      : /^[0-9a-f-]{36}$/i.test(who) ? Object.assign(el('a', null, who.slice(0, 8)), { href: `/s/${who}` }) : el('span', null, who);
+    r.append(el('span', 'pv-use-at', ago(u.at)), el('b', null, PURPOSE[u.purpose]?.() || u.purpose), w, el('span', 'pv-muted', u.detail || ''));
+    box.append(r);
+  }
+  return box;
+}
+
+// The 5-hour and weekly rows always, in that order, so cards line up; a plan without one says so in its place.
+function usageRows(box, windows, stopAt) {
+  const ws = windows || {};
+  if (!Object.keys(ws).length) return false;
+  if (ws.five_hour) box.append(meter(ws.five_hour, 'five_hour', stopAt));
+  else box.append(el('div', 'pv-meter pv-none', t('No 5-hour limit')));
+  if (ws.seven_day) box.append(meter(ws.seven_day, 'seven_day', stopAt));
+  else box.append(el('div', 'pv-meter pv-none', t('No weekly limit')));
+  for (const [k, w] of Object.entries(ws)) if (k !== 'five_hour' && k !== 'seven_day') box.append(meter(w, k, stopAt));
+  return true;
+}
+const untilText = iso => `${when(iso)} (${inTime(iso)})`;
+
+function codexCard(x) {
+  const c = el('article', 'pv-card');
+  const head = el('div', 'pv-head');
+  const title = el('div', 'pv-title');
+  title.append(el('h2', null, x.email || x.login || t('ChatGPT sign-in')), el('span', 'pv-email', x.at ? (x.loggedIn === false ? t('not signed in') : '') : t('not checked yet')));
+  const tags = el('div', 'pv-tags');
+  tags.append(el('span', 'pv-tag', x.workforce === false ? t('Reviews and hand use only') : t('In the workforce')));
+  if (x.limited_until) tags.append(el('span', 'pv-tag warn', t('Ticket work waits until {when}', { when: untilText(x.limited_until) })));
+  for (const [m, v] of Object.entries(x.models || {})) if (v.available === false) tags.append(el('span', 'pv-tag warn', t('{model} unavailable until {when}', { model: m, when: untilText(v.available_at) })));
+  if (x.installed === false) tags.append(el('span', 'pv-tag warn', t('codex is not installed')));
+  head.append(title, tags);
+  c.append(head);
+  const usage = el('div', 'pv-usage');
+  if (!usageRows(usage, x.windows, x.stop_at || 100)) usage.append(el('p', 'pv-muted', x.error || t('No usage yet; press Refresh')));
+  c.append(usage);
+  const dl = el('dl', 'pv-facts');
+  fact(dl, t('Plan'), x.plan);
+  fact(dl, t('Sign-in'), [x.login, x.auth_mode].filter(Boolean).join(' · '));
+  fact(dl, t('Config dir'), x.home, true);
+  if (x.projects?.length) {
+    const box = el('span', 'pv-projects');
+    for (const k of x.projects) { const l = el('a', null, k); l.href = `/projects/${encodeURIComponent(k)}`; box.append(l); }
+    fact(dl, t('Projects set to it'), box);
+  }
+  c.append(dl);
+  c.append(controls('codex', x, v => action('provider-stop-at', 'codex', v)));
+  c.append(usesList(x.uses, x.uses_day));
+  return c;
+}
+
+function providerHead(name, logo) {
+  const h = el('div', 'pv-prov');
+  const img = el('img'); img.src = `/logo/${logo}.png`; img.alt = ''; img.width = 28; img.height = 28;
+  img.addEventListener('error', () => img.remove());
+  h.append(img, el('h2', null, name));
+  return h;
 }
 
 function seg(cur, values, labels, onPick) {
@@ -180,9 +266,16 @@ export function renderProviders() {
   if (error) box.append(el('div', 'wo-err', error));
   if (!data) { box.append(el('p', 'pv-muted', t('Loading…'))); return; }
 
+  box.append(providerHead('Claude Code', 'claude'));
   const grid = el('div', 'pv-grid');
   accts.forEach(a => grid.append(card(a)));
   box.append(grid);
+  if (data.codex) {
+    box.append(providerHead('Codex', 'codex'));
+    const g2 = el('div', 'pv-grid');
+    g2.append(codexCard(data.codex));
+    box.append(g2);
+  }
 
   const opts = el('section', 'pv-opts');
   opts.append(el('h3', null, t('Which account runs work')));

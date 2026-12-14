@@ -64,7 +64,11 @@ function blArgs(b) {
       const names = String(value ?? '').split(',').filter(n => /^[A-Za-z0-9_-]{1,30}$/.test(n));
       return names.length && ['account', 'order', ...names];
     }
-    case 'account-stop-at': return k && ['100', '90', '80', '70', '50'].includes(String(value)) && ['account', 'stop-at', k, String(value)];
+    case 'account-stop-at': case 'provider-stop-at': {   // 50..100 in steps of 5: how full bl may run it
+      const v = Number(value);
+      return k && Number.isInteger(v) && v >= 50 && v <= 100 && v % 5 === 0 && [action === 'account-stop-at' ? 'account' : 'provider', 'stop-at', k, String(v)];
+    }
+    case 'provider-workforce': return k && ['on', 'off'].includes(String(value)) && ['provider', 'workforce', k, String(value)];
     case 'account-clear': return (key == null || KEY_RE.test(String(key))) && ['account', 'clear', ...(key ? [String(key)] : [])];
     case 'project-name': {
       const v = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -638,6 +642,23 @@ const server = http.createServer(async (req, res) => {
       try { saveWorkOrders(body || {}); return send(res, 200, { ok: true, ...workOrdersStatus() }); } catch (e) { return send(res, 400, { error: e.message }); }
     }
     // Providers (public/providers.js): Claude accounts with usage; ?refresh=1 asks Anthropic now (bl account usage).
+    // Provider logos: the icon of the provider's app installed on this Mac, converted once (sips) into chito's cache.
+    // Nothing is bundled in the repo; without the app the page shows no picture.
+    const lg = p.match(/^\/logo\/(claude|codex)\.png$/);
+    if (lg && req.method === 'GET') {
+      const app = { claude: 'Claude', codex: 'Codex' }[lg[1]];
+      const out = path.join(HOME, '.cache', 'chito', 'logos', `${lg[1]}.png`);
+      try {
+        if (!fs.existsSync(out)) {
+          const icns = `/Applications/${app}.app/Contents/Resources/electron.icns`;
+          if (!fs.existsSync(icns)) return send(res, 404, { error: 'no app icon' });
+          fs.mkdirSync(path.dirname(out), { recursive: true });
+          await new Promise((ok, bad) => execFile('sips', ['-s', 'format', 'png', '-Z', '96', icns, '--out', out], { timeout: 15000 }, e => e ? bad(e) : ok()));
+        }
+        res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' });
+        return res.end(fs.readFileSync(out));
+      } catch (e) { return send(res, 404, { error: e.message }); }
+    }
     if (p === '/api/providers' && req.method === 'GET') {
       try {
         const live = url.searchParams.get('refresh') === '1';
