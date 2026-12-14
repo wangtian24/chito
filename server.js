@@ -60,6 +60,11 @@ function blArgs(b) {
       if (!k || !m) return null;
       return m[1] === 'auto' ? ['account', 'use', k, 'auto'] : ['account', 'use', k, m[1], m[2] ? '--no-fallback' : '--fallback'];
     }
+    case 'account-order': {   // value: names in the order Auto uses them, comma-separated
+      const names = String(value ?? '').split(',').filter(n => /^[A-Za-z0-9_-]{1,30}$/.test(n));
+      return names.length && ['account', 'order', ...names];
+    }
+    case 'account-stop-at': return k && ['100', '90', '80', '70', '50'].includes(String(value)) && ['account', 'stop-at', k, String(value)];
     case 'account-clear': return (key == null || KEY_RE.test(String(key))) && ['account', 'clear', ...(key ? [String(key)] : [])];
     case 'project-name': {
       const v = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
