@@ -72,7 +72,7 @@ DEFAULTS = {
     "prompt_memo_clip": 500,       # characters per note in a worker prompt
     # Worker harness profile (MC-COST-LAB-9): "lean" hides the built-in tools and skills daemon workers never used in
     # 1,298 sessions (LEAN_TOOLS_OFF, LEAN_SKILLS_OFF, LEAN_MCP_OFF): ~8-10k fewer tokens in every turn's prefix. Claude harness only;
-    # resumes get the same flags. Pilot per label: bl config label:lean worker_profile lean.
+    # resumes get the same flags; a custom worker_cmd ignores it. Pilot per label: bl config label:lean worker_profile lean.
     "worker_profile": "full",      # full | lean
     "worker_cmd": (
         'claude -p "$(bl prompt $BL_TICKET)" --model "$BL_MODEL" '
