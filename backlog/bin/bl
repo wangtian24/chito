@@ -780,7 +780,9 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
         reap(c)
         if not force and quota_until(c, project):
             return None, f"paused for usage limit until {quota_until(c, project)}"
-        near = None if force or (project and setting(c, "harness", project) != "claude") else accounts.near_limit(c, project)
+        # interactive claims (mode session) are the human's call; the daemon and orchestrators hold
+        near = (None if force or mode == "session" or (project and setting(c, "harness", project) != "claude")
+                else accounts.near_limit(c, project))
         if near:   # CHITO-34: a run started this close to the limit would most likely be cut off by it
             return None, f"usage near its limit ({near}); no new claims until it drops or resets"
         if not force and mode == "daemon":
@@ -2227,12 +2229,16 @@ def previous_session(c, t, cwd):
                        (t["key"], LOST_CLAIMS + 1)).fetchall()
     why = None
     for prev, nxt in zip(claims[1:], claims):
-        state = c.execute("SELECT body FROM events WHERE ticket=? AND kind='state' AND id>? AND id<? ORDER BY id DESC LIMIT 1",
-                          (t["key"], prev["id"], nxt["id"])).fetchone()
-        body = state["body"] if state else "interrupted"
-        if "→ done" in body or "→ canceled" in body:
-            return None, None
-        why = why or body   # the latest interruption is what the resumed session is told about
+        states = [r["body"] for r in c.execute("SELECT body FROM events WHERE ticket=? AND kind='state' AND id>? AND id<? "
+                                               "ORDER BY id DESC", (t["key"], prev["id"], nxt["id"]))]
+        for b in states:   # newest first: a finish not followed by a restart (a goal-check nudge is one) ends the search
+            if "→ in_progress" in b:
+                break
+            if "→ done" in b or "→ canceled" in b:
+                return None, None   # that attempt finished the ticket; a reopen after it starts fresh
+        why = why or (states[0] if states else "interrupted")   # the latest interruption is what the session is told
+        if (prev["actor"] or "").startswith("cc:"):
+            continue   # an interactive session: never resume it headlessly (the user may have it open)
         r = c.execute("SELECT session_id FROM events WHERE ticket=? AND actor=? AND session_id IS NOT NULL AND id>? AND id<? "
                       "ORDER BY id DESC LIMIT 1", (t["key"], prev["actor"], prev["id"], nxt["id"])).fetchone()
         sid = r["session_id"] if r else None
@@ -2241,8 +2247,8 @@ def previous_session(c, t, cwd):
                            (t["key"], prev["id"], nxt["id"])).fetchone()
             d = json.loads(sp["data"] or "{}") if sp else {}
             sid = d.get("session") or d.get("resumed")
-        if sid:
-            return (sid, why) if transcript_exists(c, cwd, sid) else (None, None)
+        if sid and transcript_exists(c, cwd, sid):
+            return sid, why
     return None, None
 
 def earlier_work(c, t, cwd):
@@ -2253,12 +2259,12 @@ def earlier_work(c, t, cwd):
         return []
     def git(*args):
         try:
-            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=10)
             return r.stdout.strip() if r.returncode == 0 else ""
         except Exception:
             return ""
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    base = "origin/main" if git("rev-parse", "--verify", "-q", "origin/main") else ""
+    base = next((b for b in ("origin/HEAD", "origin/main", "origin/master") if git("rev-parse", "--verify", "-q", b)), "")
     commits = git("log", "--oneline", "-15", f"{base}..HEAD") if base else ""
     dirty = git("status", "--short")
     L = ["## Earlier attempts on this ticket (their session could not be resumed)",

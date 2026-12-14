@@ -145,6 +145,50 @@ class LostRunsTest(unittest.TestCase):
                        (json.dumps([{"name": "main", "dir": ""}, {"name": "alt", "dir": str(alt)}]),))
         self.assertEqual(self.bl["previous_session"](self.c, self.t(), str(self.wt))[0], "sess-c")
 
+    def test_finished_reopened_interactive_and_missing_transcripts(self):
+        bl, c = self.bl, self.c
+        ins = "INSERT INTO events(ticket,project,kind,actor,body,data,at,session_id) VALUES('A-1','A',?,?,?,?,'t',?)"
+        self.transcript("old"); self.transcript("nudge"); self.transcript("mine")
+        # a worker finished the ticket, a human reopened it: start fresh, don't resume the finished session
+        c.execute(ins, ("claim", "daemon:1:1", "claimed", "{}", None))
+        c.execute(ins, ("comment", "daemon:1:1", "x", "{}", "old"))
+        c.execute(ins, ("state", "daemon:1:1", "in_progress → done: merged", "{}", None))
+        c.execute(ins, ("state", "user:me", "done → todo: not right", "{}", None))
+        c.execute(ins, ("claim", "daemon:1:2", "claimed", "{}", None))
+        self.assertEqual(bl["previous_session"](c, self.t(), str(self.wt)), (None, None))
+        # a goal-check nudge (done → in_progress, no claim) cut off by a usage limit: resume the nudged session
+        c.execute(ins, ("state", "daemon:1:2", "in_progress → done: ok", "{}", None))
+        c.execute(ins, ("state", "goal", "done → in_progress: goal check nudge", "{}", None))
+        c.execute(ins, ("spawn", "daemon:1:2", "resumed", json.dumps({"resumed": "nudge"}), None))
+        c.execute(ins, ("state", "daemon:1", "in_progress → todo: usage limit; retry after x", "{}", None))
+        c.execute(ins, ("claim", "daemon:1:3", "claimed", "{}", None))
+        self.assertEqual(bl["previous_session"](c, self.t(), str(self.wt))[0], "nudge")
+        # an interactive session's attempt is never resumed headlessly; a run whose transcript never got
+        # written is skipped for the attempt before it
+        c.execute(ins, ("comment", "daemon:1:3", "x", "{}", "mine"))
+        c.execute(ins, ("state", "daemon:1", "in_progress → todo: worker exited (1) without reporting", "{}", None))
+        c.execute(ins, ("claim", "cc:abcd", "claimed", "{}", None))
+        c.execute(ins, ("comment", "cc:abcd", "x", "{}", "human-session"))
+        self.transcript("human-session")
+        c.execute(ins, ("state", "cc:abcd", "in_progress → todo: released", "{}", None))
+        c.execute(ins, ("claim", "daemon:1:4", "claimed", "{}", None))
+        c.execute(ins, ("spawn", "daemon:1:4", "started", json.dumps({"session": "never-written"}), None))
+        c.execute(ins, ("state", "daemon:1", "in_progress → todo: usage limit; retry after y", "{}", None))
+        c.execute(ins, ("claim", "daemon:1:5", "claimed", "{}", None))
+        sid, why = bl["previous_session"](c, self.t(), str(self.wt))
+        self.assertEqual(sid, "mine")
+        self.assertIn("retry after y", why)
+
+    def test_interactive_claims_ignore_the_near_limit_gate(self):
+        c, bl = self.c, self.bl
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        c.execute("INSERT OR REPLACE INTO settings VALUES('global','account_usage',?)",
+                  (json.dumps({"main": {"at": now, "windows": {"five_hour": {"label": "5-hour", "pct": 99}}}}),))
+        self.assertIsNotNone(bl["accounts"].near_limit(c, "A"))
+        c.execute("UPDATE projects SET executor='session' WHERE key='A'")
+        t, why = bl["claim"](c, "A", "A-1", agent="cc:me")
+        self.assertIsNotNone(t, why)
+
     # ---- no session to resume: the fresh worker gets the branch state
     def test_fresh_start_gets_branch_state(self):
         g = lambda *a: subprocess.run(["git", *a], cwd=self.wt, check=True, capture_output=True)
