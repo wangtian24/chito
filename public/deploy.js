@@ -8,6 +8,8 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 
 let ctx = {};
 let data = null, error = null, loading = null, timer = null, showOlder = false, armed = null, armedAt = 0, armedFull = false;
+let repos = [], hasDeploy = false;   // commit tabs ({ repo, commits | error }); whether the Mapcouch tab exists
+const expanded = new Set();   // repos showing all their commits
 const OLDER_RELEASES = 4;   // releases shown below Live before "Show older"
 
 export function initDeploy(c) { ctx = c; load(); setInterval(() => { if (!document.hidden && !timer) load(); }, 5 * 60000); }
@@ -24,11 +26,14 @@ async function load(refresh = false) {
   try {
     const r = await fetch('/api/deploy' + (refresh ? '?refresh=1' : ''));
     const d = await r.json();
-    if (d.error) { error = d.error; data = null; } else { error = null; data = d; }
+    if (d.deploy?.error) { error = d.deploy.error; data = null; } else { error = null; data = d.deploy; }
+    repos = d.repos || []; hasDeploy = !!d.deploy;
   } catch (e) { error = e.message; }
   loading = null; done();
   const n = $('#dp-count');
   if (n) n.textContent = data?.waiting ? String(data.waiting) : '';
+  const nav = document.querySelector('.view-tab[data-view="deploy"] [data-i18n]');
+  if (nav && !hasDeploy && repos.length) nav.textContent = t('Commits');
   if (!$('#deploy').hidden) { renderDeploy(); if (timer) startDeployPolling(); }
 }
 
@@ -124,6 +129,15 @@ function pauseButton() {
   return b;
 }
 
+function refreshButton() {
+  const rf = el('button', 'btn');
+  rf.title = t('Fetch main and the release tags again');
+  rf.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3.9M4 5v4h4M4 13a8 8 0 0 0 14.9 3.9M20 19v-4h-4"/></svg>';
+  rf.append(el('span', null, t('Refresh')));
+  rf.addEventListener('click', async () => { rf.disabled = true; await load(true); ctx.toast(t('Up to date')); });
+  return rf;
+}
+
 function head() {
   const h = el('div', 'board-head');
   const left = el('div');
@@ -136,12 +150,7 @@ function head() {
       : t('deploys when you press Deploy'));
   left.append(p);
   const right = el('div', 'bl-head-right');
-  const rf = el('button', 'btn');
-  rf.title = t('Fetch main and the release tags again');
-  rf.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3.9M4 5v4h4M4 13a8 8 0 0 0 14.9 3.9M20 19v-4h-4"/></svg>';
-  rf.append(el('span', null, t('Refresh')));
-  rf.addEventListener('click', async () => { rf.disabled = true; await load(true); ctx.toast(t('Up to date')); });
-  right.append(rf);
+  right.append(refreshButton());
   if (data.auto?.enabled) right.append(pauseButton());
   right.append(deployButton(true), deployButton());
   h.append(left, right);
@@ -252,7 +261,7 @@ function ticketChip(tk) {
   return a;
 }
 
-function commitRow(c, zone, marks) {
+function commitRow(c, zone, marks, { base = ghBase(), author = false } = {}) {
   const li = el('li', `dp-commit ${zone}`);
   li.append(el('span', 'dp-dot', null));
   const body = el('div', 'dp-body');
@@ -261,8 +270,9 @@ function commitRow(c, zone, marks) {
   top.append(el('span', 'dp-title', c.title || c.subject));
   body.append(top);
   const meta = el('div', 'dp-meta');
-  meta.append(ext(`${ghBase()}/commit/${c.sha}`, short(c.sha), 'dp-sha num'));
-  if (c.pr) meta.append(ext(`${ghBase()}/pull/${c.pr}`, `#${c.pr}`, 'dp-pr num'));
+  meta.append(ext(`${base}/commit/${c.sha}`, short(c.sha), 'dp-sha num'));
+  if (c.pr) meta.append(ext(`${base}/pull/${c.pr}`, `#${c.pr}`, 'dp-pr num'));
+  if (author) meta.append(el('span', 'dp-when', c.author));
   for (const tk of c.tickets) meta.append(ticketChip(tk));
   const when = el('span', 'dp-when', pacificTime(c.at));
   when.title = pacificTime(c.at);
@@ -406,10 +416,56 @@ function chain() {
   return frag;
 }
 
+// Tabs: Mapcouch (the deploy page, where deploys are set up) and one per CHITO_COMMIT_REPOS repo (commits only).
+const DEPLOY_TAB = 'mapcouch';
+function tabKeys() { return [...(hasDeploy ? [DEPLOY_TAB] : []), ...repos.map(r => r.repo)]; }
+function currentTab() {
+  let saved = null; try { saved = localStorage.getItem('dpTab'); } catch {}
+  const keys = tabKeys();
+  return keys.includes(saved) ? saved : keys[0];
+}
+function tabBar(cur) {
+  const bar = el('div', 'tabs bl-tabs'); bar.setAttribute('role', 'tablist');
+  for (const k of tabKeys()) {
+    const b = el('button', 'tab', k === DEPLOY_TAB ? 'Mapcouch' : k.split('/').pop());
+    b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === cur));
+    b.addEventListener('click', () => { try { localStorage.setItem('dpTab', k); } catch {} renderDeploy(); });
+    bar.append(b);
+  }
+  return bar;
+}
+
+const FIRST = 10;
+function commitsTab(root, r) {
+  const base = `https://github.com/${r.repo}`;
+  const h = el('div', 'board-head');
+  const left = el('div');
+  const p = el('p'); p.append(ext(base, r.repo), ' · ', t("merges on main, newest first, from the local clone"));
+  left.append(el('h1', null, t('Commits')), p);
+  const right = el('div', 'bl-head-right');
+  right.append(refreshButton());
+  h.append(left, right);
+  root.append(h);
+  if (r.error) { root.append(el('div', 'board-status', r.error)); return; }
+  const all = expanded.has(r.repo);
+  const ol = el('ol', 'dp-chain');
+  (all ? r.commits : r.commits.slice(0, FIRST)).forEach((c, i) =>
+    ol.append(commitRow(c, 'is-shipped', i === 0 ? [pointer('ptr-head', 'HEAD', t('Newest merge on main'))] : [], { base, author: true })));
+  root.append(ol);
+  if (r.commits.length > FIRST) {
+    const more = el('button', 'btn dp-more', all ? t('Show fewer') : tp(r.commits.length - FIRST, 'Show {n} older merge', 'Show {n} older merges'));
+    more.addEventListener('click', () => { all ? expanded.delete(r.repo) : expanded.add(r.repo); renderDeploy(); });
+    root.append(more);
+  }
+}
+
 export function renderDeploy() {
   const root = $('#deploy-inner');
   if (!root) return;
   root.textContent = '';
+  const cur = currentTab();
+  if (tabKeys().length > 1) root.append(tabBar(cur));
+  if (cur && cur !== DEPLOY_TAB) { commitsTab(root, repos.find(r => r.repo === cur)); return; }
   if (error) {
     const h = el('div', 'board-head'); const d = el('div'); d.append(el('h1', null, t('Deployment'))); h.append(d);
     root.append(h, el('div', 'board-status', t('Could not read the Mapcouch repo: {err}', { err: error })));
