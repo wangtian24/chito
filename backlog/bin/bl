@@ -30,6 +30,7 @@ DEFAULTS = {
     "global_max_parallel": 6,   # tickets in flight across all projects and executors
     "daemon_enabled": True,
     "daemon_max_parallel": 6,   # daemon's share of the global cap
+    "daemon_express_max": 2,    # CHITO-36: express slots for `bl go --now` owner orders, outside every other cap and the quota pause; 0 = off
     "daemon_max_runs_per_day": 60,
     "orphan_policy": "adopt",   # adopt: a DSO session resumes stalled SO projects | daemon: run them as a queue | wait
     "adopt_after_minutes": 10,  # an SO project with ready tickets, no live owner and no activity this long gets adopted
@@ -324,6 +325,18 @@ ORDER BY t.priority, t.id
 
 EXEC = "coalesce(json_extract(t.meta,'$.executor'), p.executor, 'session')"
 GO = "coalesce(json_extract(t.meta,'$.go'), 0) IN (1, 'true', '1')"
+NOW = "coalesce(json_extract(t.meta,'$.now'), 0) IN (1, 'true', '1')"
+# CHITO-36: a worker in an express slot is a ticket whose meta.express_agent is the agent holding it now
+EXPRESS_RUN = "(t.state='in_progress' AND coalesce(t.claimed_by='' || json_extract(t.meta,'$.express_agent'), 0))"
+
+def express_running(c):
+    """Tickets running in an express slot now (they count against no other cap)."""
+    return [r["key"] for r in c.execute(f"SELECT t.key FROM tickets t WHERE {EXPRESS_RUN}").fetchall()]
+
+def in_flight(c, daemon_only=False):
+    """In-progress tickets that count against the global (or daemon) cap: express runs don't."""
+    return c.execute(f"SELECT count(*) FROM tickets t WHERE t.state='in_progress' AND NOT ({EXPRESS_RUN})"
+                     + (" AND t.claimed_by LIKE 'daemon:%'" if daemon_only else "")).fetchone()[0]
 MODE_SQL = {
     None: "",
     "session": f"AND p.status='executing' AND {EXEC}!='daemon'",
@@ -800,10 +813,43 @@ def log_tail(lf_name, n=6000):
     except Exception:
         return ""
 
+def express_ready(c, agent=None):
+    """Owner orders marked `bl go --now` that are ready, whatever the project pause, caps or quota pause."""
+    return [t for t in ready(c, None, agent, None, "daemon", include_paused=True) if json.loads(t["meta"] or "{}").get("now")]
+
+def claim_express(c, key, agent, lease=None):
+    """Claim a `go --now` ticket into an express slot (inside claim's transaction). Skips daemon_max_parallel,
+    global_max_parallel, the project cap, the daily limit and quota_until; needs only a free express slot, the daemon
+    on, and one Claude account with quota left (any account: an express run falls back even where the project doesn't)."""
+    emax = setting(c, "daemon_express_max") or 0
+    if not emax:
+        return None, "express lane off (daemon_express_max 0)"
+    if not setting(c, "daemon_enabled"):
+        return None, "daemon paused"
+    if len(express_running(c)) >= emax:
+        return None, f"express slots full ({emax})"
+    rows = [t for t in express_ready(c, agent) if not key or t["key"] == key]
+    if not rows:
+        return None, "nothing ready"
+    t = rows[0]
+    if harness_for(c, t) == "claude" and not accounts.pick_any(c, t["project"]):
+        return None, "every Claude account is at its usage limit"
+    m = json.loads(t["meta"] or "{}"); m["express_agent"] = agent
+    mins = lease or setting(c, "lease_minutes", t["project"], json.loads(t["labels"]))
+    unpark(c, t["key"])
+    c.execute("UPDATE tickets SET state='in_progress', claimed_by=?, attempts=attempts+1, lease_until=?, meta=?, "
+              "started=coalesce(started, ?), updated=? WHERE key=? AND state='todo'",
+              (agent, later(mins), json.dumps(m), now(), now(), t["key"]))
+    event(c, "claim", t["key"], body=f"claimed by {agent} in an express slot (attempt {t['attempts'] + 1})", actor=agent,
+          data={"express": True})
+    return ticket(c, t["key"]), None
+
 def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="session"):
     agent = agent or agent_id()
     with tx(c):
         reap(c)
+        if mode == "express":   # CHITO-36: an owner order about chito/the backlog itself starts now
+            return claim_express(c, key, agent, lease)
         if not force and quota_until(c, project):
             return None, f"paused for usage limit until {quota_until(c, project)}"
         # interactive claims (mode session) are the human's call; the daemon and orchestrators hold
@@ -815,7 +861,7 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
             if not setting(c, "daemon_enabled"):
                 return None, "daemon paused"
             dmax = setting(c, "daemon_max_parallel")
-            if c.execute("SELECT count(*) FROM tickets WHERE state='in_progress' AND claimed_by LIKE 'daemon:%'").fetchone()[0] >= dmax:
+            if in_flight(c, daemon_only=True) >= dmax:
                 return None, f"daemon cap reached ({dmax})"
             today = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
             runs = c.execute("SELECT count(*) FROM events WHERE kind='claim' AND actor LIKE 'daemon:%' AND at>=?", (today,)).fetchone()[0]
@@ -823,7 +869,7 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
                 return None, f"daemon daily limit reached ({runs})"
         if not force:
             gmax = setting(c, "global_max_parallel")
-            if c.execute("SELECT count(*) FROM tickets WHERE state='in_progress'").fetchone()[0] >= gmax:
+            if in_flight(c) >= gmax:
                 return None, f"global cap reached ({gmax} in progress)"
             if project:
                 pmax = project_cap(c, project)
@@ -1251,14 +1297,18 @@ def cmd_go(a):
             t = ticket(c, k)
             m = json.loads(t["meta"] or "{}")
             if a.off:
-                m.pop("go", None)
+                m.pop("go", None); m.pop("now", None)
             else:
                 m["go"] = True
+                if getattr(a, "now", False):
+                    m["now"] = True
             c.execute("UPDATE tickets SET meta=?, updated=? WHERE key=?", (json.dumps(m), now(), t["key"]))
-            event(c, "go", t["key"], body="go flag removed" if a.off else "go: runs even while the project is paused")
+            event(c, "go", t["key"], body="go flag removed" if a.off else
+                  "go --now: starts at once in an express slot (outside the caps and the quota pause)" if m.get("now") else
+                  "go: runs even while the project is paused")
             p = project_row(c, t["project"])
             ex = m.get("executor") or p["executor"] or "session"
-            out.append({"key": t["key"], "go": not a.off, "state": t["state"], "project": t["project"], "project_status": p["status"],
+            out.append({"key": t["key"], "go": not a.off, "now": bool(m.get("now")), "state": t["state"], "project": t["project"], "project_status": p["status"],
                         "executor": ex, "blocked": bool(open_blockers(c, t["key"]))})
     if a.json:
         print(json.dumps(out)); return
@@ -1270,7 +1320,9 @@ def cmd_go(a):
                                  " (project paused: runs anyway)")
         if o["state"] in ("done", "canceled"):
             note += f" (it is {o['state']}: bl reopen it to run again)"
-        print(f"{o['key']} {'go' if o['go'] else 'no go'} [{o['state']}]{note}")
+        if o.get("now"):
+            note = " (express: the daemon starts it at once)" + (" once its blockers finish" if o["blocked"] else "")
+        print(f"{o['key']} {'go' if o['go'] else 'no go'}{' now' if o.get('now') else ''} [{o['state']}]{note}")
 
 def cmd_set(a):
     c = connect()
@@ -2098,6 +2150,7 @@ def daemon_info(c):
             "enabled": bool(setting(c, "daemon_enabled")), "quota_until": quota_until(c),
             "workers": c.execute("SELECT count(*) FROM tickets WHERE state='in_progress' AND claimed_by LIKE 'daemon:%'").fetchone()[0],
             "in_flight": c.execute("SELECT count(*) FROM tickets WHERE state='in_progress'").fetchone()[0],
+            "express": express_running(c), "express_max": setting(c, "daemon_express_max"),
             "runs_today": c.execute("SELECT count(*) FROM events WHERE kind='claim' AND actor LIKE 'daemon:%' AND at>=?", (today,)).fetchone()[0]}
 
 def cmd_log(a):
@@ -2325,7 +2378,7 @@ def resume_prompt(t, why):
             f"`bl area {p}` and `bl main` for what changed meanwhile (other merges, main health). Then carry on from where "
             f"you stopped (don't redo finished steps) and finish with exactly one of bl done, bl fail or bl release.")
 
-def spawn_worker(c, t, ag, actor):
+def spawn_worker(c, t, ag, actor, express=False):
     """Start worker_cmd for a claimed ticket. Returns (Popen, logfile) or None (ticket released)."""
     try:
         cwd = worktree_for(c, t)
@@ -2346,7 +2399,8 @@ def spawn_worker(c, t, ag, actor):
             "SELECT value FROM settings WHERE scope=? AND key='worker_cmd'", (scope,)).fetchone())), None)
         if harness != "claude" and not accounts.in_workforce(c, harness):
             raise ValueError(f"{harness} is not in the workforce (chito → Providers, or bl provider workforce {harness} on)")
-        acct = accounts.apply(c, t["project"], env) if harness == "claude" else None
+        acct = (accounts.apply(c, t["project"], env, name=accounts.pick_any(c, t["project"]) if express else None)
+                if harness == "claude" else None)
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
         earlier, new_sid = [], None
         if sid:
@@ -2575,9 +2629,13 @@ def cmd_daemon(a):
             print(json.dumps({**d, "in_progress": [dict(r) for r in rows]}, indent=1)); return
         print(f"daemon {'running pid ' + str(d['pid']) if d['alive'] else 'NOT running'}"
               f"{'' if d['enabled'] else ' · PAUSED'} · heartbeat {d['heartbeat']} · {d['workers']} workers · "
-              f"{d['runs_today']}/{setting(c, 'daemon_max_runs_per_day')} runs today · in flight {d['in_flight']}/{setting(c, 'global_max_parallel')}")
+              f"{d['runs_today']}/{setting(c, 'daemon_max_runs_per_day')} runs today · in flight {d['in_flight'] - len(d['express'])}/{setting(c, 'global_max_parallel')}"
+              f"{' + ' + str(len(d['express'])) + ' express' if d['express'] else ''}")
         for r in rows:
-            print(f"  {r['key']:20} {r['claimed_by'] or '(by hand, no claim)':34} since {r['started']}  {r['title'][:60]}")
+            x = " EXPRESS" if r["key"] in d["express"] else ""
+            print(f"  {r['key']:20} {r['claimed_by'] or '(by hand, no claim)':34} since {r['started']}{x}  {r['title'][:60]}")
+        if d["express_max"]:
+            print(f"express slots: {len(d['express'])}/{d['express_max']} (bl go KEY --now; outside every cap)")
         return
     if a.action in ("pause", "resume"):
         with tx(c):
@@ -2686,19 +2744,36 @@ def cmd_daemon(a):
                 with tx(c):
                     for sk, what in schedule_tick(c, me, checks=checks):
                         print(f"[{now()}] schedule {sk}: {what}", flush=True)
+            # CHITO-36: owner orders marked `bl go --now` start at once in an express slot, outside the caps and quota pause
+            while spawning(c, workers=True) and express_ready(c, me):
+                seq += 1
+                ag = f"{me}:{seq}"
+                t, why = claim(c, None, None, agent=ag, mode="express")
+                if not t:
+                    if why != last_why and why != "nothing ready":
+                        print(f"[{now()}] not starting express: {why}", flush=True); last_why = why
+                    break
+                last_why = None
+                got = spawn_worker(c, t, ag, me, express=True)
+                if got:
+                    children[t["key"]] = (got[0], ag, time.monotonic(), got[1])
+                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in an express slot, model {model_for(c, t)}, log {got[1].name}")
+            express_now = set(express_running(c))
             # fill slots, round-robin across projects: the project with the fewest of our workers goes first
             cap = setting(c, "daemon_max_parallel")
+            normal = sum(1 for k in children if k not in express_now)   # express runs don't take normal slots
             if probe is not None:
-                cap = len(children) + (0 if probe["key"] else 1)   # one canary at a time until the limit is known to be reset
+                cap = normal + (0 if probe["key"] else 1)   # one canary at a time until the limit is known to be reset
             held = goalcheck.pending(c) if probe is None else 0   # free slots go to pending goal-check nudges first
-            while spawning(c, workers=True) and len(children) + held < cap:
+            while spawning(c, workers=True) and normal + held < cap:
                 cands = ready(c, None, me, None, "daemon")
                 if not cands:
                     break
                 mine = {}
                 for k in children:
                     pk = ticket(c, k)["project"]; mine[pk] = mine.get(pk, 0) + 1
-                cands = sorted(cands, key=lambda t: (mine.get(t["project"], 0), t["priority"], t["id"]))
+                # the owner's direct orders (bl go) go before other work, then round-robin
+                cands = sorted(cands, key=lambda t: (not json.loads(t["meta"] or "{}").get("go"), mine.get(t["project"], 0), t["priority"], t["id"]))
                 seq += 1
                 ag = f"{me}:{seq}"
                 t, why = claim(c, cands[0]["project"], cands[0]["key"], agent=ag, mode="daemon")
@@ -2710,6 +2785,7 @@ def cmd_daemon(a):
                 got = spawn_worker(c, t, ag, me)
                 if got:
                     children[t["key"]] = (got[0], ag, time.monotonic(), got[1])
+                    normal += 1
                     if probe is not None and not probe["key"]:
                         probe.update(key=t["key"], t0=time.monotonic())
                     notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) model {model_for(c, t)}" +
@@ -4099,6 +4175,7 @@ def main():
 
     p = P("go", cmd_go, help="run these tickets now even though their project is paused (--off to undo)")
     p.add_argument("keys", nargs="+"); p.add_argument("--off", action="store_true")
+    p.add_argument("--now", action="store_true", help="express: start at once in an express slot, outside the caps and the quota pause (owner orders about chito/the backlog)")
 
     # convenience aliases for states
     for st, alias in (("reopen", "todo"), ("cancel", "canceled"), ("approve", "done")):
