@@ -78,6 +78,8 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
    - **Done when**: checks someone can verify
    - **Touches**: the files or areas involved
    - **Notes**: anything the worker needs to know
+
+   For MC-SKI during the A/B (MC-COST-LAB-24, from 2026-12-14 to the readout in MC-COST-LAB-25; other projects unchanged): one ticket = one PR of about 150–1,500 changed lines. Bundle related small fixes (each under ~150 lines, same area, filed together) into one ticket with a checklist in the body. Split only above ~2,500 lines, or when the parts are independent and you want them to run in parallel. Each ticket costs ~$3 fixed, so split siblings cost 1.5–2.2x the same work as one ticket (arti mc-cost-e3-ticket-size).
 3. Add edges only for real dependencies (`--after`). Use `--lock NAME` for things that must not run at the same time. Give a size hint with `--size`. Use `--model sonnet` only for genuinely simple, mechanical tickets.
 4. Anything only the user can do (deploys, spending money, signing in, decisions) gets `--assignee human`. The user reviews decisions, mocks, demos, directions and architecture choices: something major. They never review code, so never file a human ticket to review a PR or a diff. Every agent self-tests, resolves conflicts and merges its own PRs: the review policy is `self` globally (`bl config global review self`), and a project should only override it with a stated reason.
 4b. **Deploys: not after every ticket.** Tickets merge to main and stop there; the repo's own scheduled deploys ship merged work. A project may still deploy on demand when it wants something live sooner (a milestone, a preview for the user, an urgent fix): one deploy ticket at that point, not one per ticket.
