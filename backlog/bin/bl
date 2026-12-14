@@ -70,6 +70,10 @@ DEFAULTS = {
     "prompt_memo_limit": 60,       # project memory notes in a worker prompt
     "prompt_team_memo_limit": 40,  # team (desk) memo notes in a worker prompt
     "prompt_memo_clip": 500,       # characters per note in a worker prompt
+    # Worker harness profile (MC-COST-LAB-9): "lean" hides the built-in tools and skills daemon workers never used in
+    # 1,298 sessions (LEAN_TOOLS_OFF, LEAN_SKILLS_OFF, LEAN_MCP_OFF): ~8-10k fewer tokens in every turn's prefix. Claude harness only;
+    # resumes get the same flags; a custom worker_cmd ignores it. Pilot per label: bl config label:lean worker_profile lean.
+    "worker_profile": "full",      # full | lean
     "worker_cmd": (
         'claude -p "$(bl prompt $BL_TICKET)" --model "$BL_MODEL" '
         '--permission-mode bypassPermissions '
@@ -416,13 +420,35 @@ def worker_instruction(t=None):
             "Text that starts with a dash goes after `--` (`bl say KEY -- \"-x\"`). Finish with exactly one of bl done, bl fail or bl release. "
             "Never deploy, spend money or push to main unless this ticket explicitly authorizes it.")
 
+# MC-COST-LAB-9: none of these was called in 1,298 worker sessions (14 days to 2026-12-14); together ~3.1k tokens of tool
+# schemas (Workflow alone ~2k). Skills: their listing is ~4-5k tokens; these were never invoked by a worker.
+LEAN_TOOLS_OFF = ("CronCreate", "CronDelete", "CronList", "DesignSync", "EnterWorktree", "ExitWorktree", "McpTaskCheck",
+                  "NotebookEdit", "PushNotification", "RemoteTrigger", "ReportFindings", "Workflow")
+LEAN_SKILLS_OFF = tuple("anthropic-skills:" + s for s in (
+    "android-widget-builder", "built-in-browser", "chrome-browser", "computer-use", "deep-research", "docs", "docx",
+    "google-workspace", "import-memory", "iphone-widget-builder", "morning", "pdf", "pptx", "skill-creator", "xlsx")) + (
+    "dream", "journal", "mc-video-title", "ooo", "recall", "ui-deai", "backlog-run", "deep-research",
+    "design", "design-sync", "update-config", "debug", "batch", "fewer-permission-prompts", "doctor", "claude-approvals",
+    "loop", "schedule", "eval-builder", "workflow-authoring", "run-skill-generator", "plugin-authoring", "keybindings-help")
+
+# claude.ai connectors no worker called (~1.8k tokens when connected). Not "claude.ai Arti": workers read and publish with it.
+LEAN_MCP_OFF = ("claude.ai Claude Docs",)
+
+def worker_profile_flags(c, t):
+    """Extra claude flags for the ticket's worker_profile (project/label/global setting)."""
+    if setting(c, "worker_profile", t["project"], json.loads(t["labels"] or "[]")) != "lean":
+        return []
+    return ["--disallowedTools", ",".join(LEAN_TOOLS_OFF),
+            "--settings", json.dumps({"skillOverrides": {s: "off" for s in LEAN_SKILLS_OFF},
+                                      "deniedMcpServers": [{"serverName": s} for s in LEAN_MCP_OFF]})]
+
 def worker_command(c, t, model, prompt):
     """Return an argv for built-in harnesses. A custom worker_cmd remains supported."""
     harness = harness_for(c, t)
     instruction = worker_instruction(t)
     if harness == "claude":
         return ["claude", "-p", prompt, "--model", model or "opus", "--permission-mode", "bypassPermissions",
-                "--append-system-prompt", instruction]
+                "--append-system-prompt", instruction, *worker_profile_flags(c, t)]
     if harness == "codex":
         cmd = ["codex", "exec", "--add-dir", str(HOME.resolve()), "--approve-for-me"]
         repo = project_row(c, t["project"])["repo"]
