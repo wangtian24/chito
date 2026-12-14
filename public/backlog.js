@@ -63,6 +63,15 @@ ui.projSort = savedProjSort('blLaneSort');
 ui.openSort = savedProjSort('blOpenSort2', 'recent');   // a new key: the Overview's cards start on Recent activity
 const maxOf = (tks, f) => { let m = ''; for (const t of tks) for (const v of f(t)) if ((v || '') > m) m = v; return m; };
 const lastExec = tks => maxOf(tks, t => [t.spawn?.at, t.started, t.finished]);
+// How the running worker began (CHITO-34): resumed its interrupted session, started fresh from the earlier attempt's
+// notes and branch, or started. [short tag or '', hover text].
+const runHow = (t, since) => {
+  const when = since ? ctx.fmtDateTime(since) : '';
+  const n = t.attempts > 1 ? ` · ${tr('attempt {n}', { n: t.attempts })}` : '';
+  if (t.spawn?.resumed) return [tr('resumed'), tr('Resumed its interrupted session {when}', { when }) + n];
+  if (t.spawn?.continued) return [tr('continued'), tr("Started {when} from the earlier attempt's notes and branch", { when }) + n];
+  return ['', since ? tr('Started {when}', { when }) + n : ''];
+};
 const lastAdded = tks => maxOf(tks, t => [t.created]);
 function lastActivity(p, tks) {
   let m = p.updated || p.created || '';
@@ -844,9 +853,9 @@ function inFlight(tks) {
     const ttl = el('span', 'bl-flight-title', t.title);
     if (t.touching) { ttl.append(el('span', 'bl-flight-touch', tr('touching: {what}', { what: t.touching }))); }
     r.append(stateIcon('in_progress'), el('span', 'num bl-flight-key', t.key), ttl,
-      el('span', 'bl-flight-model', t.spawn?.model || ''),
+      el('span', 'bl-flight-model', [t.spawn?.model, runHow(t, since)[0]].filter(Boolean).join(' · ')),
       el('span', 'num bl-flight-since', since ? ctx.fmtRel(since) : ''));
-    r.lastChild.title = since ? `${tr('Started {when}', { when: ctx.fmtDateTime(since) })}${t.attempts > 1 ? ` · ${tr('attempt {n}', { n: t.attempts })}` : ''}` : '';
+    r.lastChild.title = runHow(t, since)[1];
     r.title = `${ex}${t.claimed_by ? ` (${t.claimed_by})` : ''}`;
     if (sess) { const a = sessionLink(sess, tr('Session')); a.classList.add('bl-flight-sess'); r.append(a); }
     else r.append(el('span', 'bl-flight-sess none', tr('no session yet')));
@@ -1838,11 +1847,12 @@ function flightRow(t, p, inPlace = false) {
   const r = linkTo(el('a', `bl-compact-row${inPlace && queryTicket() === t.key ? ' sel' : ''}`), openPath(t));
   const [ex] = executorOf(t);
   const since = t.spawn?.at || t.started;
-  const model = el('span', 'bl-compact-model', t.spawn?.model || t.meta?.model || '');
-  model.title = tr('Worker model');
+  const how = runHow(t, since);
+  const model = el('span', 'bl-compact-model', [t.spawn?.model || t.meta?.model, how[0]].filter(Boolean).join(' · '));
+  model.title = how[0] ? how[1] : tr('Worker model');
   const exe = el('span', 'bl-compact-exec', ex); exe.title = t.claimed_by ? tr('Executor: {who}', { who: t.claimed_by }) : '';
   const ago = el('span', 'num bl-compact-since', since ? ctx.fmtRel(since) : '');
-  ago.title = since ? `${tr('Started {when}', { when: ctx.fmtDateTime(since) })}${t.attempts > 1 ? ` · ${tr('attempt {n}', { n: t.attempts })}` : ''}` : '';
+  ago.title = how[1];
   const kk = el('span', 'num', t.key.slice(p.key.length + 1)); kk.title = t.key;
   r.append(stateIcon('in_progress'), kk, el('span', 'bl-compact-title', t.title), model, exe, ago);
   const ws = workerSession(t);

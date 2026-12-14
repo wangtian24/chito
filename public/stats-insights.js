@@ -1,6 +1,6 @@
 // Plain-language findings for the top of the Stats tab, each with what to do about it. From compute()'s output.
 import { t as tr } from '/i18n.js';
-import { median, CRASH } from '/stats-model.js';
+import { median } from '/stats-model.js';
 
 const H = 3600e3;
 export const fmtUsd = v => v == null ? '–' : v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : v >= 100 ? `$${Math.round(v)}` : `$${v.toFixed(2)}`;
@@ -32,11 +32,16 @@ export function insights(m) {
   }
   if (m.queueMed != null && m.workMed && m.queueMed > 2 * m.workMed && m.queueMed > H) out.push({ tone: 'info', head: tr('Tickets wait longer to start than to finish'),
     body: tr('A done ticket waited {q} (median) before a worker picked it up, then took {w} of agent time. The wait is mostly blockers and slots, not the work itself.', { q: fmtDur(m.queueMed), w: fmtDur(m.workMed) }) });
-  const crashes = Object.entries(m.reasons).filter(([k]) => CRASH.has(k)).reduce((a, [, v]) => a + v, 0);
-  if (crashes >= 3) {
-    const parts = Object.entries(m.reasons).filter(([k]) => CRASH.has(k)).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${REASON[k] || k} ${v}`).join(', ');
-    out.push({ tone: 'warn', head: tr('{n} worker runs were lost', { n: crashes }),
-      body: tr('{parts}. Each lost run starts over from scratch, so this is spend with nothing to show.', { parts }) });
+  const L = m.lost || { total: 0, restarted: {} };
+  const redone = Object.values(L.restarted).reduce((a, b) => a + b, 0);
+  if (L.total >= 3) {
+    const parts = Object.entries(L.restarted).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${REASON[k] || k} ${v}`).join(', ');
+    const saved = [L.resumed && tr('{n} resumed their earlier session', { n: L.resumed }), L.continued && tr('{n} started fresh from their notes and branch', { n: L.continued }),
+      L.instant && tr('{n} stopped within a minute, with nothing to redo', { n: L.instant })].filter(Boolean).join(', ');
+    if (redone >= 3) out.push({ tone: 'warn', head: tr('{n} worker runs started over from scratch', { n: redone }),
+      body: tr('{parts}. Their work was redone from zero, so this is spend with nothing to show.', { parts }) + (saved ? ' ' + tr('Of the other interrupted runs, {saved}.', { saved }) : '') });
+    else out.push({ tone: redone ? 'info' : 'good', head: tr('{n} interrupted runs, {r} redone from scratch', { n: L.total, r: redone }),
+      body: tr('Interrupted by a usage limit, a dead worker or a lost lease: {saved}.', { saved: saved || tr('none picked up again yet') }) + (redone ? ' ' + tr('Started over: {parts}.', { parts }) : '') });
   }
   if (m.quota.length) {
     const hrs = {}; for (const t of m.quota) { const h = new Date(t).getHours(); hrs[h] = (hrs[h] || 0) + 1; }
