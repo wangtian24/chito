@@ -216,7 +216,12 @@ class TldrAndRepoScopeTest(HarnessTest):
         bl["cmd_forget"](ns(id=mid))
         p = bl["build_prompt"](c, c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone())
         self.assertNotIn("Generate groups", p)
-        self.assertIn("bl area A", bl["worker_instruction"](c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()))
+        wi = bl["worker_instruction"](c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone())
+        self.assertIn("bl area $BL_PROJECT", wi)
+        # one text for every ticket, so the cached system-prompt prefix is shared across workers (MC-COST-LAB-2)
+        self.assertNotIn("A-1", wi)
+        self.assertEqual(wi, bl["worker_instruction"](c.execute("SELECT * FROM tickets WHERE key='A-2'").fetchone()))
+        self.assertIn("bl area A", p)   # the per-ticket prompt still names the project
 
     def test_stop_project_work_releases_held_tickets(self):
         c, bl = self.c, self.bl
