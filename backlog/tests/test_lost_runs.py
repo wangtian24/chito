@@ -231,6 +231,26 @@ class LostRunsTest(unittest.TestCase):
         self.assertNotIn("--session-id", cmd2)
         self.assertEqual(data2["session"], data["session"])
 
+    def test_codex_attempt_in_between_is_skipped(self):
+        """MC-COST-LAB-17: a Claude run did work, then a codex attempt ran (and was lost); the next Claude run resumes
+        the Claude session, not a cold start. A ticket finished by the Claude run is never resumed."""
+        self.claim("daemon:1:1")
+        cmd, data = self.spawn("daemon:1:1")
+        self.transcript(data["session"])
+        self.lose("quota", "daemon:1:1")
+        self.claim("daemon:1:2")
+        with self.bl["tx"](self.c):
+            self.bl["event"](self.c, "spawn", "A-1", body="codex worker started", actor="daemon:1:2",
+                             data={"harness": "codex", "resumed": None, "session": "codex-thread"})
+        self.transcript("codex-thread")   # even a same-named transcript must not make a codex attempt resumable
+        self.lose("worker exited", "daemon:1:2")
+        self.claim("daemon:1:3")
+        sid, why = self.bl["previous_session"](self.c, self.t(), str(self.wt))
+        self.assertEqual(sid, data["session"])
+        self.assertIn("worker exited", why)
+        cmd3, _ = self.spawn("daemon:1:3")
+        self.assertEqual(cmd3[:3], ["claude", "--resume", data["session"]])
+
     # ---- claims hold when every account is near its limit
     def test_claims_hold_near_the_limit(self):
         c, bl = self.c, self.bl
