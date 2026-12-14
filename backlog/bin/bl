@@ -3606,12 +3606,17 @@ def fire_schedule(c, s, trigger="cron", slot=None, actor=None, check_note=None):
     return key
 
 SCHEDULE_CHECK_TIMEOUT = 60
+SCHEDULE_CHECK_SKIP = 10   # not 1: a crashed script, a failed `gh` or a `set -e` step exits 1, and must not hide work
+
+def _check_cmd(s):
+    try: return (json.loads(s["meta"] or "{}").get("check") or "").strip()
+    except (ValueError, AttributeError): return ""
 
 def run_schedule_check(s):
-    """A schedule's pre-check (meta.check, a shell command; MC-COST-LAB-6): exit 0 = something to do, fire the run;
-    exit 1 = nothing changed, skip it (no model starts). Anything else (another exit code, a timeout, a crash) fails
-    open and fires, so a broken check never hides work. Returns (fire, note); note is the check's output (clipped)."""
-    cmd = (json.loads(s["meta"] or "{}").get("check") or "").strip()
+    """A schedule's pre-check (meta.check, a shell command; MC-COST-LAB-6): exit 10 = nothing changed, skip the run (no
+    model starts); exit 0 = something to do, fire it. Anything else (exit 1 from a crash, a timeout) fails open and
+    fires, so a broken check never hides work. Returns (fire, note); note is the check's output (clipped)."""
+    cmd = _check_cmd(s)
     if not cmd:
         return True, None
     env = {k: v for k, v in os.environ.items() if k not in ("BL_TICKET", "BL_AGENT")}
@@ -3625,7 +3630,7 @@ def run_schedule_check(s):
     o = ((r.stdout or "").strip() or (r.stderr or "").strip())[:2000]
     if r.returncode == 0:
         return True, o
-    if r.returncode == 1:
+    if r.returncode == SCHEDULE_CHECK_SKIP:
         return False, o
     return True, f"check exited {r.returncode}, ran anyway" + (f": {o[:300]}" if o else "")
 
@@ -3634,7 +3639,7 @@ def due_schedule_checks(c, at=None):
     not hold the write lock). Returns {key: (fire, note)} for schedule_tick."""
     t_now = at or datetime.now(timezone.utc)
     rows = c.execute("SELECT * FROM schedules WHERE enabled=1 AND next_at IS NOT NULL AND next_at<=?", (iso(t_now),)).fetchall()
-    return {s["key"]: run_schedule_check(s) for s in rows if json.loads(s["meta"] or "{}").get("check")}
+    return {s["key"]: run_schedule_check(s) for s in rows if _check_cmd(s)}
 
 def schedule_tick(c, actor=None, at=None, checks=None):
     """Fire every enabled schedule that is due. Missed slots (laptop asleep, daemon off) collapse into one run, or are
@@ -3812,7 +3817,7 @@ def cmd_schedule(a):
         runs = [rowd(r) for r in schedule_runs(c, key, a.limit)]
         d = {**rowd(s), "runs": runs}
         lines = [f"{s['key']} {s['name']} · {'on' if s['enabled'] else 'OFF'} · {s['cron']} {s['tz']} · next {s['next_at'] or '—'} · overlap {s['overlap']}",
-                 *([f"check (exit 1 = skip the run): {json.loads(s['meta'] or '{}')['check']}"] if json.loads(s["meta"] or "{}").get("check") else []),
+                 *([f"check (exit 10 = skip the run): {json.loads(s['meta'] or '{}')['check']}"] if json.loads(s["meta"] or "{}").get("check") else []),
                  "", s["body"] or "(no spec)", ""]
         lines += [f"  {r['key']:16} {r['state']:11} {r['title'][:50]:50} {(r['result'] or '')[:70]}" for r in runs]
         out(a, d, "\n".join(lines)); return
@@ -3856,7 +3861,7 @@ def cmd_schedule(a):
                     else: c.execute("DELETE FROM settings WHERE scope=? AND key='model'", (f"project:{key}",))
                 elif k == "repo":
                     c.execute("UPDATE projects SET repo=?, updated=? WHERE key=?", (os.path.expanduser(v) or None, now(), key))
-                elif k == "check":   # a shell pre-check: exit 1 skips the run (nothing changed), else it fires; empty removes it
+                elif k == "check":   # a shell pre-check: exit 10 skips the run (nothing changed), else it fires; empty removes it
                     if v.strip(): m["check"] = v.strip()
                     else: m.pop("check", None)
                 else:

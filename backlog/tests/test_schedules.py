@@ -114,8 +114,8 @@ class ScheduleTest(unittest.TestCase):
         self.assertIn(f"bl output {k2} --md", p)
 
     def test_check_skips_when_nothing_changed(self):
-        """MC-COST-LAB-6: a pre-check exiting 1 skips the run (no ticket, next slot advances); exit 0 fires and the
-        run's prompt shows what the check printed; any other exit or a timeout fails open and fires."""
+        """MC-COST-LAB-6: a pre-check exiting 10 skips the run (no ticket, next slot advances); exit 0 fires and the
+        run's prompt shows what the check printed; any other exit (1 = a crash) or a timeout fails open and fires."""
         self.add(cron="20 * * * *")
         bl, c = self.bl, self.c
         def set_check(cmd):
@@ -124,7 +124,7 @@ class ScheduleTest(unittest.TestCase):
         def tick(at):
             checks = bl["due_schedule_checks"](c, utc(at))
             return bl["schedule_tick"](c, "test", utc(at), checks=checks)
-        set_check("echo 'pending: []'; exit 1")
+        set_check("echo 'pending: []'; exit 10")
         done = tick("2026-12-05T16:00")
         self.assertEqual(len(done), 1)
         self.assertIn("its check found nothing to do (pending: [])", done[0][1])
@@ -135,12 +135,12 @@ class ScheduleTest(unittest.TestCase):
         t = c.execute("SELECT * FROM tickets WHERE key='P-1'").fetchone()
         self.assertIn("1 new request: MC-5X34V3", bl["build_prompt"](c, t))
         c.execute("UPDATE tickets SET state='done'")
-        set_check("exit 3")
+        set_check("python3 -c 'raise SystemExit(1)'")
         self.assertEqual(tick("2026-12-05T17:20"), [("P", "fired P-2")])
-        self.assertIn("exited 3", json.loads(c.execute("SELECT meta FROM tickets WHERE key='P-2'").fetchone()[0])["check_output"])
+        self.assertIn("exited 1", json.loads(c.execute("SELECT meta FROM tickets WHERE key='P-2'").fetchone()[0])["check_output"])
         # no checks passed (an old caller): fires as before
         c.execute("UPDATE tickets SET state='done'")
-        set_check("exit 1")
+        set_check("exit 10")
         self.assertEqual(bl["schedule_tick"](c, "test", utc("2026-12-05T18:20")), [("P", "fired P-3")])
 
     def test_check_timeout_fails_open(self):
@@ -148,7 +148,7 @@ class ScheduleTest(unittest.TestCase):
         bl = self.bl
         bl["run_schedule_check"].__globals__["SCHEDULE_CHECK_TIMEOUT"] = 1
         self.addCleanup(lambda: bl["run_schedule_check"].__globals__.__setitem__("SCHEDULE_CHECK_TIMEOUT", 60))
-        self.c.execute("UPDATE schedules SET meta=?", (json.dumps({"check": "sleep 5; exit 1"}),))
+        self.c.execute("UPDATE schedules SET meta=?", (json.dumps({"check": "sleep 5; exit 10"}),))
         fire, note = bl["run_schedule_check"](self.c.execute("SELECT * FROM schedules").fetchone())
         self.assertTrue(fire)
         self.assertIn("timed out", note)
