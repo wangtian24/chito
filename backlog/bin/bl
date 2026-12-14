@@ -857,7 +857,7 @@ def claim_express(c, key, agent, lease=None):
     t = next((r for r in rows if harness_for(c, r) != "claude" or accounts.pick_any(c, r["project"])), None)
     if not t:
         return None, "every Claude account is at its usage limit"
-    m = json.loads(t["meta"] or "{}"); m["express_agent"] = agent
+    m = json.loads(t["meta"] or "{}"); m["express_agent"] = agent; m.pop("sched_agent", None)
     mins = lease or setting(c, "lease_minutes", t["project"], json.loads(t["labels"]))
     unpark(c, t["key"])
     c.execute("UPDATE tickets SET state='in_progress', claimed_by=?, attempts=attempts+1, lease_until=?, meta=?, "
@@ -2796,7 +2796,7 @@ def cmd_daemon(a):
     def stop(*_): stopping["flag"] = True
     signal.signal(signal.SIGINT, stop); signal.signal(signal.SIGTERM, stop)
     seq = max([int(v[1].rsplit(":", 1)[1]) for v in children.values() if v[1].startswith(me + ":")] or [0])
-    last_why = None
+    last_why = sched_why = express_why = None   # each loop logs its own reason once
     paused_seen = quota_until(c)
     probe = None          # after a usage-limit pause: {"key": ticket, "t0": monotonic} until one worker proves the limit reset
     try:
@@ -2850,29 +2850,33 @@ def cmd_daemon(a):
                 ag = f"{me}:{seq}"
                 t, why = claim(c, None, None, agent=ag, mode="express")
                 if not t:
-                    if why != last_why and why != "nothing ready":
-                        print(f"[{now()}] not starting express: {why}", flush=True); last_why = why
+                    if why != express_why and why != "nothing ready":
+                        print(f"[{now()}] not starting express: {why}", flush=True); express_why = why
                     break
-                last_why = None
+                express_why = None
                 got = spawn_worker(c, t, ag, me, express=True)
                 if got:
                     children[t["key"]] = (got[0], ag, time.monotonic(), got[1])
                     notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in an express slot, model {model_for(c, t)}, log {got[1].name}")
             # CHITO-41: due schedule runs start at once in the schedule lane, outside the slot caps and the daily cap;
-            # without quota on any Claude account they stay todo and start when it returns
-            while spawning(c, workers=True) and schedule_ready(c, me):
+            # without quota on any Claude account they stay todo and start when it returns. Right after a usage-limit
+            # pause, one run at a time: the first one is the probe that shows the limit really reset.
+            while spawning(c, workers=True) and not (probe is not None and probe["key"]) and schedule_ready(c, me):
                 seq += 1
                 ag = f"{me}:{seq}"
                 t, why = claim(c, None, None, agent=ag, mode="schedule")
                 if not t:
-                    if why != last_why and why != "nothing ready":
-                        print(f"[{now()}] not starting schedule run: {why}", flush=True); last_why = why
+                    if why != sched_why and why != "nothing ready":
+                        print(f"[{now()}] not starting schedule run: {why}", flush=True); sched_why = why
                     break
-                last_why = None
+                sched_why = None
                 got = spawn_worker(c, t, ag, me, express=True)
                 if got:
                     children[t["key"]] = (got[0], ag, time.monotonic(), got[1])
-                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in the schedule lane, model {model_for(c, t)}, log {got[1].name}")
+                    if probe is not None and not probe["key"]:
+                        probe.update(key=t["key"], t0=time.monotonic())
+                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in the schedule lane, model {model_for(c, t)}"
+                           + (" as the usage-limit probe" if probe is not None and probe["key"] == t["key"] else "") + f", log {got[1].name}")
             express_now = set(lane_running(c))   # express and schedule-lane runs
             # fill slots, round-robin across projects: the project with the fewest of our workers goes first
             cap = setting(c, "daemon_max_parallel")
