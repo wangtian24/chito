@@ -31,6 +31,7 @@ async function act(fn) {
   busy = false;
 }
 const setting = (key, value) => act(() => api('/api/daemon/setting', { key, value }));
+const action = (a, key, value) => act(() => api('/api/backlog/action', { action: a, key, value }));
 const clearLimit = name => act(() => api('/api/backlog/action', { action: 'account-clear', key: name }));
 
 const when = iso => iso ? new Date(iso).toLocaleString(LOCALE, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -50,7 +51,7 @@ function ago(iso) {
 
 const WINDOW = { five_hour: () => t('5-hour'), seven_day: () => t('Weekly'), seven_day_opus: () => t('Weekly Opus'),
   seven_day_sonnet: () => t('Weekly Sonnet'), seven_day_oauth_apps: () => t('Weekly apps') };
-function meter(w, key) {
+function meter(w, key, stopAt = 100) {
   const label = WINDOW[key]?.() || w.label;
   const row = el('div', 'pv-meter');
   const pct = Math.max(0, Math.min(100, w.pct));
@@ -58,6 +59,7 @@ function meter(w, key) {
   const head = el('div', 'pv-meter-head');
   head.append(el('b', null, label), el('span', 'pv-pct', `${Math.round(w.pct)}%`));
   const bar = el('div', 'pv-bar'); const fill = el('i'); fill.style.width = `${pct}%`; bar.append(fill);
+  if (stopAt < 100) { const s = el('b', 'pv-stop'); s.style.left = `${stopAt}%`; s.title = t('Work stops here ({n}%)', { n: stopAt }); bar.append(s); if (pct >= stopAt) row.classList.add('full'); }
   bar.setAttribute('role', 'meter'); bar.setAttribute('aria-valuenow', String(Math.round(pct))); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
   bar.setAttribute('aria-label', label);
   const foot = el('div', 'pv-reset', w.resets_at ? t('resets {in}, {when}', { in: inTime(w.resets_at), when: when(w.resets_at) }) : '');
@@ -80,6 +82,7 @@ function card(a) {
   const title = el('div', 'pv-title');
   title.append(el('span', 'pv-n', String(a.n)), el('h2', null, a.name), el('span', 'pv-email', a.email || (a.loggedIn === false ? t('not signed in') : '')));
   const tags = el('div', 'pv-tags');
+  tags.append(el('span', 'pv-tag', a.n === 1 ? t('Used first') : t('Used after {name}', { name: data.accounts[a.n - 2].name })));
   if (a.next) tags.append(el('span', 'pv-tag next', t('Runs next')));
   if (a.is_default) tags.append(el('span', 'pv-tag', t('Default')));
   if (a.limited_until) tags.append(el('span', 'pv-tag warn', t('Limited until {when}', { when: when(a.limited_until) })));
@@ -90,7 +93,7 @@ function card(a) {
 
   const usage = el('div', 'pv-usage');
   const ws = Object.entries(a.windows || {});
-  if (ws.length) ws.forEach(([k, w]) => usage.append(meter(w, k)));
+  if (ws.length) ws.forEach(([k, w]) => usage.append(meter(w, k, a.stop_at || 100)));
   else usage.append(el('p', 'pv-muted', a.usage_error || t('No usage yet; press Refresh')));
   if (a.via && ws.length) usage.append(el('p', 'pv-muted', t('Numbers from {name}: same login, its token is the readable one', { name: a.via })));
   c.append(usage);
@@ -116,7 +119,20 @@ function card(a) {
   }
   c.append(dl);
 
+  const use = el('div', 'pv-use');
+  use.append(el('span', null, t('bl uses it up to')));
+  const levels = ['100', '90', '80', '70', '50'];
+  use.append(seg(String(a.stop_at || 100), levels, Object.fromEntries(levels.map(v => [v, `${v}%`])), v => action('account-stop-at', a.name, v)));
+  use.title = t('Work stops going to this account once any usage window reaches this; the rest is left for you');
+  c.append(use);
+
   const acts = el('div', 'pv-actions');
+  if (a.n > 1) {
+    const b = el('button', 'btn', t('Use first')); b.type = 'button'; b.disabled = busy;
+    b.title = t('Put this account first in the order (renumbers cld)');
+    b.addEventListener('click', () => action('account-order', null, [a.name, ...data.accounts.filter(x => x.name !== a.name).map(x => x.name)].join(',')));
+    acts.append(b);
+  }
   if (a.limited_until) {
     const b = el('button', 'btn', t('Clear limit')); b.type = 'button'; b.disabled = busy;
     b.title = t('Use this account again now (if it is still limited, the next run marks it again)');
@@ -173,12 +189,12 @@ export function renderProviders() {
   const names = Object.fromEntries(accts.map(a => [a.name, a.name]));
   const row = (label, note, control) => { const r = el('div', 'opt-row'); const l = el('div', 'opt-label'); l.append(el('b', null, label), el('span', null, note)); r.append(l, control); return r; };
   opts.append(
-    row(t('Default account'), t('Auto: the first account not at its usage limit. A project can pick its own on its Details tab'),
-      seg(data.default, ['auto', ...accts.map(a => a.name)], { auto: t('Auto'), ...names }, v => setting('account', v))),
+    row(t('Default account'), t('In order: the first account in the list that still has room. Or always start with one account. A project can pick its own on its Details tab'),
+      seg(data.default, ['auto', ...accts.map(a => a.name)], { auto: t('In order: {list}', { list: accts.map(a => a.name).join(' → ') }), ...names }, v => setting('account', v))),
     row(t('Fallback'), t('A named account at its limit hands work to the other one; off: wait for it'),
       seg(String(data.fallback), ['true', 'false'], { true: t('On'), false: t('Off') }, v => setting('account_fallback', v))));
   const how = el('p', 'pv-muted');
-  how.textContent = t('Add an account: bl account add NAME, then bl account login NAME. The daemon checks usage every {n} minutes; an account at 100% is skipped until its window resets.', { n: data.usage_minutes || 5 });
+  how.textContent = t('In order uses the accounts top to bottom: each until it is full or at its "up to" level, then the next. Add an account: bl account add NAME, then bl account login NAME. The daemon checks usage every {n} minutes.', { n: data.usage_minutes || 5 });
   opts.append(how);
   box.append(opts);
 }

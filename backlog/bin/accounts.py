@@ -6,7 +6,7 @@ hooks, CLAUDE.md) except its sign-in, so transcripts land in one place and chito
 
 Settings (bl config):
   accounts          global  [{"name": "main", "dir": ""}, {"name": "alt", "dir": "~/.claude-alt"}]  ("" = ~/.claude)
-  account           project "auto" (the first account not at its usage limit) | an account name (that one first)
+  account           project "auto" (in order: the first account, top to bottom, that still has room) | an account name (that one first)
   account_fallback  project true: a named account at its limit falls back to the next one; false: wait for it
   account_quota     global  {name: until}, set when a run hits that account's usage limit
 
@@ -70,8 +70,22 @@ def configured(c):
     for a in accts:
         if isinstance(a, dict) and a.get("name") and a["name"] not in seen:
             seen.add(a["name"])
-            out.append({"name": a["name"], "dir": a.get("dir") or ""})
+            out.append({"name": a["name"], "dir": a.get("dir") or "", "stop_at": stop_at_of(a)})
     return out or list(DEFAULTS["accounts"])
+
+
+def stop_at_of(a):
+    """The usage % at which bl stops sending work to this account (keep the rest for yourself); 100 = use it all."""
+    try:
+        v = int(a.get("stop_at") or 100)
+    except (TypeError, ValueError):
+        v = 100
+    return max(10, min(100, v))
+
+
+def save(c, accts):
+    c.execute("INSERT OR REPLACE INTO settings VALUES('global','accounts',?)",
+              (json.dumps([{k: v for k, v in a.items() if not (k == "stop_at" and v == 100)} for a in accts]),))
 
 
 def find(c, name):
@@ -185,8 +199,10 @@ def auth_status(acct, timeout=20):
         return {"loggedIn": False, "error": str(e)[:200]}
 
 
-def link_dir(target):
-    """Make `target` a second config dir sharing ~/.claude by symlink. Idempotent; never touches a real file there."""
+def link_dir(target, keys=None):
+    """Make `target` a second config dir sharing ~/.claude by symlink. Idempotent; never touches a real file there.
+    keys: which ~/.claude.json keys to copy into its .claude.json (default COPIED_KEYS; the daemon's resync passes
+    just mcpServers, so per-folder state the account built up stays)."""
     src = home_claude()
     target = Path(os.path.expanduser(str(target)))
     if target.resolve() == src.resolve():
@@ -211,12 +227,30 @@ def link_dir(target):
         cur = json.loads(cj.read_text()) if cj.exists() else {}
     except Exception:
         cur = {}
-    for k in COPIED_KEYS:
-        if k in base:
+    changed = False
+    for k in (COPIED_KEYS if keys is None else keys):
+        if k in base and cur.get(k) != base[k]:
             cur[k] = base[k]
-    cj.write_text(json.dumps(cur, indent=2))
-    os.chmod(cj, 0o600)
+            changed = True
+    if changed or not cj.exists():
+        cj.write_text(json.dumps(cur, indent=2))
+        os.chmod(cj, 0o600)
     return made
+
+
+def resync(c):
+    """Keep every extra account sharing ~/.claude: link anything new there (skills, CLAUDE.md, agents, ...) and copy
+    the MCP server list. Runs with each usage refresh (the daemon, every account_usage_minutes)."""
+    out = {}
+    for a in configured(c):
+        if dir_of(a) and Path(dir_of(a)).is_dir():
+            try:
+                made = link_dir(dir_of(a), keys=["mcpServers"])
+                if made:
+                    out[a["name"]] = made
+            except OSError:
+                pass
+    return out
 
 
 # ---------------------------------------------------------------- usage (the numbers Claude's /usage shows)
@@ -299,7 +333,10 @@ def usage_one(acct):
 def refresh_usage(c):
     """Fetch every account's usage, store it (account_usage), and keep account_quota in step: a window at 100% marks
     the account limited until that window resets; all windows clear (under 98%) lifts a recorded limit early."""
-    snaps = {a["name"]: usage_one(a) for a in configured(c)}
+    accts = configured(c)
+    resync(c)
+    snaps = {a["name"]: usage_one(a) for a in accts}
+    stop = {a["name"]: a["stop_at"] for a in accts}
     # accounts signed in to the same login share one quota: lend numbers to a sibling whose token isn't readable
     for n, sn in snaps.items():
         if not sn["windows"] and sn.get("email"):
@@ -310,12 +347,14 @@ def refresh_usage(c):
         c.execute("INSERT OR REPLACE INTO settings VALUES('global','account_usage',?)", (json.dumps(snaps),))
         q = quotas(c)
         for n, sn in snaps.items():
-            full = [w for w in sn["windows"].values() if w["pct"] >= 100 and iso(w["resets_at"])]
+            cap = stop.get(n, 100)
+            full = [w for w in sn["windows"].values() if w["pct"] >= cap and iso(w["resets_at"])]
             if full:
                 until = max(iso(w["resets_at"]) for w in full)
                 if q.get(n) != until:
-                    note(c, n, until, "usage at 100% (" + ", ".join(w["label"] for w in full) + ")", actor="bl:usage")
-            elif sn["windows"] and n in q and all(w["pct"] < 98 for w in sn["windows"].values()):
+                    note(c, n, until, (f"usage at its stop-at {cap}% (" if cap < 100 else "usage at 100% (")
+                         + ", ".join(w["label"] for w in full) + ")", actor="bl:usage")
+            elif sn["windows"] and n in q and all(w["pct"] < min(cap - 2, 98) for w in sn["windows"].values()):
                 clear(c, n)
                 room = ", ".join("%s %.0f%%" % (w["label"], w["pct"]) for w in sn["windows"].values())
                 B.event(c, "quota", body=f"account {n} has room again ({room}); limit lifted", actor="bl:usage")
@@ -337,7 +376,7 @@ def details(c, snaps=None):
         shared = {n: ("linked" if (d / n).is_symlink() else "own" if (d / n).exists() else "missing")
                   for n in SHARED if (home_claude() / n).exists()} if dir_of(a) else {}
         sn = snaps.get(a["name"]) or {}
-        rows.append({"n": i, "name": a["name"], "dir": str(d), "default_dir": not dir_of(a), "cld": f"cld {i}",
+        rows.append({"n": i, "name": a["name"], "dir": str(d), "default_dir": not dir_of(a), "cld": f"cld {i}", "stop_at": a["stop_at"],
                      "cred": sn.get("cred") or cred_service(a), "email": sn.get("email"), "loggedIn": sn.get("loggedIn"),
                      "loginExpiresAt": sn.get("loginExpiresAt"), "plan": sn.get("plan"), "tier": sn.get("tier"),
                      "tokenExpiresAt": sn.get("tokenExpiresAt"), "windows": sn.get("windows") or {}, "via": sn.get("via"),
@@ -354,6 +393,7 @@ def details(c, snaps=None):
 def cmd_account(a):
     c = B.connect()
     act = a.action
+    a.names = [x for x in [a.name, a.value, *(getattr(a, "more", None) or [])] if x]
     if act in ("ls", "status"):
         q = quotas(c)
         rows = []
@@ -370,6 +410,33 @@ def cmd_account(a):
                         f"{r['dir']}{'  LIMITED until ' + r['limited_until'] if r['limited_until'] else ''}" for r in rows)
               + f"\ndefault: {B.setting(c, 'account') or 'auto'}, fallback {'on' if B.setting(c, 'account_fallback') else 'off'}"
               + "".join(f"\n  {p}: {v}" for p, v in sorted(projects.items())))
+        return
+    if act == "order":
+        # bl account order mapcouch personal: Auto uses accounts in this order, each until it is full (or at its
+        # stop-at), then the next. Names left out keep their place after the named ones. Also renumbers cld N.
+        want = [find(c, x) for x in (a.names or [])]
+        if not want or None in want:
+            B.die("bl account order NAME [NAME...] (names or numbers from bl account ls)")
+        accts = configured(c)
+        first = list(dict.fromkeys(x["name"] for x in want))
+        new = [next(x for x in accts if x["name"] == n) for n in first] + [x for x in accts if x["name"] not in first]
+        with B.tx(c):
+            save(c, new)
+            B.event(c, "quota", body="account order: " + " → ".join(x["name"] for x in new))
+        print(" → ".join(f"{i} {x['name']}" for i, x in enumerate(new, 1)))
+        return
+    if act == "stop-at":
+        # bl account stop-at personal 80: stop sending work to personal once any usage window reaches 80%
+        acct = find(c, a.name or "")
+        if not acct or not str(a.value or "").isdigit():
+            B.die("bl account stop-at NAME PERCENT (100 = use it all)")
+        accts = configured(c)
+        for x in accts:
+            if x["name"] == acct["name"]:
+                x["stop_at"] = stop_at_of({"stop_at": a.value})
+        with B.tx(c):
+            save(c, accts)
+        print(f"{acct['name']}: work stops at {stop_at_of({'stop_at': a.value})}% of any usage window")
         return
     if act == "usage":
         snaps = refresh_usage(c)
@@ -394,8 +461,8 @@ def cmd_account(a):
         d = a.dir or f"~/.claude-{a.name}"
         made = link_dir(d)
         with B.tx(c):
-            accts.append({"name": a.name, "dir": d})
-            c.execute("INSERT OR REPLACE INTO settings VALUES('global','accounts',?)", (json.dumps(accts),))
+            accts.append({"name": a.name, "dir": d, "stop_at": 100})
+            save(c, accts)
         print(f"added account {a.name} ({d}); shared with ~/.claude: {', '.join(made) or 'already linked'}")
         print(f"sign it in once:  bl account login {a.name}")
         return
@@ -432,8 +499,7 @@ def cmd_account(a):
         if len(accts) < 2:
             B.die("the last account stays (add another first)")
         with B.tx(c):
-            c.execute("INSERT OR REPLACE INTO settings VALUES('global','accounts',?)",
-                      (json.dumps([x for x in accts if x["name"] != a.name]),))
+            save(c, [x for x in accts if x["name"] != a.name])
             clear(c, a.name)
         print(f"removed {a.name} (its config dir is left on disk)")
         return
@@ -470,9 +536,10 @@ def cmd_account(a):
 
 def add_parser(P):
     p = P("account", cmd_account)
-    p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir", "usage", "details"])
+    p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir", "usage", "details", "order", "stop-at"])
     p.add_argument("name", nargs="?")
     p.add_argument("value", nargs="?")
+    p.add_argument("more", nargs="*", help="order: the rest of the names")
     p.add_argument("--dir")
     p.add_argument("--email")
     p.add_argument("--fast", action="store_true", help="ls without asking claude for each sign-in")

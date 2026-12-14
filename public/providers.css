@@ -34,3 +34,6 @@
 .pv-actions { display: flex; gap: var(--space-sm); }
 .pv-opts { margin-top: var(--space-2xl); max-width: 860px; display: grid; gap: var(--space-sm); }
 .pv-opts h3 { margin: 0 0 var(--space-xs); font: 600 15px var(--font-display); color: var(--color-ink); }
+.pv-bar { position: relative; }
+.pv-stop { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--color-ink); opacity: .6; }
+.pv-use { display: flex; align-items: center; gap: var(--space-md); font: 500 13px var(--font-display); color: var(--color-ink-2); }

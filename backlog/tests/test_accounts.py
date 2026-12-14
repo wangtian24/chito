@@ -118,6 +118,30 @@ class AccountsTest(unittest.TestCase):
         d = json.loads(self.bl("account", "details", "--json").stdout)
         self.assertEqual(next(a for a in d["accounts"] if a["name"] == "alt")["windows"]["seven_day"]["pct"], 12.0)
 
+    def test_order_stop_at_and_resync(self):
+        self.add_alt()
+        self.assertIn("1 alt", self.bl("account", "order", "alt", "main").stdout)
+        self.assertEqual(self.py("print(json.dumps(G['accounts'].pick(c, 'P')))"), "alt")
+        self.bl("account", "stop-at", "alt", "80")
+        import time
+        (self.alt / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "x", "expiresAt": int(time.time() * 1000) + 3600_000}}))
+        usage = Path(self.tmp.name) / "usage.json"
+        self.env.update({"BL_NO_KEYCHAIN": "1", "BL_CLAUDE_USAGE_URL": usage.as_uri()})
+        usage.write_text(json.dumps({"five_hour": {"utilization": 81.0, "resets_at": "2099-01-01T05:00:00+00:00"}}))
+        d = json.loads(self.bl("account", "usage", "--json").stdout)
+        alt = d["accounts"][0]
+        self.assertEqual((alt["name"], alt["stop_at"], alt["limited_until"]), ("alt", 80, "2099-01-01T05:00:00Z"))
+        self.assertEqual(d["next"], "main")          # alt kept its last 20% for you: work goes to main
+        usage.write_text(json.dumps({"five_hour": {"utilization": 70.0, "resets_at": "2099-01-01T05:00:00+00:00"}}))
+        d = json.loads(self.bl("account", "usage", "--json").stdout)
+        self.assertEqual(d["next"], "alt")
+        # something new in ~/.claude (agents/) and a new MCP server reach the account on the next refresh
+        (self.home / "agents").mkdir()
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"x": {}, "y": {}}}))
+        self.bl("account", "usage", "--quiet")
+        self.assertTrue((self.alt / "agents").is_symlink())
+        self.assertEqual(sorted(json.loads((self.alt / ".claude.json").read_text())["mcpServers"]), ["x", "y"])
+
     def test_rm_default_when_another_exists(self):
         self.add_alt()
         self.bl("account", "rm", "main")
