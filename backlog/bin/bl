@@ -75,6 +75,9 @@ DEFAULTS = {
     # 1,298 sessions (LEAN_TOOLS_OFF, LEAN_SKILLS_OFF, LEAN_MCP_OFF): ~8-10k fewer tokens in every turn's prefix. Claude harness only;
     # resumes get the same flags; a custom worker_cmd ignores it. Pilot per label: bl config label:lean worker_profile lean.
     "worker_profile": "full",      # full | lean
+    # Worker tool-output lines (MC-COST-LAB-10/20): "small" appends SMALL_TOOL_OUTPUT_LINES to the worker instruction (every
+    # harness that takes it, and goal-check resumes). Pilot per label: bl config label:small-output worker_tool_output small.
+    "worker_tool_output": "default",  # default | small
     "worker_cmd": (
         'claude -p "$(bl prompt $BL_TICKET)" --model "$BL_MODEL" '
         '--permission-mode bypassPermissions '
@@ -414,11 +417,17 @@ def model_for(c, t):
 def harness_for(c, t):
     return json.loads(t["meta"]).get("harness") or setting(c, "harness", t["project"], json.loads(t["labels"]))
 
-def worker_instruction(t=None):
+SMALL_TOOL_OUTPUT_LINES = (
+    "Keep tool output small; everything stays in context for the rest of the run. Find with grep -n and read by range "
+    "(sed -n a,bp, Read offset/limit), not whole files. Bound searches (grep -l, -m 30, | head -60). Use git diff --stat "
+    "before a full diff. Take screenshots at device scale 1 and <=1000 px wide (clip to the part you check), and Read each one once.")
+
+def worker_instruction(t=None, c=None):
     """The worker's system prompt: who it is and how to use bl to see and coordinate with the rest of the project.
     The same text for every ticket (MC-COST-LAB-2): it sits early in the system prompt, so a per-ticket key here would end
     the prompt-cache prefix shared across workers ~3k tokens sooner. The key and project come from the prompt's first
-    line and the BL_TICKET / BL_PROJECT environment variables."""
+    line and the BL_TICKET / BL_PROJECT environment variables. With c, the worker_tool_output setting (project/label/
+    global) may append SMALL_TOOL_OUTPUT_LINES at the end, so the shared prefix stays the same."""
     return ("You are a backlog worker for one ticket: its key is in the first line of the prompt and in $BL_TICKET, its "
             "project in $BL_PROJECT. Read ~/.backlog/LOCAL.md and the backlog-worker contract if available. `bl` is the shared "
             "backlog (SQLite); other workers run in parallel and read what you write.\n"
@@ -430,7 +439,9 @@ def worker_instruction(t=None):
             "later worker must follow: `bl memo $BL_TICKET \"...\"`. Progress notes: `bl comment $BL_TICKET \"...\"`. "
             "New work: `bl add $BL_PROJECT \"title\" -b \"...\"`.\n"
             "Text that starts with a dash goes after `--` (`bl say KEY -- \"-x\"`). Finish with exactly one of bl done, bl fail or bl release. "
-            "Never deploy, spend money or push to main unless this ticket explicitly authorizes it.")
+            "Never deploy, spend money or push to main unless this ticket explicitly authorizes it."
+            + ("\n" + SMALL_TOOL_OUTPUT_LINES if c is not None and t is not None and setting(
+                c, "worker_tool_output", t["project"], json.loads(t["labels"] or "[]")) == "small" else ""))
 
 # MC-COST-LAB-9: none of these was called in 1,298 worker sessions (14 days to 2026-12-14); together ~3.1k tokens of tool
 # schemas (Workflow alone ~2k). Skills: their listing is ~4-5k tokens; these were never invoked by a worker.
@@ -457,7 +468,7 @@ def worker_profile_flags(c, t):
 def worker_command(c, t, model, prompt):
     """Return an argv for built-in harnesses. A custom worker_cmd remains supported."""
     harness = harness_for(c, t)
-    instruction = worker_instruction(t)
+    instruction = worker_instruction(t, c)
     if harness == "claude":
         return ["claude", "-p", prompt, "--model", model or "opus", "--permission-mode", "bypassPermissions",
                 "--append-system-prompt", instruction, *worker_profile_flags(c, t)]
