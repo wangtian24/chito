@@ -188,6 +188,8 @@ def parse_reply(text):
 def ask_model(prompt, model, project=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BL_") and k != "CLAUDE_CODE_SESSION_ID"}
     B.accounts.apply(B.connect(), project, env)
+    # One call, never resumed: a 1h cache write (2x input) buys nothing over a 5m one (1.25x). MC-COST-LAB-2: -$29/wk.
+    env["FORCE_PROMPT_CACHING_5M"] = "1"
     r = subprocess.run(["claude", "-p", prompt, "--model", model], cwd=str(Path.home()), env=env,
                        capture_output=True, text=True, timeout=300)
     if r.returncode != 0 or not r.stdout.strip():
@@ -424,7 +426,7 @@ def nudge(c, row, ag, me):
         B.LOGS.mkdir(parents=True, exist_ok=True)
         lf = open(B.LOGS / f"{key}.goal{row['id']}.log", "w")
         env = B.worker_env()
-        env.update({"BL_TICKET": key, "BL_AGENT": ag, "BL_DB": str(B.DB), "BL_MODEL": str(model or ""), "BL_HARNESS": "claude",
+        env.update({"BL_TICKET": key, "BL_PROJECT": t["project"], "BL_AGENT": ag, "BL_DB": str(B.DB), "BL_MODEL": str(model or ""), "BL_HARNESS": "claude",
                     "PATH": f"{Path(B.SELF).parent}:{os.environ.get('PATH', '')}"})
         # always claude: the session being resumed is a claude one (resumable() checked), whatever the project uses now
         B.accounts.apply(c, t["project"], env)

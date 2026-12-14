@@ -398,17 +398,21 @@ def model_for(c, t):
 def harness_for(c, t):
     return json.loads(t["meta"]).get("harness") or setting(c, "harness", t["project"], json.loads(t["labels"]))
 
-def worker_instruction(t):
-    """The worker's system prompt: who it is and how to use bl to see and coordinate with the rest of the project."""
-    k, p = t["key"], t["project"]
-    return (f"You are a backlog worker for ticket {k} in project {p}. Read ~/.backlog/LOCAL.md and the backlog-worker "
-            "contract if available. `bl` is the shared backlog (SQLite); other workers run in parallel and read what you write.\n"
-            f"See the project: `bl show {k}` (your ticket), `bl area {p}` (project memory, messages, who is touching what, "
-            f"recently done), `bl ls {p} --all`, `bl show KEY` (any ticket and its result), `bl log {p}`, `bl graph {p}`.\n"
-            f"Coordinate: at the start, `bl touching {k} \"files or areas you will change\"`; a heads-up the others need "
-            f"(renamed an API, moved a file, main is broken): `bl say {k} \"...\"`; a durable project fact or decision every "
-            f"later worker must follow: `bl memo {k} \"...\"`. Progress notes: `bl comment {k} \"...\"`. "
-            f"New work: `bl add {p} \"title\" -b \"...\"`.\n"
+def worker_instruction(t=None):
+    """The worker's system prompt: who it is and how to use bl to see and coordinate with the rest of the project.
+    The same text for every ticket (MC-COST-LAB-2): it sits early in the system prompt, so a per-ticket key here would end
+    the prompt-cache prefix shared across workers ~3k tokens sooner. The key and project come from the prompt's first
+    line and the BL_TICKET / BL_PROJECT environment variables."""
+    return ("You are a backlog worker for one ticket: its key is in the first line of the prompt and in $BL_TICKET, its "
+            "project in $BL_PROJECT. Read ~/.backlog/LOCAL.md and the backlog-worker contract if available. `bl` is the shared "
+            "backlog (SQLite); other workers run in parallel and read what you write.\n"
+            "See the project: `bl show $BL_TICKET` (your ticket), `bl area $BL_PROJECT` (project memory, messages, who is "
+            "touching what, recently done), `bl ls $BL_PROJECT --all`, `bl show KEY` (any ticket and its result), "
+            "`bl log $BL_PROJECT`, `bl graph $BL_PROJECT`.\n"
+            "Coordinate: at the start, `bl touching $BL_TICKET \"files or areas you will change\"`; a heads-up the others need "
+            "(renamed an API, moved a file, main is broken): `bl say $BL_TICKET \"...\"`; a durable project fact or decision every "
+            "later worker must follow: `bl memo $BL_TICKET \"...\"`. Progress notes: `bl comment $BL_TICKET \"...\"`. "
+            "New work: `bl add $BL_PROJECT \"title\" -b \"...\"`.\n"
             "Text that starts with a dash goes after `--` (`bl say KEY -- \"-x\"`). Finish with exactly one of bl done, bl fail or bl release. "
             "Never deploy, spend money or push to main unless this ticket explicitly authorizes it.")
 
@@ -2247,7 +2251,7 @@ def spawn_worker(c, t, ag, actor):
     harness = harness_for(c, t)
     try:
         env = worker_env()
-        env.update({"BL_TICKET": t["key"], "BL_AGENT": ag, "BL_DB": str(DB), "BL_MODEL": str(model or ""),
+        env.update({"BL_TICKET": t["key"], "BL_PROJECT": t["project"], "BL_AGENT": ag, "BL_DB": str(DB), "BL_MODEL": str(model or ""),
                     "BL_HARNESS": harness, "PATH": f"{Path(__file__).resolve().parent}:{os.environ.get('PATH', '')}"})
         scopes = [f"label:{x}" for x in json.loads(t["labels"])] + [f"project:{t['project']}", "global"]
         custom = next((r for scope in scopes if (r := c.execute(
