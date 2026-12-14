@@ -699,7 +699,7 @@ function accountPicker(p) {
   const select = el('select'); select.setAttribute('aria-label', tr('Claude account'));
   const add = (v, label) => { const o = el('option', null, label); o.value = v; select.append(o); };
   add('auto', tr('Auto: any free account'));
-  for (const n of accts) { add(n, `${n}${lim(n)}, ${tr('then the other')}`); add(`${n}!`, `${n}${lim(n)} ${tr('only')}`); }
+  for (const n of accts) { add(n, `${n}${lim(n)}, ${accts.length > 2 ? tr('then any other') : tr('then the other')}`); add(`${n}!`, `${n}${lim(n)} ${tr('only')}`); }
   select.value = pref === 'auto' || !accts.includes(pref) ? 'auto' : fb ? pref : `${pref}!`;
   select.title = tr('Applies to newly started workers; an account at its usage limit is skipped unless set to only');
   select.addEventListener('change', () => act('project-account', p.key, select.value));

@@ -94,45 +94,16 @@ function statusCard() {
   return card;
 }
 
-const hm = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-async function clearLimit(name) {
-  if (busy) return;
-  busy = true; err = null;
-  try { await api('/api/backlog/action', { action: 'account-clear', key: name }); data = await api('/api/daemon'); }
-  catch (e) { err = e.message; }
-  busy = false;
-  render();
-}
-// Claude accounts (bl account): each one's sign-in and whether it is at its usage limit; which one runs work by default.
+// Claude accounts (bl account): which one runs work by default; their usage and details live on Providers (/providers).
 function accountsGroup() {
   const a = data.accounts;
   if (!a || a.error) return group(t('Claude accounts'), el('div', 'wo-err', a?.error || t('bl account is not available')));
-  const cards = a.accounts.map(x => {
-    const card = el('div', 'wo-card acct-card');
-    const main = el('div', 'wo-card-main');
-    const head = el('div', 'wo-card-head');
-    head.append(el('span', 'wo-dot ' + (!x.loggedIn ? 'bad' : x.limited_until ? 'off' : 'on')), el('b', null, x.name),
-      el('span', null, x.loggedIn ? (x.email || t('signed in')) : t('not signed in')));
-    const bits = [x.dir];
-    if (x.limited_until) bits.push(t('at its usage limit until {until}', { until: hm(x.limited_until) }));
-    else if (x.loggedIn) bits.push(t('available'));
-    if (!x.loggedIn) bits.push(t('sign in: bl account login {name}', { name: x.name }));
-    main.append(head, el('div', 'wo-sub', bits.join(' · ')));
-    card.append(main);
-    if (x.limited_until) {
-      const b = el('button', 'btn wo-now', t('Clear limit'));
-      b.type = 'button'; b.disabled = busy; b.title = t('Use this account again now (if it is still limited, the next run marks it again)');
-      b.addEventListener('click', () => clearLimit(x.name));
-      card.append(b);
-    }
-    return card;
-  });
   const names = Object.fromEntries(a.accounts.map(x => [x.name, x.name]));
-  const g = group(t('Claude accounts'), ...cards,
+  const link = el('a', 'wo-sub', t('Usage, sign-ins and config dirs: Providers'));
+  link.href = '/providers';
+  return group(t('Claude accounts'), link,
     row(t('Default account'), t('Auto: the first account not at its usage limit. A project can pick its own on its Details tab'), seg('account', { auto: t('Auto'), ...names })),
     row(t('Fallback'), t('A named account at its limit hands work to the other one; off: wait for it'), seg('account_fallback', { true: t('On'), false: t('Off') })));
-  if (a.accounts.length < 2) g.append(el('div', 'wo-sub', t('Add a second account: bl account add alt, then bl account login alt')));
-  return g;
 }
 
 function render() {
