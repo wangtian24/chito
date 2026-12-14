@@ -687,6 +687,25 @@ function workerPicker(key, action, harness, model, projectDefault = false) {
   wrap.append(select);
   return wrap;
 }
+// Which Claude account runs this project (bl account use): shown once there are two or more accounts.
+function accountPicker(p) {
+  const accts = (setting(p.key, 'accounts', []) || []).map(a => a.name).filter(Boolean);
+  if (accts.length < 2) return null;
+  const pref = setting(p.key, 'account', 'auto'), fb = setting(p.key, 'account_fallback', true) !== false;
+  const limited = setting(p.key, 'account_quota', {}) || {};
+  const nowIso = new Date().toISOString();
+  const lim = n => limited[n] && limited[n] > nowIso ? ` (${tr('limited')})` : '';
+  const wrap = el('label', 'bl-sel'); wrap.append(el('span', null, tr('Account')));
+  const select = el('select'); select.setAttribute('aria-label', tr('Claude account'));
+  const add = (v, label) => { const o = el('option', null, label); o.value = v; select.append(o); };
+  add('auto', tr('Auto: any free account'));
+  for (const n of accts) { add(n, `${n}${lim(n)}, ${tr('then the other')}`); add(`${n}!`, `${n}${lim(n)} ${tr('only')}`); }
+  select.value = pref === 'auto' || !accts.includes(pref) ? 'auto' : fb ? pref : `${pref}!`;
+  select.title = tr('Applies to newly started workers; an account at its usage limit is skipped unless set to only');
+  select.addEventListener('change', () => act('project-account', p.key, select.value));
+  wrap.append(select);
+  return wrap;
+}
 // Pause stops the project's running sessions at once (bl project pause), so it asks first: the first click
 // arms it and says how many sessions will stop; a second click within 3 s pauses.
 function pauseBtn(p, label = tr('Pause')) {
@@ -729,6 +748,8 @@ function projectSetup(p) {
     const lab = el('span', 'bl-cap', tr('Orchestration')); box.append(lab, seg);
     const harness = setting(p.key, 'harness', 'claude');
     box.append(workerPicker(p.key, 'project-worker', harness, setting(p.key, 'model', harness === 'claude' ? 'opus' : '')));
+    const ap = accountPicker(p);
+    if (ap) box.append(ap);
   }
   if (p.status !== 'archived') { const a = actBtn(tr('Archive'), 'project-archive', p.key, null, { confirm: true }); a.classList.add('bl-archive'); box.append(a); }
   return box;

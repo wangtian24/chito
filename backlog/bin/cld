@@ -1,0 +1,18 @@
+#!/bin/sh
+# cld [N|NAME] [claude args...]: open Claude Code under one of your Claude accounts (bl account ls numbers them).
+#   cld           the default account (bl account use global NAME|auto)
+#   cld 2         account 2;  cld alt  the account named alt
+#   cld 2 -c      account 2, continuing the last session here; any other claude flags pass through
+# Each account is a Claude config dir (CLAUDE_CONFIG_DIR) with its own sign-in, sharing ~/.claude's projects, settings
+# and skills, so sessions from every account show up in chito and resume under either one.
+BL="${BL:-bl}"
+if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+  dir=$("$BL" account dir "$1" 2>/dev/null); rc=$?
+  if [ $rc -eq 0 ]; then shift
+  elif [ $rc -eq 3 ] && printf %s "$1" | grep -qE '^[0-9]+$'; then echo "cld: no account $1 (bl account ls)" >&2; exit 1
+  else dir=$("$BL" account dir) || exit 1; fi
+else
+  dir=$("$BL" account dir) || exit 1
+fi
+if [ -n "$dir" ]; then export CLAUDE_CONFIG_DIR="$dir"; else unset CLAUDE_CONFIG_DIR; fi
+exec "${CLD_CLAUDE_BIN:-claude}" "$@"

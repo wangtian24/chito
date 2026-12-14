@@ -24,6 +24,9 @@ chmod +x "$HOME/.local/bin/bl"
 rm -f "$HOME/.local/bin/bot"   # bot X ... = bl bot X ... (bots.py)
 printf '#!/bin/sh\nexec "%s" "%s" bot "$@"\n' "$PY" "$DIR/bin/bl" > "$HOME/.local/bin/bot"
 chmod +x "$HOME/.local/bin/bot"
+rm -f "$HOME/.local/bin/cld"   # cld [N|NAME]: Claude Code under one of your accounts (accounts.py)
+printf '#!/bin/sh\nBL="%s" exec "%s" "$@"\n' "$HOME/.local/bin/bl" "$DIR/bin/cld" > "$HOME/.local/bin/cld"
+chmod +x "$HOME/.local/bin/cld"
 for s in backlog backlog-run backlog-worker; do
   target="$HOME/.claude/skills/$s"
   # move a real (non-symlink) copy aside, outside the skills dir so it isn't loaded twice

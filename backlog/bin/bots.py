@@ -340,6 +340,9 @@ ACCOUNT_MODES = ("ask", "allow", "fresh")
 
 
 def account_mode(c):
+    explicit = c.execute("SELECT 1 FROM settings WHERE scope='global' AND key='bot_account_switch'").fetchone()
+    if not explicit and B.accounts.multi(c):   # several accounts set up here (bl account): switching between them is expected
+        return "allow"
     v = str(B.setting(c, "bot_account_switch") or "ask").strip().lower()
     return v if v in ACCOUNT_MODES else "ask"
 
@@ -408,6 +411,7 @@ def run_resume(c, bot, prompt, env=None, fresh=True):
 def bot_env(bot):
     env = {k: v for k, v in os.environ.items() if not re.match(r"^(BL_TICKET|BL_PROJECT|CLAUDE_CODE_SESSION_ID|CLAUDECODE)$", k)}
     env.update(BL_BOT=bot["name"], BL_AGENT=f"bot:{bot['name']}")
+    B.accounts.apply(B.connect(), None, env)   # which Claude account (CLAUDE_CONFIG_DIR): the global `account` choice
     return env
 
 

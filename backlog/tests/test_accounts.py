@@ -1,0 +1,118 @@
+"""Claude accounts (accounts.py): pick per project, fall back when one is at its usage limit, pause only when all are,
+link a second config dir to ~/.claude, and cld picks the right CLAUDE_CONFIG_DIR.
+Run: python3 -m unittest discover backlog/tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BIN = Path(__file__).parents[1] / "bin"
+
+
+class AccountsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.home = d / "claude-home"
+        (self.home / "projects").mkdir(parents=True)
+        (self.home / "skills").mkdir()
+        (self.home / "settings.json").write_text("{}")
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"x": {}}, "oauthAccount": {"emailAddress": "a@b"}}))
+        (self.home / ".credentials.json").write_text("secret")
+        self.alt = d / "alt"
+        self.env = {**os.environ, "BL_HOME": str(d), "BL_DB": str(d / "t.db"), "BL_AGENT": "test",
+                    "BL_CLAUDE_HOME": str(self.home), "BL_CLAUDE_BIN": "false"}
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
+        self.bl("init")
+        self.bl("project", "add", "P")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def bl(self, *a, ok=True):
+        r = subprocess.run([sys.executable, str(BIN / "bl"), *a], env=self.env, capture_output=True, text=True)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def py(self, code):
+        """Run code with bl's globals (G) and a connection (c) on the test DB; returns its printed JSON."""
+        src = ("import runpy, sys, json; sys.argv=['bl']; G = runpy.run_path(%r, run_name='bl_mod'); c = G['connect']()\n" % str(BIN / "bl")) + code
+        r = subprocess.run([sys.executable, "-c", src], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def add_alt(self):
+        r = self.bl("account", "add", "alt", "--dir", str(self.alt))
+        self.assertIn("added account alt", r.stdout)
+
+    def test_add_links_shared_dirs_but_not_the_sign_in(self):
+        self.add_alt()
+        self.assertTrue((self.alt / "projects").is_symlink())
+        self.assertEqual((self.alt / "projects").resolve(), (self.home / "projects").resolve())
+        self.assertTrue((self.alt / "skills").is_symlink())
+        self.assertFalse((self.alt / ".credentials.json").exists())
+        cj = json.loads((self.alt / ".claude.json").read_text())
+        self.assertIn("mcpServers", cj)
+        self.assertNotIn("oauthAccount", cj)
+
+    def test_pick_and_fallback(self):
+        self.add_alt()
+        A = "A = G['accounts']\n"
+        self.assertEqual(self.py(A + "print(json.dumps(A.pick(c, 'P')))"), "main")
+        self.bl("account", "use", "P", "alt")
+        self.assertEqual(self.py(A + "print(json.dumps(A.pick(c, 'P')))"), "alt")
+        # alt at its limit: P falls back to main, no pause
+        out = self.py(A + "G['note_quota'](c, None, \"You've hit your 5-hour limit\", 'test', project='P', account='alt')\n"
+                      "print(json.dumps([A.pick(c, 'P'), G['quota_until'](c, 'P'), G['quota_until'](c)]))")
+        self.assertEqual(out, ["main", None, None])
+        # alt only: P waits
+        self.bl("account", "use", "P", "2", "--no-fallback")
+        out = self.py(A + "print(json.dumps([A.pick(c, 'P'), bool(G['quota_until'](c, 'P')), G['quota_until'](c)]))")
+        self.assertEqual(out, [None, True, None])
+        # both at their limits: everything waits
+        out = self.py(A + "G['note_quota'](c, None, 'usage limit reached', 'test', account='main')\n"
+                      "print(json.dumps([bool(G['quota_until'](c)), G['claim'](c, 'P', mode='daemon')[0]]))")
+        self.assertEqual(out, [True, None])
+        self.bl("account", "clear")
+        self.assertIsNone(self.py("print(json.dumps(G['quota_until'](c)))"))
+
+    def test_apply_sets_config_dir_and_resume_flag(self):
+        out = self.py("e = {'CLAUDE_CONFIG_DIR': 'x'}; n = G['accounts'].apply(c, 'P', e)\n"
+                      "print(json.dumps([n, e.get('CLAUDE_CONFIG_DIR'), G['accounts'].resume_flags(c)]))")
+        self.assertEqual(out, ["main", None, []])
+        self.add_alt()
+        self.bl("account", "use", "P", "alt")
+        out = self.py("e = {}; n = G['accounts'].apply(c, 'P', e)\n"
+                      "print(json.dumps([n, e.get('CLAUDE_CONFIG_DIR'), G['accounts'].resume_flags(c)]))")
+        self.assertEqual(out, ["alt", str(self.alt), ["--allow-account-switch"]])
+
+    def test_cld(self):
+        self.add_alt()
+        bindir = Path(self.tmp.name) / "bin"
+        bindir.mkdir()
+        fake = bindir / "claude"
+        fake.write_text('#!/bin/sh\necho "dir=${CLAUDE_CONFIG_DIR:-default} args=$*"\n')
+        fake.chmod(0o755)
+        blw = bindir / "bl"
+        blw.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{BIN / "bl"}" "$@"\n')
+        blw.chmod(0o755)
+        env = {**self.env, "BL": str(blw), "CLD_CLAUDE_BIN": str(fake)}
+
+        def cld(*a):
+            return subprocess.run([str(BIN / "cld"), *a], env=env, capture_output=True, text=True)
+        self.assertEqual(cld().stdout.strip(), "dir=default args=")
+        self.assertEqual(cld("2", "-c").stdout.strip(), f"dir={self.alt} args=-c")
+        self.assertEqual(cld("alt").stdout.strip(), f"dir={self.alt} args=")
+        self.assertEqual(cld("1").stdout.strip(), "dir=default args=")
+        self.assertEqual(cld("fix the bug").stdout.strip(), "dir=default args=fix the bug")   # not an account: a prompt
+        self.assertNotEqual(cld("7").returncode, 0)
+        self.bl("account", "use", "global", "alt")
+        self.assertEqual(cld().stdout.strip(), f"dir={self.alt} args=")
+
+
+if __name__ == "__main__":
+    unittest.main()
