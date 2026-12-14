@@ -51,6 +51,7 @@ DEFAULTS = {
     "brief_wait_minutes": 30,             # no run for the slot: brief this long after brief_at
     "brief_max_wait_minutes": 120,        # a run still going this long after brief_at: brief without it
     "brief_until": "20:00",               # a missed morning still briefs later the same day, until this time
+    "brief_pulse_max_age_hours": 48,      # an older pulse report is left out of the brief (a paused pulse's old numbers)
 }
 BRIEF_LINES = 32                          # lines with words on them (blank lines between sections are free)
 BRIEF_CHARS = 3000                        # as written: links are added when it is shown (public/linkify.js)
@@ -153,6 +154,15 @@ def state(c, at=None):
     return {**s, "why": f"waits for the {start.strftime('%H:%M')} {setting(c, 'brief_pulse')} run (or {int(_minutes(c, 'brief_wait_minutes'))} min)"}
 
 
+def _age_hours(p):
+    """How old a pulse run is, in hours, at the brief's time (its run_at, else when it last changed)."""
+    t = json.loads(p["meta"] or "{}").get("run_at") or p["updated"] or ""
+    try:
+        return (_now() - datetime.strptime(t[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)).total_seconds() / 3600
+    except ValueError:
+        return 0.0
+
+
 def _clip_lines(text, n):
     text = (text or "").strip()
     return text if len(text) <= n else text[:n].rsplit("\n", 1)[0] + "\n…"
@@ -173,7 +183,9 @@ def prompt(c, s):
         stale = ((f"Today's pulse {today['key']} is {today['state']}" if today else "There is no pulse run today")
                  + f"; this is the last report, from {(json.loads(p['meta'] or '{}').get('run_at') or p['updated'] or '')[:10]}: "
                  "say its numbers are not today's. ")
-    if p and md:
+    if p and stale and _age_hours(p) > _minutes(c, "brief_pulse_max_age_hours"):
+        pulse = "No current pulse report; use the numbers in team status and don't mention the pulse."
+    elif p and md:
         pulse = stale + f"Pulse {p['key']} ({p['title']}, {p['state']}); full report: `bl show {p['key']}`. Its top:\n{_clip_lines(md, PULSE_CHARS)}"
     elif p:
         pulse = f"Pulse {p['key']} ({p['title']}) is {p['state']} with no report yet; say the numbers are from the last known status."
