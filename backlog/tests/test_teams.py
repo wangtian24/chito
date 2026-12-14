@@ -121,6 +121,38 @@ class TeamsTest(unittest.TestCase):
         self.bl("project", "add", "LONE"); self.bl("add", "LONE", "y")
         self.assertNotIn("## Team", self.bl("prompt", "LONE-1"))
 
+    def test_prompt_memo_caps(self):
+        """MC-COST-LAB-1: prompt_memo_limit / prompt_team_memo_limit / prompt_memo_clip trim worker prompts, not bl area."""
+        self.team()
+        for i in range(5):
+            self.bl("memo", "MC-GROWTH", f"team fact {i} " + "x" * 80)
+            self.bl("memo", "APP", f"app fact {i} " + "y" * 80)
+        self.bl("add", "APP", "do x")
+        full = self.bl("prompt", "APP-1")
+        self.assertIn("app fact 0", full); self.assertIn("team fact 0", full)
+        self.bl("config", "project:APP", "prompt_memo_limit", "2")
+        self.bl("config", "project:APP", "prompt_team_memo_limit", "3")
+        self.bl("config", "project:APP", "prompt_memo_clip", "40")
+        p = self.bl("prompt", "APP-1")
+        self.assertIn("app fact 4", p); self.assertIn("app fact 3", p); self.assertNotIn("app fact 2", p)
+        self.assertIn("(3 older not shown", p)
+        self.assertIn("team fact 2", p); self.assertNotIn("team fact 1", p)
+        self.assertIn("(2 older not shown: `bl area MC-GROWTH`)", p)
+        self.assertNotIn("y" * 40, p)
+        self.assertLess(len(p), len(full))
+        self.assertIn("app fact 0", self.bl("area", "APP"))   # bl area keeps the full list
+
+    def test_session_start_skips_prompt_already_in_argv(self):
+        self.team(); self.bl("add", "APP", "do x")
+        env = {**self.env, "BL_TICKET": "APP-1"}
+        run = lambda e, src: subprocess.run([sys.executable, BL, "hook", "session-start"], env=e, capture_output=True,
+                                            text=True, input=json.dumps({"session_id": "s1", "source": src})).stdout
+        self.assertIn("# Backlog ticket APP-1", run(env, "startup"))
+        argv = {**env, "BL_PROMPT_IN_ARGV": "APP-1"}
+        self.assertNotIn("# Backlog ticket APP-1", run(argv, "startup"))
+        self.assertIn("# Backlog ticket APP-1", run(argv, "compact"))
+        self.assertIn("# Backlog ticket APP-1", run(argv, "resume"))
+
     def test_status_groups_by_team(self):
         self.bl("project", "add", "ZED"); self.bl("project", "add", "AAA")
         self.assertNotIn("== ", self.bl("status"))   # no teams: unchanged

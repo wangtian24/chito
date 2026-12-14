@@ -64,7 +64,12 @@ DEFAULTS = {
     "on_stuck": "wait",         # wait | exit
     "poll_seconds": 5,
     "notify_cmd": "",           # shell command; $BL_MSG holds the message
-    "doc_hint": "Design docs (read these first)",  # how workers should fetch doc_slug docs, e.g. via your doc store's MCP
+    "doc_hint": "Design docs (read these first)",
+    # Worker prompt size (MC-COST-LAB-1): memos are re-sent on every turn of every worker. The newest N go in the prompt,
+    # each clipped; the rest stay one `bl area` away. bl area itself always shows the full list.
+    "prompt_memo_limit": 60,       # project memory notes in a worker prompt
+    "prompt_team_memo_limit": 40,  # team (desk) memo notes in a worker prompt
+    "prompt_memo_clip": 500,       # characters per note in a worker prompt  # how workers should fetch doc_slug docs, e.g. via your doc store's MCP
     "worker_cmd": (
         'claude -p "$(bl prompt $BL_TICKET)" --model "$BL_MODEL" '
         '--permission-mode bypassPermissions '
@@ -1415,15 +1420,15 @@ def touching_of(c, project):
                      "n.kind='touching' AND n.archived IS NULL AND t.state='in_progress' ORDER BY n.id", (project,)).fetchall()
     return {r["ticket"]: r["body"] for r in rows}
 
-def area_lines(c, project, me=None, recent=8):
+def area_lines(c, project, me=None, recent=8, mem_limit=60, mem_clip=500):
     """The project area: memory, messages, who is touching what, recently done. In worker prompts and `bl area`."""
     clip = lambda x, n: (x if len(x) <= n else x[:n - 1] + "…")
     L = [f"## Project area: {project} (shared by every worker here; `bl area {project}`)"]
-    mem = area_notes(c, project, "memory", limit=60)
+    mem = area_notes(c, project, "memory", limit=mem_limit)
     older = c.execute("SELECT count(*) FROM notes WHERE project=? AND kind='memory' AND archived IS NULL", (project,)).fetchone()[0] - len(mem)
     L.append("Project memory (facts and decisions to follow; add with `bl memo`):" if mem else
              "Project memory: none yet. Record durable facts and decisions with `bl memo`.")
-    L += [f"- #{n['id']} {n['created'][:10]}{' ' + n['ticket'] if n['ticket'] else ''}: {clip(n['body'], 500)}" for n in mem]
+    L += [f"- #{n['id']} {n['created'][:10]}{' ' + n['ticket'] if n['ticket'] else ''}: {clip(n['body'], mem_clip)}" for n in mem]
     if older > 0:
         L.append(f"- ({older} older not shown: `bl area {project} --json`; retire stale ones with `bl forget ID`)")
     msgs = area_notes(c, project, "msg", days=7, limit=10)
@@ -1445,7 +1450,9 @@ def area_lines(c, project, me=None, recent=8):
     return L
 
 def project_now(c, t):
-    return area_lines(c, t["project"], me=t["key"])
+    p = t["project"]
+    return area_lines(c, p, me=t["key"], mem_limit=int(setting(c, "prompt_memo_limit", p)),
+                      mem_clip=int(setting(c, "prompt_memo_clip", p)))
 
 def area_target(c, ref):
     """A project key or a ticket key: (project, ticket or None)."""
@@ -2254,6 +2261,8 @@ def spawn_worker(c, t, ag, actor):
             cmd[1:1] = ["--resume", sid, *accounts.resume_flags(c)]      # claude --resume <sid> -p <prompt> …
         else:
             cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, build_prompt(c, t))
+            if not custom and harness == "claude":
+                env["BL_PROMPT_IN_ARGV"] = t["key"]   # the session-start hook skips re-printing the same prompt
         pr = subprocess.Popen(cmd, shell=isinstance(cmd, str), cwd=cwd, env=env, stdout=lf,
                               stderr=subprocess.STDOUT, start_new_session=True)
         pr.bl_account = acct
@@ -3410,6 +3419,8 @@ def hook_body(a):
         if sid:
             print(msg_intro(sid))
         if tk:
+            if os.environ.get("BL_PROMPT_IN_ARGV") == tk and data.get("source", "startup") == "startup":
+                return   # the daemon passed build_prompt as the -p prompt: printing it again doubles it (MC-COST-LAB-1)
             t = c.execute("SELECT * FROM tickets WHERE key=?", (tk,)).fetchone()
             if t:
                 print(build_prompt(c, t, compact=data.get("source") == "compact"))

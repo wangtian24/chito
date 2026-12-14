@@ -107,10 +107,15 @@ def memo_lines(c, project_key):
         L.append("Charter: " + t["charter"].strip())
     if not t["desk"] or t["desk"] == project_key:   # the desk's own memory is already the project area above
         return L + [""]
-    notes = B.area_notes(c, t["desk"], "memory", limit=40)
+    notes = B.area_notes(c, t["desk"], "memory", limit=int(B.setting(c, "prompt_team_memo_limit", project_key)))
+    clip = int(B.setting(c, "prompt_memo_clip", project_key))
     if notes:
         L.append(f"Team memo (facts and decisions for every project in the team; add with `bl memo {t['desk']} \"...\"`):")
-        L += [f"- #{n['id']} {n['created'][:10]}: {B._clip(n['body'], 500)}" for n in notes]
+        L += [f"- #{n['id']} {n['created'][:10]}: {B._clip(n['body'], clip)}" for n in notes]
+        older = c.execute("SELECT count(*) FROM notes WHERE project=? AND kind='memory' AND archived IS NULL",
+                          (t["desk"],)).fetchone()[0] - len(notes)
+        if older > 0:
+            L.append(f"- ({older} older not shown: `bl area {t['desk']}`)")
     else:
         L.append(f"Team memo: none yet (add with `bl memo {t['desk']} \"...\"`).")
     return L + [""]
