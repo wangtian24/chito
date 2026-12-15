@@ -80,6 +80,27 @@ class AccountsTest(unittest.TestCase):
         self.bl("account", "clear")
         self.assertIsNone(self.py("print(json.dumps(G['quota_until'](c)))"))
 
+    def test_adopted_worker_keeps_its_account(self):
+        """A daemon reload re-adopts running workers: a usage limit one of them hits later marks its account (runs
+        fall back to the other one), not its whole project (2026-12-14: MC-MAP-ASSETS paused while personal was free)."""
+        self.add_alt()
+        log = Path(self.tmp.name) / "w.log"
+        log.write_text("You've hit your 5-hour limit · resets 9:50pm (America/Los_Angeles)\n")
+        out = self.py(
+            "import subprocess, os\n"
+            "c.execute(\"INSERT INTO tickets(key, project, title, state, claimed_by, attempts, meta, labels, created, updated) "
+            "VALUES('P-1','P','work','in_progress','daemon:999999:x',1,'{}','[]',?,?)\", (G['now'](), G['now']()))\n"
+            "w = subprocess.Popen(['sleep', '0.3'])\n"
+            "G['event'](c, 'spawn', 'P-1', body='started', actor='daemon:999999:x', "
+            "data={'pid': w.pid, 'log': %r, 'account': 'main'})\n"
+            "c.commit()\n"
+            "ch = G['adopt_workers'](c, 'daemon:%%d:y' %% os.getpid())\n"
+            "acct = ch['P-1'][0].bl_account\n"
+            "w.wait(); ch['P-1'][0].returncode = 1\n"
+            "G['collect_children'](c, ch, 'test')\n"
+            "print(json.dumps([acct, G['accounts'].pick(c, 'P'), G['quota_until'](c, 'P'), G['ticket'](c, 'P-1')['state']]))" % str(log))
+        self.assertEqual(out, ["main", "alt", None, "todo"])
+
     def test_apply_sets_config_dir_and_resume_flag(self):
         out = self.py("e = {'CLAUDE_CONFIG_DIR': 'x'}; n = G['accounts'].apply(c, 'P', e)\n"
                       "print(json.dumps([n, e.get('CLAUDE_CONFIG_DIR'), G['accounts'].resume_flags(c)]))")
