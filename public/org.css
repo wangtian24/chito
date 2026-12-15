@@ -79,6 +79,14 @@
 /* what you just sent, before the session's transcript has it */
 .org-pending { opacity: .75; }
 .org-pending-note { text-align: right; font: var(--meta-style) 400 12px var(--font-body); color: var(--color-muted); margin-top: 2px; }
+/* the chat queue (CHITO-45): waiting for the next turn, steering the running one, just sent */
+.org-q-chip { display: inline-block; padding: 0 6px; border-radius: 999px; font: 600 11px/18px var(--font-display); text-transform: uppercase; letter-spacing: .03em;
+  background: color-mix(in oklch, var(--color-muted) 18%, transparent); color: var(--color-ink-2); }
+.org-q-chip.steering { background: color-mix(in oklch, var(--color-accent) 20%, transparent); color: var(--color-accent-text); }
+.org-q-chip.sent { background: color-mix(in oklch, var(--bl-done, green) 20%, transparent); }
+.org-q-rm { padding: 0 4px; border: 0; background: none; cursor: pointer; font: 400 12px var(--font-body); color: var(--color-accent-text); text-decoration: underline; }
+.org-err-line { color: var(--bl-failed); }
+.org-send-btns { display: flex; flex-direction: column; gap: var(--space-xs); }
 
 
 

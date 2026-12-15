@@ -210,30 +210,46 @@ test('server: /api/bots cards, first chat starts a session via bl bot chat, conv
   assert.equal(fs.realpathSync(turn.cwd), fs.realpathSync(path.join(TMP, 'bots', 'cos')));
   assert.ok(turn.argv[turn.argv.indexOf('--disallowedTools') + 1].includes('Bash(bl run:*)'));
 
-  // a second message resumes the same session; while it runs, another send is refused
+  // a second message resumes the same session; while it runs, more sends wait in the chat queue (CHITO-45): a removed
+  // one never goes; a steer the (hook-less) fake never takes is taken back when the turn ends; the rest go as ONE next turn
   r = await post('/api/bots/cos/send', { text: 'slow one' });
   assert.equal(r.body.action, 'background');
   const busy = await post('/api/bots/cos/send', { text: 'too soon' });
-  assert.equal(busy.status, 409);
-  assert.equal((await get('/api/bots/cos')).body.bot.status, 'thinking');
-  assert.ok(await waitFor(async () => (await get('/api/bots/cos')).body.bot.status === 'asleep'));
-  assert.equal(calls().length, 3);
+  assert.equal(busy.status, 200, JSON.stringify(busy.body));
+  assert.equal(busy.body.action, 'waiting');
+  const drop = await post('/api/bots/cos/send', { text: 'drop me' });
+  const steer = await post('/api/bots/cos/send', { text: 'steer me', steer: true });
+  assert.equal(steer.body.action, 'steering', JSON.stringify(steer.body));
+  const msg = JSON.parse(await bl(['msg', 'show', String(steer.body.item.msg), '--json']));
+  assert.equal(msg.session_id, sid); assert.equal(msg.delivered, null);   // a messages row for the running session's hook
+  assert.equal((await post('/api/bots/cos/unqueue', { id: drop.body.item.id })).status, 200);
+  assert.equal((await post('/api/bots/cos/unqueue', { id: 99999 })).status, 404);
+  let det = (await get('/api/bots/cos')).body;
+  assert.equal(det.bot.status, 'thinking');
+  assert.deepEqual(det.queue.map(x => [x.text, x.state]), [['too soon', 'queued'], ['drop me', 'canceled'], ['steer me', 'steering']]);
+  assert.ok(await waitFor(async () => calls().length === 4 && (await get('/api/bots/cos')).body.bot.status === 'asleep', 20000), 'the queue ran as the next turn');
   assert.deepEqual(calls()[2].argv.slice(0, 2), ['--resume', sid]);
   assert.equal(calls()[2].argv[calls()[2].argv.indexOf('-p') + 1], 'slow one');
+  assert.equal(calls()[3].argv[calls()[3].argv.indexOf('-p') + 1], 'too soon\n\nsteer me');
+  assert.equal(JSON.parse(await bl(['msg', 'show', String(steer.body.item.msg), '--json'])).via, 'withdrawn');   // the hook can't hand it over again
+  det = (await get('/api/bots/cos')).body;
+  assert.deepEqual(det.queue.map(x => x.state), ['sent', 'canceled', 'sent']);
+  await new Promise(ok => setTimeout(ok, 3500));   // a later drain sends nothing more
+  assert.equal(calls().length, 4);
 
   // the session viewer's send on a bot's session goes the bot's way (its flags, its claim), not chito's generic resume
   r = await post(`/api/sessions/${sid}/send`, { text: '--force me', background: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.action, 'background');
-  assert.ok(await waitFor(async () => calls().length === 4 && (await get('/api/bots/cos')).body.bot.status === 'asleep'));
-  const v = calls()[3].argv;
+  assert.ok(await waitFor(async () => calls().length === 5 && (await get('/api/bots/cos')).body.bot.status === 'asleep'));
+  const v = calls()[4].argv;
   assert.equal(v[v.indexOf('-p') + 1], '--force me');   // a dash message reaches claude intact
   assert.ok(v.includes('--disallowedTools'));
-  assert.equal(calls()[3].bl_bot, 'cos');
+  assert.equal(calls()[4].bl_bot, 'cos');
 
-  // spend today: 4 Sonnet turns x (100k in x $2 + 10k out x $10) / 1M = $1.20
+  // spend today: 5 Sonnet turns x (100k in x $2 + 10k out x $10) / 1M = $1.50
   r = await get('/api/bots');
-  assert.equal(r.body.bots[0].spendToday, 1.2);
+  assert.equal(r.body.bots[0].spendToday, 1.5);
   assert.equal(r.body.bots[0].current_session, sid);
 });
 

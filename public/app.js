@@ -926,7 +926,9 @@ async function sendMessage(flip = false) {
     if (j.action === 'queued') refreshActive();
     toast(j.action === 'queued' ? t('Queued for the running session; its reply shows above the message box')
       : j.action === 'typed' ? t('Sent to running session ({tty})', { tty: j.tty })
-      : j.action === 'background' ? t('Running in the background') : t('Resumed in a new terminal window'));
+      : j.action === 'background' ? t('Running in the background')
+      : j.action === 'waiting' ? t('The bot is thinking: your message waits and goes as its next turn (see it on the Org page)')
+      : j.action === 'starting' ? t('Starting its first session, then sending (a minute or two)') : t('Resumed in a new terminal window'));
     setTimeout(() => loadList(), 2500);
   } catch (e) {
     toast(t('Send failed: {error}', { error: e.message }));

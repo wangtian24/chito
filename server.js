@@ -21,7 +21,8 @@ import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { withAccount, applyAccount, resumeFlags, refreshAccount, accountReady, pickAnyAccount, noteLimited } from './lib/accounts.js';
 import { createAnswers, whereText } from './lib/answers.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
-import { handleBots, sendToBot, openBot, invalidateBots, warmBots } from './lib/bots.js';
+import { handleBots, sendToBot, openBot, invalidateBots, warmBots, botQueueDeps } from './lib/bots.js';
+import { createChatQueue } from './lib/chat-queue.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders, flushTeamsPosts } from './lib/work-orders.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -265,7 +266,7 @@ const answers = createAnswers({
   run: blRun, facts: answerFacts, open: openAnswers, bgRuns, bot: botOfSession,
   getMeta: (id, rescan = false) => { if (rescan) scan(true); return getMeta(id); },
   live: id => liveSessions().get(id) || null,
-  sendToBot: (name, text) => sendToBot(BOT_DEPS, name, text),
+  sendToBot: (name, text) => sendToBot(BOT_DEPS, name, text, { direct: true }),   // answers keep their own queue (a 409 waits there)
   pickAccount: pickAnyAccount, noteLimited,
   start: (meta, prompt, onExit, { account, flags, fresh }) => {
     if (meta.source && !fresh) return startBackground(meta, prompt, onExit);
@@ -403,6 +404,12 @@ const BOT_DEPS = {
   bgRuns, startBackground, focusExisting, openInTerminal, bgEnv, bl: BL, send, readBody,
   blEnv: Object.fromEntries(['BL_HOME', 'BL_DB', 'BL_CLAUDE_BIN', 'BL_CLAUDE_PROJECTS'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
 };
+// Messages to a busy bot wait here and go out as its next turn, or steer the running one (CHITO-45, lib/chat-queue.js).
+// One instance owns the queue file: the live one, or a server on its own scratch backlog (BL_HOME). Any other (a test
+// server on the real backlog) has no queue, so a busy bot refuses there as before.
+if (PORT === 8791 || process.env.BL_HOME || process.env.CHITO_CHAT_QUEUE === '1') {
+  BOT_DEPS.chatQueue = createChatQueue(botQueueDeps(BOT_DEPS));
+}
 
 // Answers go out gzipped when they are big enough to matter (CHITO-23): compression runs on libuv's thread pool, never
 // on the event loop, and the gzip of a tagged body is kept by its ETag, so a body the server already compressed (the
@@ -827,6 +834,7 @@ if (PORT === 8791 || process.env.CHITO_DEPLOY_SCHEDULE === '1') startDeploySched
 // every merged mapcouch PR → one post in Slack #mapcouch-prs (lib/pr-feed.js)
 if (PORT === 8791 || process.env.CHITO_PR_FEED === '1') startPrFeed();
 // The live instance builds the slow answers once at startup, so the first page after a restart doesn't wait on them.
+server.once('listening', () => BOT_DEPS.chatQueue?.start());
 if (PORT === 8791 || process.env.CHITO_PREWARM === '1') server.once('listening', () => { warmBots(BOT_DEPS); backlogBody().catch(() => { }); });
 // Same for the Slack work-orders check (Settings → Work orders).
 if (PORT === 8791 || process.env.CHITO_WORK_ORDERS === '1') startWorkOrders({
