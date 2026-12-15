@@ -483,13 +483,55 @@ LEAN_SKILLS_OFF = tuple("anthropic-skills:" + s for s in (
 # claude.ai connectors no worker called (~1.8k tokens when connected). Not "claude.ai Arti": workers read and publish with it.
 LEAN_MCP_OFF = ("claude.ai Claude Docs",)
 
+# MC-COST-LAB-43: the superpowers plugin's SessionStart hook pastes its using-superpowers skill (~3.6k chars) into every
+# session. Workers don't need it, but they do use superpowers:* skills, and an edit to the plugin's own files would be
+# lost on the next plugin update. So workers run with the installed plugin off and load SUPERPOWERS_QUIET instead: the
+# same plugin name and manifest with its skills dir linked in, and no hooks.
+SUPERPOWERS_ID = "superpowers@claude-plugins-official"
+SUPERPOWERS_QUIET = HOME / "plugins" / "superpowers"
+
+def superpowers_quiet_dir():
+    """(Re)build SUPERPOWERS_QUIET from the installed superpowers plugin; its path, or None if it isn't installed."""
+    dirs = [os.environ.get("CLAUDE_CONFIG_DIR"), str(Path.home() / ".claude")]
+    for d in filter(None, dirs):
+        try:
+            rows = json.loads((Path(d) / "plugins" / "installed_plugins.json").read_text())["plugins"].get(SUPERPOWERS_ID) or []
+        except (OSError, ValueError, KeyError, AttributeError):
+            continue
+        src = next((Path(r["installPath"]) for r in rows if (Path(r.get("installPath", "")) / "skills").is_dir()), None)
+        if not src:
+            continue
+        try:
+            (SUPERPOWERS_QUIET / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+            manifest = (src / ".claude-plugin" / "plugin.json").read_text()
+            if not (SUPERPOWERS_QUIET / ".claude-plugin" / "plugin.json").is_file() or \
+                    (SUPERPOWERS_QUIET / ".claude-plugin" / "plugin.json").read_text() != manifest:
+                (SUPERPOWERS_QUIET / ".claude-plugin" / "plugin.json").write_text(manifest)
+            link = SUPERPOWERS_QUIET / "skills"
+            if not link.is_symlink() or os.readlink(link) != str(src / "skills"):
+                tmp = SUPERPOWERS_QUIET / "skills.tmp"
+                if tmp.is_symlink() or tmp.exists():
+                    tmp.unlink()
+                tmp.symlink_to(src / "skills")
+                os.replace(tmp, link)
+            return SUPERPOWERS_QUIET
+        except OSError:
+            return None
+    return None
+
 def worker_profile_flags(c, t):
-    """Extra claude flags for the ticket's worker_profile (project/label/global setting)."""
-    if setting(c, "worker_profile", t["project"], json.loads(t["labels"] or "[]")) != "lean":
-        return []
-    return ["--disallowedTools", ",".join(LEAN_TOOLS_OFF),
-            "--settings", json.dumps({"skillOverrides": {s: "off" for s in LEAN_SKILLS_OFF},
-                                      "deniedMcpServers": [{"serverName": s} for s in LEAN_MCP_OFF]})]
+    """Extra claude flags: every worker swaps superpowers for its hookless copy (MC-COST-LAB-43); the lean
+    worker_profile (project/label/global setting) also hides unused tools, skills and connectors."""
+    settings, flags = {}, []
+    quiet = superpowers_quiet_dir()
+    if quiet:
+        settings["enabledPlugins"] = {SUPERPOWERS_ID: False}
+        flags += ["--plugin-dir", str(quiet)]
+    if setting(c, "worker_profile", t["project"], json.loads(t["labels"] or "[]")) == "lean":
+        flags = ["--disallowedTools", ",".join(LEAN_TOOLS_OFF)] + flags
+        settings.update({"skillOverrides": {s: "off" for s in LEAN_SKILLS_OFF},
+                         "deniedMcpServers": [{"serverName": s} for s in LEAN_MCP_OFF]})
+    return flags + (["--settings", json.dumps(settings)] if settings else [])
 
 def worker_command(c, t, model, prompt):
     """Return an argv for built-in harnesses. A custom worker_cmd remains supported."""
