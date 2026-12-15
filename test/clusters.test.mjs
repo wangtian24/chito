@@ -34,7 +34,7 @@ before(async () => {
   const add = (title, ...a) => bl('add', 'DEMO', title, ...a);
   add('Pick the lake palette'); bl('claim', 'DEMO', 'DEMO-1', '--force'); bl('done', 'DEMO-1', '-m', 'Palette picked.', '--final');
   add('Draw shorelines at every zoom', '-b', 'One goal: shorelines that hold up at every zoom.\n\nDone when: every child is done.', '--after', 'DEMO-1');
-  for (const [t, b] of [['Smooth small islands', 'Done when: no island has fewer than 8 points.'], ['Keep names off the water line', 'x'], ['Fade shallow water', 'x'], ['Faster redraw while panning', 'x'], ['Export shorelines to SVG', 'x']]) add(t, '-b', b, '--parent', 'DEMO-2');
+  for (const [t, b] of [['Smooth small islands', 'Done when: no island has fewer than 8 points.'], ['Keep names off the water line', 'x'], ['Fade shallow water', 'x'], ['Faster redraw while panning', 'x'], ['Export shorelines to SVG, with every island, lagoon and river mouth kept as its own named path so it can be edited afterwards', 'x']]) add(t, '-b', b, '--parent', 'DEMO-2');
   add('Show river widths in the key', '--after', 'DEMO-2'); add('River mouths', '--parent', 'DEMO-8'); add('River names', '--parent', 'DEMO-8');
   add('Check the colors on a phone', '--after', 'DEMO-8'); add('Fix the print margin');
   asSession('claim', 'DEMO', 'DEMO-2', '--force');
@@ -91,6 +91,8 @@ test('project page: one row per cluster with 3/5 that opens its children; the gr
   assert.deepEqual(ks.slice(ks.indexOf('DEMO-2'), ks.indexOf('DEMO-2') + 6), ['DEMO-2', 'DEMO-3', 'DEMO-4', 'DEMO-5', 'DEMO-6', 'DEMO-7']);
   assert.equal(await page.locator('.bl-flight .bl-kid').count(), 5, 'open in the in-flight list too');
   assert.match(await page.textContent('.bl-h2-count'), /1 in progress/);
+  const [mark, text] = await page.$$eval('.bl-kid-tr[data-key="DEMO-7"] .bl-kid-mark, .bl-kid-tr[data-key="DEMO-7"] .bl-tt-text', ns => ns.map(n => n.getBoundingClientRect().toJSON()));
+  assert.ok(text.height > 25 && text.top < mark.bottom && text.left >= mark.right, 'a long title wraps beside its mark');
   await shot('project-table');
   await page.reload();
   await page.waitForSelector('.bl-kid-tr');   // remembered

@@ -2068,6 +2068,7 @@ html[data-font="figtree"][data-theme] { --font-display: "Figtree", ui-sans-serif
 .bl-kid.bl-canceled .bl-kid-title { color: var(--color-muted); text-decoration: line-through; }
 .bl-kid-tr td { background: color-mix(in oklch, var(--color-well) 45%, transparent); }
 .bl-kid-tr .bl-tt { font-weight: 400; flex-wrap: wrap; }
+.bl-kid-tr .bl-tt-text { flex: 1 1 0; min-width: 60%; }   /* a long title wraps beside its mark, not below it */
 .bl-kid-tr .bl-res { margin-left: 22px; }
 .bl-kid-mark { width: 12px; height: 9px; flex: none; align-self: flex-start; border-left: 1.5px solid var(--color-rule-2); border-bottom: 1.5px solid var(--color-rule-2); border-bottom-left-radius: 5px; margin-left: 4px; }
 .bl-d-root { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-sm); margin: 0 0 var(--space-sm); padding: 6px 10px; border: 1px solid var(--color-rule-sheet); border-radius: var(--radius-box); background: var(--color-well); }
