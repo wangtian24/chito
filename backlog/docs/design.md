@@ -128,12 +128,15 @@ A ticket assigned to `human` (a review, a test, a go/no-go, an answer) never run
 The briefing must record a **handoff packet** (`bl handoff KEY --packet -`). Every field is required, otherwise the command refuses it: a summary, how to see it (the preview URL and the command), links, **everything done and new** (each item with its PR), **what to test** (each step with what good and bad look like), known gaps, and 1 to 3 questions ending with the decision. Recording it moves the handoff through its phases:
 - **preparing**: AI-owned, while the packet is compiled;
 - **awaiting**: you're notified (a macOS notification, or `notify_human_cmd`, plus `notify_cmd`);
-- **discussing**: once you reply;
+- **discussing**: once you reply; chito has the answer in hand (`meta.handoff.answer`) until it is done, parked, or handed back with `meta.handoff.back` (what failed);
+- **parked**: answered and open on purpose, until `meta.handoff.park.until` or a new packet (`bl handoff KEY --phase parked --until ISO -m why`);
 - **done**: on `bl resolve`.
 
 chito shows the packet at the top of the ticket's panel: a preview button, the done list, a checklist of tests, gaps, the questions, and a reply box that sends your feedback into the handoff session.
 
 You can also resume the session (**Answer in terminal** on the board, or `o` in chito) and reply there. The session interviews you if your answer is unclear. It turns problems you report into new tickets (`--blocks` the decision, so it comes back to you once they land), records your words with `bl comment`, and closes the ticket with `bl resolve KEY -m "<decision>"`. No briefing yet? The board falls back to the worker or orchestrator session. Turn this off with `bl config global brief_humans false`.
+
+**Answers (CHITO-43, `bin/answers.py` + `lib/answers.js`).** A packet the human already answered can't go back to them: `--phase awaiting` and the identical packet are refused, with or without `--force`. chito writes each step with `bl answer KEY --put -` (one transaction; `expect` = the answer's id, so a newer answer wins) and logs it as an `answer` event (`data.what`: sent, retried, queued, handled, parked, returned; `data.why`: account, limit, restart, nudge, fresh, busy, api). `bl answers [--days N] [--json]` counts them and lists what is in hand or parked. `bl status --json` puts those tickets in `in_hand`, not `needs_human`. `bl account pick --any` / `bl account limited NAME` (claude's message on stdin) choose the account. Only the instance on :8791 (or `CHITO_ANSWERS=1`) picks up answers left by another process.
 
 ## 5c. Milestones and showcases
 A project's roadmap is an ordered list of milestones (`bl milestone add PROJ "Title" [--trigger all|deploy|manual] [--gate KEY] [--showcase screenshot|demo|localhost|link|none] [--due DATE]`). Tickets join one with `--milestone PROJ-M1`.

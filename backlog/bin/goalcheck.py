@@ -202,16 +202,16 @@ def parse_reply(text):
 LEAN_FLAGS = ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands"]
 
 
-def ask_model(prompt, model, project=None):
+def ask_model(prompt, model, project=None, parse=None, account=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BL_") and k != "CLAUDE_CODE_SESSION_ID"}
-    B.accounts.apply(B.connect(), project, env)
+    B.accounts.apply(B.connect(), project, env, account)
     # One call, never resumed: a 1h cache write (2x input) buys nothing over a 5m one (1.25x). MC-COST-LAB-2: -$29/wk.
     env["FORCE_PROMPT_CACHING_5M"] = "1"
-    r = subprocess.run(["claude", "-p", prompt, "--model", model, *LEAN_FLAGS], cwd=str(Path.home()), env=env,
+    r = subprocess.run([os.environ.get("BL_CLAUDE_BIN") or "claude", "-p", prompt, "--model", model, *LEAN_FLAGS], cwd=str(Path.home()), env=env,
                        capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     if r.returncode != 0 or not r.stdout.strip():
         raise RuntimeError(f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}")
-    return parse_reply(r.stdout)
+    return (parse or parse_reply)(r.stdout)
 
 
 # ---------------------------------------------------------------- the prior, the threshold, the budget

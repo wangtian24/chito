@@ -223,6 +223,16 @@ session takes it as its decision and is resolved. A question raised again gets a
 answer from chito, done or canceled is said there. The first run posts only `decisionsBackfill` projects in
 ~/.config/chito/work-orders.json and records the rest silently; `"decisions": false` turns it off.
 
+**Your answers always go through** (lib/answers.js, CHITO-43). Once you answer a waiting ticket, on the board or in
+Slack, chito owns that answer until something was done with it; you never send it twice. The row turns to "Handling your
+answer". A session from your other Claude account is resumed with `--allow-account-switch`; at a usage limit the answer
+goes out on the other account, or waits ("Sends at 12:50 PM, when the limit resets"). After each run chito checks what
+happened: rules first (closed, a new packet, work filed), one small Sonnet call (`bl answer KEY --check`) when they can't
+tell. If it isn't done, the session is resumed once with what is missing, then one fresh session takes over; only then is
+it yours again, with what failed, your answer kept and a **Retry** (in Slack: reply `retry`). Answered and open on purpose
+(a time gate) = **parked**: off the list until its date (`bl handoff KEY --phase parked --until ISO -m why`). The answer
+lives on the ticket, so a chito restart picks it up where it was. `bl answers` counts them: sent, auto-retried, handed back.
+
 **Asking a bot over HTTP** (channel-agnostic, for other front ends such as yupp-agent):
 
 | Call | Body / answer |

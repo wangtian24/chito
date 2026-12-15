@@ -11,14 +11,15 @@ import { scan, scanGeneration, getMeta, getOtherItems, mergeArtiDocs, HOME, PROJ
 import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
 import { artiList, joinDocs } from './lib/arti.js';
-import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, handoffActivity, inboxUnread, inboxAnswer, botOfSession, projectKeys } from './lib/backlog.js';
+import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, answerFacts, openAnswers, inboxUnread, inboxAnswer, botOfSession, projectKeys } from './lib/backlog.js';
 import { workerModel } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
 import { startPrFeed, prFeedStatus } from './lib/pr-feed.js';
 import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
-import { withAccount, resumeFlags, refreshAccount } from './lib/accounts.js';
+import { withAccount, applyAccount, resumeFlags, refreshAccount, accountReady, pickAnyAccount, noteLimited } from './lib/accounts.js';
+import { createAnswers, whereText } from './lib/answers.js';
 import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
 import { handleBots, sendToBot, openBot, invalidateBots, warmBots } from './lib/bots.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders, flushTeamsPosts } from './lib/work-orders.js';
@@ -206,12 +207,15 @@ const BG_ALLOWED_TOOLS = process.env.CHITO_BG_ALLOWED_TOOLS ?? [
   'Bash(gh pr checks:*)', 'Bash(gh issue view:*)', 'Bash(gh issue list:*)',
 ].join(',');
 
-function backgroundArgs(meta, prompt) {
-  if (meta.source === 'pi') return [BG_BIN.pi, ['--session', meta.file, '-p', prompt]];
-  if (meta.source === 'codex') return [BG_BIN.codex, ['exec', 'resume', meta.id, prompt]];
+// account flags: resumeFlags() unless given. fresh: a new session with this id instead of a resume (always Claude).
+function backgroundArgs(meta, prompt, { accountFlags = resumeFlags(), fresh = false } = {}) {
+  if (!fresh) {
+    if (meta.source === 'pi') return [BG_BIN.pi, ['--session', meta.file, '-p', prompt]];
+    if (meta.source === 'codex') return [BG_BIN.codex, ['exec', 'resume', meta.id, prompt]];
+  }
   const mode = lastPermissionMode(meta.file);
   const flags = CLAUDE_FLAGS ? CLAUDE_FLAGS.split(/\s+/).filter(Boolean) : [];
-  return [BG_BIN.claude, ['--resume', meta.id, ...resumeFlags(), ...flags, ...(mode ? ['--permission-mode', mode] : []),
+  return [BG_BIN.claude, [fresh ? '--session-id' : '--resume', meta.id, ...accountFlags, ...flags, ...(mode ? ['--permission-mode', mode] : []),
     ...(BG_ALLOWED_TOOLS ? ['--allowedTools', BG_ALLOWED_TOOLS] : []), '-p', prompt]];
 }
 
@@ -221,14 +225,15 @@ function bgInfo(id) {
 }
 
 // Don't let chito's own environment (if it was started inside a Claude Code session) leak into the run.
-function bgEnv() {
+function bgEnv(account = null) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^(BL_|CLAUDE_CODE_)|^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT)$/.test(k)) delete env[k];
-  return withAccount(env);   // the Claude account bl picks (lib/accounts.js)
+  return account ? applyAccount(env, account) : withAccount(env);   // the Claude account bl picks (lib/accounts.js)
 }
 
 // cmd overrides what runs ({ bin, args, env, input: text for its stdin }): a bot's turn is `bl bot chat NAME`, with the bot's own flags (lib/bots.js).
-function startBackground(meta, prompt, onExit, cmd = null) {
+async function startBackground(meta, prompt, onExit, cmd = null) {
+  if (!cmd && !meta.source) await accountReady();   // its flags and its env must be the same account's (CHITO-43)
   const dir = meta.cwd && fs.existsSync(meta.cwd) ? meta.cwd : HOME;
   const [bin, args] = cmd ? [cmd.bin, cmd.args] : backgroundArgs(meta, prompt);
   fs.mkdirSync(BG_LOG_DIR, { recursive: true });
@@ -253,46 +258,24 @@ function startBackground(meta, prompt, onExit, cmd = null) {
   });
 }
 
-// Handoff answers sent from the board (CHITO-14). They go into the ticket's history first, so they survive whatever the
-// session or the human does next. A background run that ends without doing anything (no event on the ticket by anyone but
-// chito, none anywhere by the session), or whose last words say bl was refused, brings the ticket back to the human as
-// waiting, with that message, reopening it if they marked it done meanwhile. A chito restart mid-run skips the check.
-const BLOCKED_RE = /requires approval|approve `?bl\b|\bbl\b[^\n]{0,60}\b(declined|denied|refused)|permission (was )?denied/i;
-
-async function recordHandoffAnswers(key, sessionId, text, how) {
-  await blRun(['comment', key, `Answers sent to session ${sessionId.slice(0, 8)} (${how}):\n${text}`]).catch(e => console.error('chito: comment', key, e.message));
-}
-
-// The final message of a headless run: its log after chito's header, minus CLI warnings and the exit line.
-function bgReply(log) {
-  try {
-    const body = fs.readFileSync(log, 'utf8').split('\n').filter(l => !/^# /.test(l) && !/^Warning: /.test(l)).join('\n').trim();
-    return body.length > 1500 ? '…' + body.slice(-1500) : body;
-  } catch { return ''; }
-}
-
-async function afterHandoffRun(key, sessionId, since, code, log, harness) {
-  if (since == null) return;   // no baseline: can't tell, so don't guess
-  const act = await handoffActivity(key, sessionId, since);
-  if (!act) return;
-  const t = JSON.parse(await blRun(['show', key, '--json'], null, 60000));
-  if (t.state === 'canceled') return;
-  const reply = bgReply(log);
-  // Codex and pi print the whole turn, not just the last message, so only Claude's reply is read for a block.
-  const blocked = harness === 'claude' && BLOCKED_RE.test(reply) && t.state !== 'done';
-  if (act.acted && !blocked) {
-    // It acted but left the ticket open and still "discussing" (a follow-up question, or fixes filed with --blocks):
-    // it is the human's again, now or when the fixes land, so the board stops showing it as in hand.
-    if (t.state !== 'done' && t.meta?.handoff?.phase === 'discussing') await blRun(['handoff', key, '--phase', 'awaiting', '--force'], null, 60000).catch(e => console.error('chito: handoff', key, e.message));
-    return;
-  }
-  const why = act.acted ? 'reported that bl was refused' : `ended without acting on your answers (exit ${code})`;
-  const step = (args, label) => blRun(args, null, 60000).catch(e => console.error(`chito: ${label}`, key, e.message));
-  await step(['comment', key, `The background session ${sessionId.slice(0, 8)} ${why}, so this is back with you. Its last message:\n${reply || '(none)'}`], 'comment');
-  if (t.state === 'done') await step(['move', key, 'todo'], 'reopen');
-  await step(['handoff', key, '--phase', 'awaiting', '--force'], 'handoff');
-  await step(['tldr', key, '--by', 'chito', `Your answers did not get through: the session ${act.acted ? 'was refused bl' : 'stopped without acting'}. Send them again or answer in the terminal; its message is in the history.`], 'tldr');
-}
+// The owner's answers to waiting tickets (lib/answers.js, CHITO-43): sent, checked, retried, queued at a usage limit and
+// parked there; what it keeps is on the ticket. Only the live instance picks up answers another one left behind (a
+// restart), so a test server on the real backlog never resumes anything by itself.
+const answers = createAnswers({
+  run: blRun, facts: answerFacts, open: openAnswers, bgRuns, bot: botOfSession,
+  getMeta: (id, rescan = false) => { if (rescan) scan(true); return getMeta(id); },
+  live: id => liveSessions().get(id) || null,
+  sendToBot: (name, text) => sendToBot(BOT_DEPS, name, text),
+  pickAccount: pickAnyAccount, noteLimited,
+  start: (meta, prompt, onExit, { account, flags, fresh }) => {
+    if (meta.source && !fresh) return startBackground(meta, prompt, onExit);
+    const [bin, args] = backgroundArgs(meta, prompt, { accountFlags: flags, fresh });
+    return startBackground(meta, prompt, onExit, { bin, args, env: bgEnv(account) });
+  },
+  // The `claude` process running this session (its id is on the command line), if one is.
+  pidOf: async id => Number((await run('pgrep', ['-f', '--', `--(resume|session-id) ${id}`]).catch(() => '')).split('\n')[0]) || null,
+}, { adopt: PORT === 8791 || process.env.CHITO_ANSWERS === '1', tickMs: Number(process.env.CHITO_ANSWERS_TICK_MS) || 15000 });
+const answerBody = A => ({ ok: true, action: A.state === 'queued' ? 'waiting' : A.state === 'delivered' ? 'queued' : 'background', state: A.state, until: A.until || null, reason: A.reason || null, where: whereText(A), bg: bgInfo(A.run_session || A.session) });
 
 function readBody(req, limit = 200_000) {
   return new Promise((resolve, reject) => {
@@ -723,6 +706,11 @@ const server = http.createServer(async (req, res) => {
       return execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout: 20000 }, (err, stdout, stderr) =>
         { clearTeamsCache(); invalidateBots(); return err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }); });
     }
+    const am = p.match(/^\/api\/answers\/([A-Za-z0-9_.-]{1,80})\/retry$/);
+    if (am) {
+      if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+      try { return send(res, 200, answerBody(await answers.retry(am[1].toUpperCase()))); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
     let bm = p.match(/^\/api\/backlog\/ticket\/([A-Za-z0-9_.-]{1,80})$/);
     if (bm && req.method === 'GET') {
       const t = await backlogTicket(decodeURIComponent(bm[1]).toUpperCase());
@@ -742,17 +730,21 @@ const server = http.createServer(async (req, res) => {
       const id = m[1];
       if (!UUID_RE.test(id)) return send(res, 400, { error: 'bad id' });
       let meta = getMeta(id);
-      if (!meta) return send(res, 404, { error: 'not found' });
-      if (meta.source) { scan(true); meta = getMeta(id); if (!meta) return send(res, 404, { error: 'not found' }); }
+      if (!meta && m[2] !== '/send') return send(res, 404, { error: 'not found' });   // (an answer still goes through without its session)
+      if (meta?.source) { scan(true); meta = getMeta(id); if (!meta) return send(res, 404, { error: 'not found' }); }
       if (m[2] === '/send') {
         if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
         let text = '';
-        let background = false, ticket = null;
+        let background = false, ticket = null, via = 'board';
         try {
           const b = JSON.parse(await readBody(req)); text = String(b.text || '').trim(); background = b.background === true;
           ticket = typeof b.ticket === 'string' && KEY_RE.test(b.ticket) ? b.ticket : null;   // a handoff answer for this ticket
+          if (b.via === 'slack') via = 'slack';
         } catch { return send(res, 400, { error: 'bad body' }); }
         if (!text) return send(res, 400, { error: 'empty message' });
+        if (!meta && !ticket) return send(res, 404, { error: 'not found' });
+        // An answer to a waiting ticket: chito owns it until something was done with it (lib/answers.js).
+        if (ticket) return send(res, 200, answerBody(await answers.send({ key: ticket, session: id, text, via })));
         // A bot's session only runs with the bot's own flags and claim (lib/bots.js), never chito's generic resume.
         const bot = meta.source ? null : await botOfSession(id).catch(() => null);
         if (bot) {
@@ -769,30 +761,21 @@ const server = http.createServer(async (req, res) => {
           const tk = tickets.find(x => x.role === 'worker')?.key;
           try {
             const outp = await blRun(['msg', 'send', id, '-', ...(tk ? ['--ticket', tk] : []), '--json'], text);
-            if (ticket) await recordHandoffAnswers(ticket, id, text, 'queued to the running session');
             return send(res, 200, { ok: true, action: 'queued', id: JSON.parse(outp).id });
           } catch (e) { return send(res, 500, { error: e.message }); }
         }
         // A typed newline would submit early in the live TUI, so flatten for that path.
         const existing = meta.source ? null : await focusExisting(id, text.replace(/\s*\n\s*/g, ' '));
-        if (existing?.state === 'focused') {
-          if (ticket) await recordHandoffAnswers(ticket, id, text, 'typed into its terminal');
-          return send(res, 200, { ok: true, action: 'typed', terminal: TERMINAL, ...existing });
-        }
+        if (existing?.state === 'focused') return send(res, 200, { ok: true, action: 'typed', terminal: TERMINAL, ...existing });
         if (existing?.state === 'running-elsewhere') return send(res, 409, { error: `It is running in the background (pid ${existing.pid}) with no terminal to type into; open it to get a forked copy, or wait for it to finish` });
         if (background) {
           bgRuns.set(id, { pid: null, startedAt: new Date().toISOString(), log: null, harness: meta.source || 'claude' });   // holds the slot while bl runs
-          let since = null, bg;
+          let bg;
           try {
-            if (ticket) {
-              since = (await handoffActivity(ticket, id).catch(() => null))?.maxId ?? null;
-              await recordHandoffAnswers(ticket, id, text, 'background');
-            }
-            bg = await startBackground(meta, text, ticket ? (code, log) => afterHandoffRun(ticket, id, since, code, log, meta.source || 'claude') : null);
+            bg = await startBackground(meta, text, null);
           } catch (e) { bgRuns.delete(id); throw e; }
           return send(res, 200, { ok: true, action: 'background', bg });
         }
-        if (ticket) await recordHandoffAnswers(ticket, id, text, 'resumed in a terminal');
         await openInTerminal(resumeCommand(meta, text));
         return send(res, 200, { ok: true, action: 'resumed', terminal: TERMINAL });
       }
@@ -832,10 +815,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+refreshAccount();   // known before the first send (CHITO-43)
 const t0 = Date.now();
 const n = scan(true).length;
 console.log(`[chito] indexed ${n} sessions in ${Date.now() - t0}ms from ${PROJECTS_DIR}`);
 server.listen(PORT, HOST, () => console.log(`[chito] http://localhost:${PORT}`));
+answers.start();
 // Only the long-running instance on the default port runs the deploy schedule (not test servers on other ports).
 if (PORT === 8791 || process.env.CHITO_DEPLOY_SCHEDULE === '1') startDeploySchedule();
 // every merged mapcouch PR → one post in Slack #mapcouch-prs (lib/pr-feed.js)
@@ -855,12 +840,11 @@ if (PORT === 8791 || process.env.CHITO_WORK_ORDERS === '1') startWorkOrders({
     if (!UUID_RE.test(sessionId)) throw new Error('bad session id');
     const r = await fetch(`http://127.0.0.1:${PORT}/api/sessions/${sessionId}/send`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' },
-      body: JSON.stringify({ text, background: true, ticket: key }), signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ text, background: true, ticket: key, via: 'slack' }), signal: AbortSignal.timeout(60000),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `send failed (${r.status})`);
-    await blRun(['handoff', key, '--phase', 'discussing'], null, 60000).catch(e => console.error('chito: handoff', key, e.message));
-    return j.action === 'typed' ? 'typed into its open session' : j.action === 'queued' ? 'sent to the running session; it picks it up on its next step'
-      : j.action === 'resumed' ? 'resumed in a terminal' : 'sent to its session, which is answering in the background';
+    return j.where;
   },
+  retryAnswer: async key => whereText(await answers.retry(key)),
 });

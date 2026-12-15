@@ -15,6 +15,7 @@ import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOT
 import goalcheck  # noqa: E402  goalcheck.py: bl goal, the post-finish goal checker and its nudges (CHITO-18)
 import accounts  # noqa: E402  accounts.py: bl account, which Claude account (CLAUDE_CONFIG_DIR) runs what (CHITO-ACCOUNTS)
 import clusters  # noqa: E402  clusters.py: bl cluster, a root ticket with flat children run as one session (CHITO-42)
+import answers  # noqa: E402  answers.py: bl answer(s), the owner's answers to waiting tickets and parking (CHITO-43)
 import fresh_base  # noqa: E402  fresh_base.py: new worktrees start from freshly fetched origin/<default> (MC-OPS-227)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
@@ -1925,7 +1926,10 @@ When the human answers (in this session, later):
   (so this decision waits for the fixes), or `--after {key}` when it can follow.
 - Record their words: `bl comment {key} "<decision and reasons>"`.
 - When they give the decision, close it: `bl resolve {key} -m "<decision, by the human, and what follows>"`.
-  If fixes were filed first, leave {key} open; it comes back to them when the fixes land."""
+  If fixes were filed first, leave {key} open; it comes back to them when the fixes land.
+- If it must stay open on purpose after their answer (a time gate, a schedule closes it), park it:
+  `bl handoff {key} --phase parked --until <ISO time it should come back> -m "<why>"`. Never just leave it open: every
+  answer has to end in a closed ticket, filed work, a new packet or a parked ticket. chito checks this when you stop."""
 
 TLDR_RULE = ("at most 3 short sentences of plain words; if it needs more, use '- ' bullets (at most 6, one line each). "
              "Lead with what the human must do or decide. Anything longer belongs in a picture or mock, not prose.")
@@ -2103,19 +2107,31 @@ def cmd_handoff(a):
                 pk["tldr"] = check_tldr(pk["tldr"], "the packet's tldr")
             if pk.get("pics"):
                 pk["pics"] = stash_pics(t["key"], pk["pics"])
+            h0 = handoff_of(t)
+            if h0.get("answered_at") and not a.force and answers.same_ask(h0.get("packet"), pk):
+                die(f"{t['key']}: the human already answered exactly this packet. Ask only what is new, or if it stays open on "
+                    f"purpose: `bl handoff {t['key']} --phase parked --until <ISO time> -m \"why\"`.")
             sid = session_id()
             if pk.get("tldr"):
                 set_tldr(c, t["key"], pk["tldr"], "handoff"); t = ticket(c, a.key)
-            h = set_handoff(c, t, packet=pk, phase="awaiting", session=sid or handoff_of(t).get("session"), ready_at=now(), answered_at="")
+            for k in ("back", "park"):
+                h0.pop(k, None)
+            answers.save(c, t, h0); t = ticket(c, a.key)
+            set_handoff(c, t, packet=pk, phase="awaiting", session=sid or handoff_of(t).get("session"), ready_at=now(), answered_at="")
             event(c, "handoff", t["key"], body=f"handoff ready: {pk['summary'][:200]}", data={"phase": "awaiting"})
             notify_human(c, t, (pk.get("tldr") or pk["summary"])[:180])
             print("awaiting: the human has been notified")
+        elif a.phase == "parked":
+            answers.park(c, t, getattr(a, "until", None), getattr(a, "message", None))
+            event(c, "handoff", t["key"], body="handoff phase: parked" + (f" until {a.until}" if a.until else "") + (f": {a.message}" if a.message else ""))
+            print("parked")
         elif a.phase:
             h = handoff_of(t)
-            if a.phase == "awaiting" and h.get("answered_at") and h["answered_at"] >= h.get("ready_at", "") and not a.force:
+            if a.phase == "awaiting" and h.get("answered_at") and h["answered_at"] >= h.get("ready_at", ""):
                 # The human answers on the board, not in this session: it would show the asks they just answered.
                 die(f"{t['key']} was answered after its packet, and the board still shows those asks. Put what you need now in a "
-                    f"new packet (`bl handoff {t['key']} --packet -`, asks = only what is still open); it moves the ticket to awaiting.")
+                    f"new packet (`bl handoff {t['key']} --packet -`, asks = only what is still open); it moves the ticket to awaiting. If it stays open "
+                    f"on purpose: `bl handoff {t['key']} --phase parked --until <ISO time> -m \"why\"`.")
             set_handoff(c, t, phase=a.phase, **({"answered_at": now()} if a.phase == "discussing" else {}))
             event(c, "handoff", t["key"], body=f"handoff phase: {a.phase}")
             print(a.phase)
@@ -2316,15 +2332,16 @@ def cmd_status(a):
         cnt = {r["state"]: r["n"] for r in c.execute("SELECT state, count(*) n FROM tickets WHERE project=? AND parent IS NULL GROUP BY state", (p["key"],))}   # a cluster counts once
         tot = sum(cnt.values())
         rd = ready(c, p["key"])
-        human = c.execute("""SELECT key,title,state FROM tickets t WHERE project=? AND (state IN ('failed','in_review')
+        human = c.execute("""SELECT key,title,state,meta FROM tickets t WHERE project=? AND (state IN ('failed','in_review')
                  OR (state='todo' AND assignee='human' AND NOT EXISTS (SELECT 1 FROM deps d JOIN tickets b ON b.key=d.blocker
                      WHERE d.ticket=t.key AND b.state NOT IN ('done','canceled'))))""", (p["key"],)).fetchall()
+        human, hand = answers.split(human)   # answered (chito has it in hand) or parked: not waiting on them
         runs = c.execute("SELECT * FROM runs WHERE project=? AND status='running'", (p["key"],)).fetchall()
         orphan = bool(c.execute(f"SELECT 1 FROM projects p WHERE key=? AND status='executing' AND executor='session' AND {orphan_sql(c)}",
                                 (p["key"],)).fetchone()) and not runs
         res.append({"project": p["key"], "team": p["team"], "desk": bool(p["desk"]), "status": p["status"], "executor": p["executor"], "evergreen": bool(p["evergreen"]),
                     "owner": p["owner"], "orphaned": orphan, "counts": cnt, "ready": [r["key"] for r in rd],
-                    "needs_human": [dict(h) for h in human], "runs": [dict(r) for r in runs]})
+                    "needs_human": human, "in_hand": hand, "runs": [dict(r) for r in runs]})
         lines.append(f"{p['key']} [{p['status']}, {p['executor']}{', desk' if p['desk'] else ', evergreen' if p['evergreen'] else ''}"
                      f"{', ORPHANED' if orphan else ''}]: {cnt.get('done', 0)}/{tot} done · " +
                      " ".join(f"{s}={cnt[s]}" for s in STATES if s in cnt and s != "done") +
@@ -3114,7 +3131,7 @@ def _mtime():
     m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
                                    Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve(),
                                    Path(bots.posts.__file__).resolve(), Path(bots.brief.__file__).resolve(),
-                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
+                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(answers.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -4371,7 +4388,9 @@ def main():
     p = P("tldr", cmd_tldr); p.add_argument("key"); p.add_argument("text", nargs="?", help="the TL;DR, - for stdin, '' to clear; none prints it")
     p.add_argument("--by")
     p = P("handoff", cmd_handoff); p.add_argument("key"); p.add_argument("--packet", help="packet JSON file, or - for stdin")
-    p.add_argument("--phase", choices=["preparing", "awaiting", "discussing"]); p.add_argument("--force", action="store_true")
+    p.add_argument("--phase", choices=["preparing", "awaiting", "discussing", "parked"]); p.add_argument("--force", action="store_true")
+    p.add_argument("--until", help="with --phase parked: when it comes back to the human (ISO time, UTC unless it says)")
+    p.add_argument("-m", "--message", help="with --phase parked: why it stays open")
     p = P("done", cmd_done); p.add_argument("key"); p.add_argument("-m", "--message"); p.add_argument("--tldr", help="for the human, if it lands on them (review): " + TLDR_RULE); p.add_argument("--force", action="store_true")
     p.add_argument("--final", action="store_true", help="skip review: go straight to done")
     p.add_argument("--force-merge", dest="force_merge", action="store_true", help="mark done even though a linked PR is not merged")
@@ -4390,6 +4409,7 @@ def main():
     p.add_argument("--force-merge", dest="force_merge", action="store_true", help="mark done even though a linked PR is not merged")
     p.add_argument("--reset", action="store_true", help="with todo: reset attempts")
     accounts.add_parser(P)
+    answers.add_parser(P)
     p = P("set", cmd_set); p.add_argument("key"); p.add_argument("fields", nargs="+", help="field=value")
     p = P("config", cmd_config); p.add_argument("scope", help="global | MAP | project:MAP | repo:/path/to/repo | label:ui")
     p.add_argument("key", nargs="?"); p.add_argument("value", nargs="?"); p.add_argument("extra", nargs="*")
@@ -4466,6 +4486,7 @@ bots.bind(globals())
 goalcheck.bind(globals())
 accounts.bind(globals())
 clusters.bind(globals())
+answers.bind(globals())
 
 if __name__ == "__main__":
     main()
