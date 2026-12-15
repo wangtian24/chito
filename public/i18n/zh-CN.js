@@ -1464,4 +1464,12 @@ export default {
   "No weekly limit": "没有每周限制",
   "ChatGPT sign-in": "ChatGPT 登录",
   "not checked yet": "还没检查",
+  "Cluster: one session runs these {total} tickets, {done} done. Click to show or hide them.": "工单组：一个会话处理这 {total} 个工单，已完成 {done} 个。点击展开或收起。",
+  "Cluster: {done} of {total} tickets done": "工单组：{total} 个工单已完成 {done} 个",
+  "cluster": "工单组",
+  "Part of cluster": "所属工单组",
+  "Its session": "它的会话",
+  "Cluster": "工单组",
+  "One session runs this ticket and its children, one or several PRs": "一个会话处理此工单及其子工单，可有一个或多个 PR",
+  "Runs in the session of {key}": "在 {key} 的会话中运行",
 };

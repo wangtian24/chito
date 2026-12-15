@@ -11,6 +11,7 @@ const ago = iso => {
 const until = iso => { const m = Math.max(0, Math.round((new Date(iso) - Date.now()) / 60000)); return t('in {n} min', { n: m }); };
 
 let data = null, poll = null;
+const openClusters = new Set();   // clusters opened in Recent orders, kept across refreshes
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'x-chito': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
   const d = await r.json();
@@ -125,6 +126,27 @@ function render() {
         a.href = `/projects/${encodeURIComponent(k.replace(/-\d+$/, ''))}/${encodeURIComponent(k)}`;
         a.append(el('b', null, k), el('span', null, STATE_TEXT[o.states[k]] || o.states[k] || ''));
         tk.append(a);
+        // A cluster: one chip with its progress, which opens its children's.
+        const kids = o.clusters?.[k]?.kids || [];
+        if (!kids.length) continue;
+        const live = kids.filter(x => x.state !== 'canceled');
+        const box = el('div', 'wo-kids'); box.hidden = !openClusters.has(k);
+        const b = el('button', `bl-cl${box.hidden ? '' : ' open'}`); b.type = 'button';
+        b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+        b.append(el('span', 'num', `${live.filter(x => x.state === 'done').length}/${live.length}`));
+        b.title = t('Cluster: one session runs these {total} tickets, {done} done. Click to show or hide them.', { total: live.length, done: live.filter(x => x.state === 'done').length });
+        b.setAttribute('aria-label', b.title); b.setAttribute('aria-expanded', String(!box.hidden));
+        b.addEventListener('click', () => {
+          box.hidden = !box.hidden; b.classList.toggle('open', !box.hidden); b.setAttribute('aria-expanded', String(!box.hidden));
+          if (box.hidden) openClusters.delete(k); else openClusters.add(k);
+        });
+        for (const x of kids) {
+          const c = el('a', 'wo-chip st-' + x.state); c.title = x.title || '';
+          c.href = `/projects/${encodeURIComponent(x.key.replace(/-\d+$/, ''))}/${encodeURIComponent(x.key)}`;
+          c.append(el('b', null, x.key), el('span', null, STATE_TEXT[x.state] || x.state));
+          box.append(c);
+        }
+        tk.append(b, box);
       }
       if (o.queued) tk.append(el('span', 'wo-chip st-todo', t('queued')));
       else if (!o.tickets.length) tk.append(el('span', 'wo-none', o.error ? o.error : t('nothing filed')));
