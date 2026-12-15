@@ -1803,8 +1803,9 @@ Do not mark the ticket done and do not change other tickets in this first turn.
 
 When the human answers (in this session, later):
 - First run `bl handoff {key} --phase discussing` so the board shows you are on it.
-- Interview briefly if their answer is ambiguous; one question at a time. Each time you stop to wait for them,
-  run `bl handoff {key} --phase awaiting` first, so the board shows it is back with them.
+- They answer on the board and do not read this session, so a question asked here never reaches them. Each time you
+  need them again (an ambiguous answer, a follow-up, the next decision), record a new packet with only the asks still
+  open (`bl handoff {key} --packet -`); it replaces the answered asks on the board and moves the ticket to awaiting.
 - Turn every problem they report into a ticket: `bl add {p['key']} "<fix>" -b "<what they saw, where, what they expect>" --blocks {key}`
   (so this decision waits for the fixes), or `--after {key}` when it can follow.
 - Record their words: `bl comment {key} "<decision and reasons>"`.
@@ -1990,11 +1991,16 @@ def cmd_handoff(a):
             sid = session_id()
             if pk.get("tldr"):
                 set_tldr(c, t["key"], pk["tldr"], "handoff"); t = ticket(c, a.key)
-            h = set_handoff(c, t, packet=pk, phase="awaiting", session=sid or handoff_of(t).get("session"), ready_at=now())
+            h = set_handoff(c, t, packet=pk, phase="awaiting", session=sid or handoff_of(t).get("session"), ready_at=now(), answered_at="")
             event(c, "handoff", t["key"], body=f"handoff ready: {pk['summary'][:200]}", data={"phase": "awaiting"})
             notify_human(c, t, (pk.get("tldr") or pk["summary"])[:180])
             print("awaiting: the human has been notified")
         elif a.phase:
+            h = handoff_of(t)
+            if a.phase == "awaiting" and h.get("answered_at") and h["answered_at"] >= h.get("ready_at", "") and not a.force:
+                # The human answers on the board, not in this session: it would show the asks they just answered.
+                die(f"{t['key']} was answered after its packet, and the board still shows those asks. Put what you need now in a "
+                    f"new packet (`bl handoff {t['key']} --packet -`, asks = only what is still open); it moves the ticket to awaiting.")
             set_handoff(c, t, phase=a.phase, **({"answered_at": now()} if a.phase == "discussing" else {}))
             event(c, "handoff", t["key"], body=f"handoff phase: {a.phase}")
             print(a.phase)
