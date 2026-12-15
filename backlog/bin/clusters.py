@@ -175,8 +175,9 @@ def _effective(c, t):
 
 
 # ---------------------------------------------------------------- grouping (inside the caller's transaction)
-def group(c, root, keys, made=False):
-    """Make `keys` children of `root`. Validates everything first; dies (and so rolls back) on the first problem."""
+def group(c, root, keys, made=False, fresh=False):
+    """Make `keys` children of `root`. Validates everything first; dies (and so rolls back) on the first problem.
+    fresh: they were just filed for this cluster (bl add --parent), so a setting nobody gave them is the root's."""
     r = B.ticket(c, root)
     root = r["key"]
     running = r["state"] == "in_progress"
@@ -200,12 +201,15 @@ def group(c, root, keys, made=False):
         if t["state"] != rstate:   # grouping must not start a backlog ticket, nor shelve a scheduled one
             B.die(f"can't group: {k} is {t['state']} and {root} is {rstate}; grouping doesn't change what is scheduled (bl move one of them first)")
         for what, v in _effective(c, t).items():
-            if v != rs[what]:
+            if v != rs[what] and not (fresh and not _meta(t).get(what.split()[0])):
                 B.die(f"can't group: {k} has {what} {v} and {root} has {rs[what]}; make them the same first")
         if running:
             ob = [b["key"] for b in B.open_blockers(c, k) if b["key"] != root and b["parent"] != root and b["key"] not in {x["key"] for x in ts}]
             if ob:
                 B.die(f"can't add {k} to the running {root}: {k} still waits on {', '.join(ob)}")
+            busy = _held_elsewhere(c, root) & set(json.loads(t["locks"]))
+            if busy:
+                B.die(f"can't add {k} to the running {root}: its lock {', '.join(sorted(busy))} is held by another running ticket")
     old = children(c, root)
     inside = {root, *(t["key"] for t in ts), *(k["key"] for k in old)}
     loop = _cycle(c, inside)
@@ -216,15 +220,35 @@ def group(c, root, keys, made=False):
         B.die(f"can't group: the tickets are in different milestones ({', '.join(sorted(stones))})")
 
     rm = _meta(r)
+    stone = next(iter(stones), None)
+    joining, outer = {t["key"] for t in ts}, {t["key"]: set() for t in ts}   # outer[k]: members k was recorded as waiting on
+    for o in ([r] if rm.get("cluster") else []) + old:   # a ticket the members knew from outside is now inside
+        m = rm if o["key"] == root else _meta(o)
+        rec = m.get("cluster")
+        if not rec:
+            continue
+        hit = {x: (B.moves.alias(c, x) or x) for x in rec["blockers"] + rec["dependents"]}
+        rec["inner"] += [x for x in rec["blockers"] if hit[x] in joining]
+        for x in rec["dependents"]:
+            if hit[x] in joining: outer[hit[x]].add(o["key"])
+        rec["blockers"] = [x for x in rec["blockers"] if hit[x] not in joining]
+        rec["dependents"] = [x for x in rec["dependents"] if hit[x] not in joining]
+        rec["joined_ms"] = stone
+        if o["key"] != root:
+            _save(c, o["key"], m)
+    if rm.get("cluster"):   # an edge the root itself had to a joining ticket, not one a member brought
+        known = {x for o in old for x in (_meta(B.ticket(c, o["key"])).get("cluster") or {}).get("inner", [])}
+        rm["cluster"]["inner"] += [b["key"] for b in B.blockers(c, root) if b["key"] in joining and b["key"] not in known | set(rm["cluster"]["inner"])]
     for t in ([] if rm.get("cluster") else [r]) + ts:   # each member's own edges, before any of them moves
         bs = [b["key"] for b in B.blockers(c, t["key"])]
         ds = [d["key"] for d in B.dependents(c, t["key"])]
         m = rm if t["key"] == root else _meta(t)
         m.pop("cluster_left", None)
         rec = {"at": B.now(), "blockers": [b for b in bs if b not in inside], "dependents": [d for d in ds if d not in inside],
-               "inner": [b for b in bs if b in inside], "milestone": t["milestone"], "priority": t["priority"]}
+               "inner": [b for b in bs if b in inside and not (b == root and outer.get(t["key"]))] + sorted(outer.get(t["key"], ())),
+               "milestone": t["milestone"], "joined_ms": stone, "priority": t["priority"]}
         if t["key"] == root:
-            rec["made"] = made
+            rec["made"], rec["go"] = made, bool(m.get("go"))
         else:
             rec["go"], rec["now"] = bool(m.pop("go", None)), bool(m.pop("now", None))   # the owner's order moves to the root
             if rec["go"]: rm["go"] = True
@@ -244,6 +268,8 @@ def group(c, root, keys, made=False):
         c.execute("DELETE FROM deps WHERE ticket=? OR blocker=?", (k, k))
         c.execute("UPDATE tickets SET parent=? WHERE key=?", (root, k))
         B.event(c, "cluster", k, body=f"joined cluster {root}; its dependencies moved there", data={"root": root})
+    if running:
+        unstage(c, root, f"{', '.join(t['key'] for t in ts)} joined the cluster")
     prio = min(x["priority"] for x in (r, *ts))
     if prio < r["priority"]:
         c.execute("UPDATE tickets SET priority=? WHERE key=?", (prio, root))
@@ -255,6 +281,81 @@ def group(c, root, keys, made=False):
     if off:
         note(f"{root} runs the whole cluster on {B.model_for(c, r)}; set for another model: {', '.join(off)} (bl set {root} model=…)")
     return [t["key"] for t in ts]
+
+
+def _held_elsewhere(c, root):
+    """Locks held by running tickets other than root (with their open children's)."""
+    rows = c.execute("SELECT t.locks FROM tickets t LEFT JOIN tickets r ON r.key=t.parent WHERE t.locks<>'[]' AND t.key<>:k AND coalesce(t.parent,'')<>:k "
+                     "AND (t.state='in_progress' OR (r.state='in_progress' AND t.state NOT IN ('done','canceled')))", {"k": root}).fetchall()
+    return {x for r in rows for x in json.loads(r["locks"])}
+
+
+def unstage(c, root, why):
+    """A staged root got more to do: its branch isn't the finished code any more, so nobody may start on it."""
+    m = _meta(B.ticket(c, root))
+    if not m.pop("staged", None):
+        return
+    _save(c, root, m)
+    B.event(c, "stage", root, body=f"unstaged: {why}; stage it again once that code is written")
+    for f in c.execute("SELECT t.key FROM deps d JOIN tickets t ON t.key=d.ticket WHERE d.blocker=? AND t.state='in_progress'", (root,)).fetchall():
+        B.event(c, "comment", f["key"], body=f"{root} is no longer staged ({why}): its branch will change. Don't merge before it is done.")
+
+
+def _record(c, t, side, key, add=True):
+    m = _meta(B.ticket(c, t["key"]))
+    rec = m.get("cluster")
+    if not rec or (key in rec[side]) == add:
+        return
+    rec[side] = rec[side] + [key] if add else [x for x in rec[side] if x != key]
+    _save(c, t["key"], m)
+
+
+def record_edge(c, t, b):
+    """`t waits on b` was asked for and at least one is a child: the edge goes to its root, and the child keeps a record."""
+    if root_key(t) == root_key(b):
+        return _record(c, t, "inner", b["key"])
+    if t["parent"]: _record(c, t, "blockers", b["key"])
+    if b["parent"]: _record(c, b, "dependents", t["key"])
+
+
+def forget_edge(c, t, b):
+    """`bl dep rm` naming a child: drop it from the record. True when the root's edge must stay, as another member has it too."""
+    if not (t["parent"] or b["parent"]):
+        return False
+    tr, br = root_key(t), root_key(b)
+    if tr == br:
+        _record(c, t, "inner", b["key"], add=False)
+        return True
+    if t["parent"]:
+        for x in {b["key"], br}: _record(c, t, "blockers", x, add=False)
+    if b["parent"]:
+        for x in {t["key"], tr}: _record(c, b, "dependents", x, add=False)
+
+    def owners(root, side, other):
+        return [m["key"] for m in [B.ticket(c, root), *children(c, root)] for x in (_meta(m).get("cluster") or {}).get(side) or []
+                if root_key(B.ticket(c, B.moves.alias(c, x) or x)) == other]
+    still = (owners(tr, "blockers", br) if t["parent"] else []) + (owners(br, "dependents", tr) if b["parent"] else [])
+    if still:
+        note(f"{tr} still waits on {br}, for {', '.join(dict.fromkeys(still))}")
+    return bool(still)
+
+
+def set_go(c, root, on):
+    """bl go / --off / a project pause on a root: an order for the whole cluster. Off also clears what its members brought."""
+    for t in [B.ticket(c, root), *children(c, root)]:
+        m = _meta(t)
+        rec = m.get("cluster")
+        if not rec or (on and t["key"] != root):
+            continue
+        rec["go"] = on
+        if not on: rec["now"] = False
+        _save(c, t["key"], m)
+
+
+def _own_milestone(c, t, rec):
+    """Out of the cluster: back to the milestone it had, unless the cluster was given another (or moved) meanwhile."""
+    if rec and "joined_ms" in rec and t["milestone"] == rec["joined_ms"] != rec.get("milestone"):
+        c.execute("UPDATE tickets SET milestone=? WHERE key=?", (rec.get("milestone"), t["key"]))
 
 
 # ---------------------------------------------------------------- taking out, dissolving (inside the caller's transaction)
@@ -310,24 +411,29 @@ def ungroup(c, root, keys, reason, whole=False):
             if tt["state"] == "in_progress" and bt["state"] not in B.SATISFIED:
                 notes.append(f"skipped {t} waits on {b}: {t} is running"); continue
             edge(t, b)
+    rm = _meta(B.ticket(c, root))
     for k in leaving:
         t, rec = B.ticket(c, k), recs[k]
         m = _meta(t)
         m.pop("cluster", None); m.pop("canceled_with", None)
-        for f in ("go", "now"):
-            if (rec or {}).get(f): m[f] = True
+        for f in ("go", "now"):   # an order given to this ticket goes back with it, unless it was called off meanwhile
+            if rm.get(f) and ((rec or {}).get(f) or whole and f == "go" and (recs[root] or {}).get("go")): m[f] = True
         m["cluster_left"] = {"root": root, "at": B.now(), "reason": reason}
         _save(c, k, m)
-        if rec and rec.get("milestone") != t["milestone"]:
-            c.execute("UPDATE tickets SET milestone=? WHERE key=?", (rec.get("milestone"), k))
+        _own_milestone(c, t, rec)
         B.event(c, "cluster", k, body=f"left cluster {root}: {reason}", data={"root": root})
     B.event(c, "cluster", root, body=f"cluster: {'dissolved' if whole else 'moved out ' + ', '.join(sorted(leaving))}: {reason}",
             data={"removed": sorted(leaving)})
+    for f in ("go", "now"):   # the order that came with a leaving ticket leaves with it
+        if rm.get(f) and recs[root] and not any((recs[k] or {}).get(f) for k in inside - leaving) and any((recs[k] or {}).get(f) for k in leaving):
+            rm.pop(f); _save(c, root, rm)
+            B.event(c, "go", root, body=f"{f} flag left with {', '.join(sorted(leaving))}")
     if not children(c, root):
         r = B.ticket(c, root)
         m = _meta(r)
         rec = m.pop("cluster", None) or {}
         _save(c, root, m)
+        _own_milestone(c, r, rec)
         if rec.get("priority") is not None:
             c.execute("UPDATE tickets SET priority=? WHERE key=?", (rec["priority"], root))
         if whole and rec.get("made"):   # the root was only a wrapper for the group: nothing is left to do in it
@@ -394,6 +500,12 @@ def moved(c, t, state, reason):
                 c.execute("UPDATE tickets SET state='todo', attempts=0, finished=NULL, claimed_by=NULL, lease_until=NULL, updated=? WHERE key=?",
                           (B.now(), root["key"]))
                 B.event(c, "state", root["key"], body=f"{root['state']} → todo: its child {key} was reopened{why}")
+            elif root["state"] == "in_progress":
+                unstage(c, root["key"], f"its child {key} was reopened")
+        elif state == "canceled" and root["state"] in ("todo", "backlog") and (_meta(root).get("cluster") or {}).get("made") \
+                and all(k["state"] == "canceled" for k in children(c, root["key"])):
+            c.execute("UPDATE tickets SET state='canceled', finished=?, updated=? WHERE key=?", (B.now(), B.now(), root["key"]))
+            B.event(c, "state", root["key"], body=f"{root['state']} → canceled: every child of this cluster is canceled")
         return
     for k in children(c, key):
         m, new = _meta(k), None
@@ -440,7 +552,9 @@ def take_out(c, keys, reason, force):
         r = B.ticket(c, root)
         if r["state"] == "in_progress" and r["claimed_by"] != B.agent_id() and not force:
             B.die(f"{root} is running ({r['claimed_by']}) and may be working on {', '.join(ks)}: pass --force to take it out anyway")
-        notes += ungroup(c, root, ks, reason)
+        # The last one out of a root that was only a wrapper: the root goes too, or the daemon would run an empty ticket.
+        empty = (_meta(r).get("cluster") or {}).get("made") and r["state"] != "in_progress" and {k["key"] for k in children(c, root)} == set(ks)
+        notes += ungroup(c, root, ks, reason, whole=bool(empty))
     return notes
 
 

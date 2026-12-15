@@ -304,6 +304,145 @@ class RunTest(Base):
         self.assertEqual(self.py("print(g['resume_prompt'](g['ticket'](c, 'P-2'), 'x', c) == g['resume_prompt'](g['ticket'](c, 'P-2'), 'x'))"), "True")
 
 
+class ReviewTest(Base):
+    """What the review found: each case let work start early, stranded it, or refused the advertised command."""
+    def meta(self, k): return self.show(k)["meta"]
+
+    def test_growing_a_cluster_keeps_every_edge(self):
+        a, b, x = self.add("a"), self.add("b", "--after", "P-1"), self.add("c", "--after", "P-2")
+        r = self.bl("cluster", "create", a, b, "--title", "R").split()[0].strip(":")
+        r = self.show(a)["parent"]
+        self.bl("cluster", "add", r, x)
+        self.assertEqual(self.edges(), [])
+        self.bl("cluster", "dissolve", r, "--reason", "x")
+        self.assertEqual(self.edges(), [(b, a), (x, b)])
+        self.assertEqual(self.ready(), [a])
+        # The root's own edge to a ticket that joins later.
+        k, r2 = self.add("k"), self.add("r2", "--after", "P-5")
+        kid = self.add("kid", "--parent", r2)
+        self.bl("cluster", "add", r2, k)
+        self.bl("cluster", "rm", k, "--reason", "x")
+        self.assertEqual(self.waits(r2), [k])
+        self.assertEqual(self.show(kid)["parent"], r2)
+
+    def test_a_new_child_takes_the_roots_settings(self):
+        r = self.add("r", "--review", "pr", "--executor", "session")
+        self.assertEqual(self.show(self.add("k", "--parent", r))["parent"], r)
+        self.refuse("add", "P", "k2", "--parent", r, "--review", "ask", says="review policy")
+        self.refuse("cluster", "add", r, self.add("other"), says="review policy")
+
+    def test_a_child_filed_with_a_milestone_gates_it(self):
+        m = json.loads(self.bl("milestone", "add", "P", "M", "--json"))["key"]
+        w, r = self.add("w", "--milestone", m), self.add("r")
+        k = self.add("k", "--parent", r, "--milestone", m)
+        show = self.db().execute("SELECT showcase_ticket FROM milestones").fetchone()[0]
+        self.assertEqual(self.show(r)["milestone"], m)
+        self.assertEqual(self.waits(show), [w, r])
+        self.bl("cluster", "rm", k, "--reason", "x")
+        self.assertEqual(self.waits(show), [w, k])   # the milestone came with the child and leaves with it
+        self.assertIsNone(self.show(r)["milestone"])
+
+    def test_edges_named_on_a_child_come_back_with_it(self):
+        r = self.add("r"); k = self.add("k", "--parent", r); x = self.add("x")
+        gate = self.add("gate", "--after", k)
+        self.bl("dep", "add", k, x)
+        self.assertEqual(self.edges(), [(r, x), (gate, r)])
+        self.bl("cluster", "rm", k, "--reason", "x")
+        self.assertEqual(self.waits(k), [x])
+        self.assertEqual(self.waits(gate), [k])
+        # dep rm on a child lets go only of that child's share.
+        a, b, y = self.add("a"), self.add("b"), self.add("y")
+        r2 = self.add("r2"); self.bl("cluster", "add", r2, a, b)
+        self.bl("dep", "add", a, y); self.bl("dep", "add", b, y)
+        self.bl("dep", "rm", a, y)
+        self.assertEqual(self.waits(r2), [y])
+        self.bl("dep", "rm", b, y)
+        self.assertEqual(self.waits(r2), [])
+
+    def test_a_child_leaves_with_the_clusters_current_milestone(self):
+        m = json.loads(self.bl("milestone", "add", "P", "M", "--json"))["key"]
+        a, b, x = self.add("a", "--milestone", m), self.add("b", "--milestone", m), self.add("c")
+        self.bl("cluster", "add", a, b, x)
+        self.bl("cluster", "rm", x, "--reason", "x")
+        self.assertIsNone(self.show(x)["milestone"])
+        self.bl("project", "add", "Q", "Q")
+        self.bl("move-project", a, "Q")
+        self.bl("cluster", "rm", b, "--reason", "x")   # its old key
+        self.assertEqual((self.show(b)["project"], self.show(b)["milestone"]), ("Q", None))
+        c1, c2 = self.add("c1"), self.add("c2")
+        self.bl("cluster", "create", c1, c2, "--title", "R")
+        r = self.show(c1)["parent"]
+        self.bl("set", r, f"milestone={m}")
+        self.bl("cluster", "dissolve", r, "--reason", "x")
+        self.assertEqual([self.show(k)["milestone"] for k in (c1, c2)], [m, m])
+
+    def test_go_follows_the_order_it_came_with(self):
+        a, b, x = self.add("a"), self.add("b"), self.add("c")
+        self.bl("go", a)
+        self.bl("cluster", "create", a, b, x, "--title", "R"); r = self.show(a)["parent"]
+        self.assertTrue(self.meta(r)["go"])
+        self.bl("cluster", "rm", a, "--reason", "x")
+        self.assertTrue(self.meta(a)["go"])
+        self.assertNotIn("go", self.meta(r))
+        self.bl("cluster", "add", r, a)
+        self.bl("project", "pause", "P")
+        self.bl("cluster", "dissolve", r, "--reason", "x")
+        self.assertEqual([k for k in (a, b, x) if self.meta(k).get("go")], [])
+        # An order for the whole cluster reaches every ticket when it is dissolved.
+        self.bl("cluster", "create", a, b, "--title", "R2"); r = self.show(a)["parent"]
+        self.bl("go", b)
+        self.bl("cluster", "dissolve", r, "--reason", "x")
+        self.assertEqual([bool(self.meta(k).get("go")) for k in (a, b, x)], [True, True, False])
+
+    def test_running_root_guards_locks_and_staging(self):
+        t, r, k, n = self.add("t", "--lock", "main"), self.add("r"), self.add("k", "--lock", "main"), self.add("n")
+        f = self.add("follower", "--after", r)
+        for x in (t, r): self.bl("claim", "P", x, "--force")
+        self.refuse("cluster", "add", r, k, says="lock main")
+        self.bl("stage", r, "--branch", "b")
+        self.assertIn("staged", self.meta(r))
+        self.bl("cluster", "add", r, n)
+        self.assertNotIn("staged", self.meta(r))
+        self.assertEqual(self.waits(f), [r])
+
+    def test_an_emptied_wrapper_is_canceled(self):
+        a, b = self.add("a"), self.add("b")
+        self.bl("cluster", "create", a, b, "--title", "R"); r = self.show(a)["parent"]
+        self.bl("cluster", "rm", a, b, "--reason", "x")
+        self.assertEqual(self.state(r), "canceled")
+        self.assertEqual(self.ready(), [a, b])
+        self.bl("cluster", "create", a, b, "--title", "R2"); r = self.show(a)["parent"]
+        for k in (a, b): self.bl("cancel", k, "--reason", "x")
+        self.assertEqual(self.state(r), "canceled")
+        self.bl("reopen", a)
+        self.assertEqual((self.state(r), self.state(b)), ("todo", "canceled"))
+
+    def test_goal_recheck_that_added_a_child_does_not_restore_done(self):
+        r = self.add("r"); self.add("k", "--parent", r)
+        c = self.db()
+        c.execute("UPDATE tickets SET state='in_progress', claimed_by='w', lease_until='2099-01-01T00:00:00Z', meta=json_set(meta,'$.goal_nudge',json('{\"agent\":\"w\"}')) WHERE key=?", (r,)); c.commit()
+        out = self.py(f"import goalcheck\nwith g['tx'](c): print(goalcheck.restore(c, g['ticket'](c, {r!r}), 'x'))")
+        self.assertEqual(out, "False")
+        self.assertEqual(self.state(r), "in_progress")
+
+    def test_move_project_checks_inside_its_transaction(self):
+        a, b = self.add("a"), self.add("b"); self.bl("project", "add", "Q", "Q")
+        # A grouping that commits just before the move takes the write lock.
+        r = self.py(f"""
+import moves, subprocess, contextlib
+tx = g['tx']
+@contextlib.contextmanager
+def late(c):
+    subprocess.run([sys.executable, {BL!r}, 'cluster', 'create', '{a}', '{b}', '--title', 'R'], check=True, capture_output=True)
+    with tx(c): yield
+g['tx'] = late; moves.bind(g)
+try: moves.move(c, '{a}', 'Q')
+except SystemExit: print('refused')
+""")
+        self.assertIn("refused", r)
+        self.assertEqual(self.show(a)["project"], "P")
+
+
 class DaemonTest(Base):
     """A real `bl daemon run` with a stand-in worker: the root runs once, its children never."""
     def test_daemon_runs_the_root_once(self):

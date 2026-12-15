@@ -99,6 +99,11 @@ def resolve_args(a):
 
 # ---------------------------------------------------------------- the move
 def move(c, key, proj, milestone=None):
+    with B.tx(c):   # the checks too: a claim or a grouping can't slip in between them and the move
+        return _move(c, key, proj, milestone)
+
+
+def _move(c, key, proj, milestone):
     t = B.ticket(c, key)
     p = B.project_row(c, proj)
     old, dest = t["key"], p["key"]
@@ -124,12 +129,11 @@ def move(c, key, proj, milestone=None):
     m = B.milestone(c, milestone) if milestone else None
     if m and m["project"] != dest:
         B.die(f"{m['key']} belongs to {m['project']}, not {dest}")
-    with B.tx(c):
-        c.execute("PRAGMA defer_foreign_keys=ON")   # tickets.key is referenced by deps and parent: check at commit
-        kids = B.clusters.children(c, old)   # read inside the transaction: a child added just now moves too
-        new = _move_one(c, t, p, m)
-        for k in kids:   # a cluster stays in one project: the children follow their root
-            _move_one(c, k, p, m)
+    c.execute("PRAGMA defer_foreign_keys=ON")   # tickets.key is referenced by deps and parent: check at commit
+    kids = B.clusters.children(c, old)
+    new = _move_one(c, t, p, m)
+    for k in kids:   # a cluster stays in one project: the children follow their root
+        _move_one(c, k, p, m)
     return old, new
 
 

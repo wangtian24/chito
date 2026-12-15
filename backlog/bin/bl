@@ -300,6 +300,7 @@ def add_dep(c, tkt, blk, force=False):
     t, b = ticket(c, tkt), ticket(c, blk)
     if t["parent"] or b["parent"]:   # only a cluster's root has dependencies
         asked = f"{t['key']} waits on {b['key']}"
+        clusters.record_edge(c, t, b)   # the child remembers it, so taking it out gives the edge back
         t, b = ticket(c, clusters.root_key(t)), ticket(c, clusters.root_key(b))
         if t["key"] == b["key"]:
             clusters.note(f"{asked}: both are in cluster {t['key']}, so no edge is added (its session chooses the order)")
@@ -583,7 +584,7 @@ def sync_showcase(c, m):
     if m["trigger"] == "deploy" and m["gate"]:
         need = [m["gate"]]
     else:
-        need = [w["key"] for w in ms_work(c, m) if w["state"] != "canceled" and not w["parent"]]   # a cluster's root stands for its children
+        need = list(dict.fromkeys(clusters.root_key(w) for w in ms_work(c, m) if w["state"] != "canceled"))   # a cluster's root stands for its children
     for k in need:
         if not c.execute("SELECT 1 FROM deps WHERE ticket=? AND blocker=?", (st, k)).fetchone() and not would_cycle(c, st, k):
             c.execute("INSERT OR IGNORE INTO deps(ticket, blocker) VALUES(?,?)", (st, k))
@@ -1038,6 +1039,7 @@ def cmd_project(a):
                                                    (a.key.upper(),)).fetchall()] if new != "executing" else []
             for k in cleared:
                 c.execute("UPDATE tickets SET meta=json_remove(meta,'$.go'), updated=? WHERE key=?", (now(), k))
+                clusters.set_go(c, k, False)
                 event(c, "go", k, body=f"go flag cleared: project {a.action}")
         msg = new + (f" (go cleared on {', '.join(cleared)})" if cleared else "")
         if new in ("paused", "planning", "archived") and not getattr(a, "soft", False):
@@ -1113,14 +1115,14 @@ def cmd_add(a):
             state = "backlog"   # a child is scheduled with its cluster
         key = new_ticket(c, proj, a.title, body, state=state, priority=a.priority, estimate=a.estimate, labels=a.labels,
                          assignee=a.assignee, doc=a.doc, lock=a.lock, max_attempts=a.max_attempts, meta=meta)
+        if a.milestone:
+            assign_milestone(c, key, a.milestone)   # before the grouping, which checks it against the cluster's
         if a.parent:
-            clusters.group(c, a.parent, [key])
+            clusters.group(c, a.parent, [key], fresh=True)
         for b in csv(a.after):
             add_dep(c, key, b)
         for d in csv(a.blocks):
             add_dep(c, d, key, force=a.force)
-        if a.milestone:
-            assign_milestone(c, key, a.milestone)
     out(a, {"key": key}, key)
 
 def fmt_line(t, extra=""):
@@ -1250,7 +1252,10 @@ def cmd_dep(a):
                 add_dep(c, a.ticket, b, force=a.force)
         else:
             for b in csv(a.blocker):
-                tk, b = clusters.root_key(ticket(c, a.ticket)), clusters.root_key(ticket(c, b))
+                tt, bt = ticket(c, a.ticket), ticket(c, b)
+                if clusters.forget_edge(c, tt, bt):
+                    continue
+                tk, b = clusters.root_key(tt), clusters.root_key(bt)
                 c.execute("DELETE FROM deps WHERE ticket=? AND blocker=?", (tk, b))
                 event(c, "dep", tk, body=f"no longer waits on {b}")
     print("ok")
@@ -1442,6 +1447,7 @@ def cmd_go(a):
                 if getattr(a, "now", False):
                     m["now"] = True
             c.execute("UPDATE tickets SET meta=?, updated=? WHERE key=?", (json.dumps(m), now(), t["key"]))
+            clusters.set_go(c, t["key"], not a.off)
             event(c, "go", t["key"], body="go flag removed" if a.off else
                   "go --now: starts at once in an express slot (outside the caps and the quota pause)" if m.get("now") else
                   "go: runs even while the project is paused")
@@ -2264,7 +2270,7 @@ def cmd_status(a):
         if has_teams and p["key"] in heads:
             tm = heads[p["key"]]
             lines.append(f"== Team {tm['key']}: {tm['name']} ==" if tm else "== No team (bl project set P team=KEY) ==")
-        cnt = {r["state"]: r["n"] for r in c.execute("SELECT state, count(*) n FROM tickets WHERE project=? GROUP BY state", (p["key"],))}
+        cnt = {r["state"]: r["n"] for r in c.execute("SELECT state, count(*) n FROM tickets WHERE project=? AND parent IS NULL GROUP BY state", (p["key"],))}   # a cluster counts once
         tot = sum(cnt.values())
         rd = ready(c, p["key"])
         human = c.execute("""SELECT key,title,state FROM tickets t WHERE project=? AND (state IN ('failed','in_review')

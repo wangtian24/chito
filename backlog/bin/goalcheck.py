@@ -472,6 +472,9 @@ def restore(c, t, reason, actor=None):
     if B.agent_id() == g["agent"]:   # the recheck session itself releases or parks (e.g. its fix PR waits on red main):
         forget(c, t["key"])          # the normal path, so its new work isn't dropped
         return False
+    if B.clusters.open_children(c, t["key"]):   # the recheck gave this cluster more to do: it is not done as it was
+        forget(c, t["key"])
+        return False
     meta.pop("goal_nudge")
     meta["goal_nudged"] = {**g, "ended": B.now(), "how": "restored"}
     c.execute("UPDATE tickets SET state='done', claimed_by=NULL, lease_until=NULL, finished=?, updated=?, meta=? WHERE key=?",
