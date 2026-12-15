@@ -406,6 +406,7 @@ export default {
   "On deploy ({gate})": "部署时（{gate}）",
   "When all done": "全部完成时",
   "Show all tickets": "显示所有工单",
+  "Show all {n}": "显示全部 {n} 个",
   "Show only this milestone's tickets": "只显示这个里程碑的工单",
   "due {date}": "截止 {date}",
   "showcase: {kind}": "展示：{kind}",
