@@ -483,21 +483,64 @@ LEAN_SKILLS_OFF = tuple("anthropic-skills:" + s for s in (
 # claude.ai connectors no worker called (~1.8k tokens when connected). Not "claude.ai Arti": workers read and publish with it.
 LEAN_MCP_OFF = ("claude.ai Claude Docs",)
 
-def worker_profile_flags(c, t):
-    """Extra claude flags for the ticket's worker_profile (project/label/global setting)."""
-    if setting(c, "worker_profile", t["project"], json.loads(t["labels"] or "[]")) != "lean":
-        return []
-    return ["--disallowedTools", ",".join(LEAN_TOOLS_OFF),
-            "--settings", json.dumps({"skillOverrides": {s: "off" for s in LEAN_SKILLS_OFF},
-                                      "deniedMcpServers": [{"serverName": s} for s in LEAN_MCP_OFF]})]
+# MC-COST-LAB-43: the superpowers plugin's SessionStart hook pastes its using-superpowers skill (~3.6k chars) into every
+# session. Workers don't need it, but they do use superpowers:* skills, and an edit to the plugin's own files would be
+# lost on the next plugin update. So workers run with the installed plugin off and load SUPERPOWERS_QUIET instead: the
+# same plugin name and manifest with its skills dir linked in, and no hooks.
+SUPERPOWERS_ID = "superpowers@claude-plugins-official"
+SUPERPOWERS_QUIET = HOME / "plugins"   # <config dir name>/superpowers, one per Claude account
 
-def worker_command(c, t, model, prompt):
-    """Return an argv for built-in harnesses. A custom worker_cmd remains supported."""
+def _replace(path, write):
+    """Write path through a per-process tmp name and os.replace, so concurrent spawns never see half a file."""
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    write(tmp)
+    os.replace(tmp, path)
+
+def superpowers_quiet_dir(config_dir=None):
+    """(Re)build the hookless superpowers copy from the plugin installed in config_dir (the worker's account; default
+    ~/.claude). Its path, or None if superpowers isn't installed there or anything goes wrong (then no swap)."""
+    cfg = Path(config_dir or Path.home() / ".claude")
+    try:
+        rows = json.loads((cfg / "plugins" / "installed_plugins.json").read_text())["plugins"].get(SUPERPOWERS_ID) or []
+        src = next((Path(r["installPath"]) for r in rows if r.get("installPath") and (Path(r["installPath"]) / "skills").is_dir()), None)
+        if not src:
+            return None
+        quiet = SUPERPOWERS_QUIET / cfg.name / "superpowers"
+        (quiet / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+        manifest, dest = (src / ".claude-plugin" / "plugin.json").read_text(), quiet / ".claude-plugin" / "plugin.json"
+        if not dest.is_file() or dest.read_text() != manifest:
+            _replace(dest, lambda tmp: tmp.write_text(manifest))
+        link = quiet / "skills"
+        if not link.is_symlink() or os.readlink(link) != str(src / "skills"):
+            _replace(link, lambda tmp: tmp.symlink_to(src / "skills"))
+        return quiet
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+def worker_profile_flags(c, t, config_dir=None):
+    """Extra claude flags: every worker swaps superpowers for its hookless copy (MC-COST-LAB-43); the lean
+    worker_profile (project/label/global setting) also hides unused tools, skills and connectors."""
+    settings, flags = {}, []
+    quiet = superpowers_quiet_dir(config_dir)
+    if quiet:
+        settings["enabledPlugins"] = {SUPERPOWERS_ID: False}
+        flags += ["--plugin-dir", str(quiet)]
+    if setting(c, "worker_profile", t["project"], json.loads(t["labels"] or "[]")) == "lean":
+        flags = ["--disallowedTools", ",".join(LEAN_TOOLS_OFF)] + flags
+        settings.update({"skillOverrides": {s: "off" for s in LEAN_SKILLS_OFF},
+                         "deniedMcpServers": [{"serverName": s} for s in LEAN_MCP_OFF]})
+    return flags + (["--settings", json.dumps(settings)] if settings else [])
+
+def worker_command(c, t, model, prompt, config_dir=None):
+    """Return an argv for built-in harnesses. A custom worker_cmd remains supported. config_dir: the Claude account's
+    CLAUDE_CONFIG_DIR (None = ~/.claude), where the superpowers swap finds the installed plugin."""
     harness = harness_for(c, t)
     instruction = worker_instruction(t, c)
     if harness == "claude":
         return ["claude", "-p", prompt, "--model", model or "opus", "--permission-mode", "bypassPermissions",
-                "--append-system-prompt", instruction, *worker_profile_flags(c, t)]
+                "--append-system-prompt", instruction, *worker_profile_flags(c, t, config_dir)]
     if harness == "codex":
         cmd = ["codex", "exec", "--add-dir", str(HOME.resolve()), "--approve-for-me"]
         repo = project_row(c, t["project"])["repo"]
@@ -2596,11 +2639,12 @@ def spawn_worker(c, t, ag, actor, express=False):
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
         earlier, new_sid = [], None
         if sid:
-            cmd = worker_command(c, t, model, resume_prompt(t, why, c))
+            cmd = worker_command(c, t, model, resume_prompt(t, why, c), env.get("CLAUDE_CONFIG_DIR"))
             cmd[1:1] = ["--resume", sid, *accounts.resume_flags(c)]      # claude --resume <sid> -p <prompt> …
         else:
             earlier = [] if custom else earlier_work(c, t, cwd)
-            cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, "\n".join([build_prompt(c, t), "", *earlier]).rstrip())
+            cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, "\n".join([build_prompt(c, t), "", *earlier]).rstrip(),
+                                                                                        env.get("CLAUDE_CONFIG_DIR"))
             if not custom and harness == "claude":
                 env["BL_PROMPT_IN_ARGV"] = t["key"]   # the session-start hook skips re-printing the same prompt
                 new_sid = str(uuid.uuid4())           # known up front, so even a run cut off before it ran bl can be resumed
