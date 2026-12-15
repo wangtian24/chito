@@ -2993,9 +2993,10 @@ def spawning(c, workers=False):
     return bool(setting(c, "daemon_enabled")) and (workers or not DRAIN["draining"])
 
 class Adopted:
-    """A worker started by an earlier daemon process (before a reload, or a crash): polled by pid."""
-    def __init__(self, pid):
-        self.pid, self.returncode = pid, None
+    """A worker started by an earlier daemon process (before a reload, or a crash): polled by pid. bl_account is the
+    Claude account it runs under (from its spawn event), so a usage limit it hits marks only that account, not its project."""
+    def __init__(self, pid, account=None):
+        self.pid, self.returncode, self.bl_account = pid, None, account
     def poll(self):
         if self.returncode is not None:
             return self.returncode
@@ -3034,7 +3035,7 @@ def adopt_workers(c, me):
         except (ValueError, TypeError):
             age = 0
         lf = open(d["log"], "a") if d.get("log") else open(os.devnull, "a")
-        children[t["key"]] = (Adopted(int(pid)), t["claimed_by"], time.monotonic() - age, lf)
+        children[t["key"]] = (Adopted(int(pid), d.get("account")), t["claimed_by"], time.monotonic() - age, lf)
     if children:
         with tx(c):
             event(c, "daemon", body=f"adopted {len(children)} running workers: {', '.join(children)}", actor=me)
