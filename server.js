@@ -3,6 +3,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import zlib from 'node:zlib';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -407,7 +408,8 @@ const BOT_DEPS = {
 // Messages to a busy bot wait here and go out as its next turn, or steer the running one (CHITO-45, lib/chat-queue.js).
 // One instance owns the queue file: the live one, or a server on its own scratch backlog (BL_HOME). Any other (a test
 // server on the real backlog) has no queue, so a busy bot refuses there as before.
-if (PORT === 8791 || process.env.BL_HOME || process.env.CHITO_CHAT_QUEUE === '1') {
+const ownBacklog = process.env.BL_HOME && path.resolve(process.env.BL_HOME) !== path.join(os.homedir(), '.backlog');
+if (PORT === 8791 || ownBacklog || process.env.CHITO_CHAT_QUEUE === '1') {
   BOT_DEPS.chatQueue = createChatQueue(botQueueDeps(BOT_DEPS));
 }
 

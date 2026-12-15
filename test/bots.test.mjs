@@ -25,7 +25,7 @@ const bl = (args, input) => new Promise((ok, fail) => {
 let srv;
 
 // Fake claude: logs argv/cwd/BL_BOT, writes the turn into a transcript under PROJ (so chito sees the conversation, with
-// Sonnet usage for spend), prints the JSON result. A prompt containing "slow" takes a second.
+// Sonnet usage for spend), prints the JSON result. A prompt containing "slow" takes 4 s (time to queue, steer and remove meanwhile).
 const FAKE = `#!/usr/bin/env python3
 import json, os, sys, time, datetime
 a = sys.argv[1:]
@@ -33,7 +33,7 @@ with open(${JSON.stringify(CALLS)}, "a") as f:
     f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "bl_bot": os.environ.get("BL_BOT")}) + "\\n")
 sid = a[a.index("--session-id") + 1] if "--session-id" in a else a[a.index("--resume") + 1]
 prompt = a[a.index("-p") + 1]
-if "slow" in prompt: time.sleep(1.5)
+if "slow" in prompt: time.sleep(4)
 d = os.path.join(${JSON.stringify(PROJ)}, "-bots")
 os.makedirs(d, exist_ok=True)
 ts = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -218,11 +218,11 @@ test('server: /api/bots cards, first chat starts a session via bl bot chat, conv
   assert.equal(busy.status, 200, JSON.stringify(busy.body));
   assert.equal(busy.body.action, 'waiting');
   const drop = await post('/api/bots/cos/send', { text: 'drop me' });
+  assert.equal((await post('/api/bots/cos/unqueue', { id: drop.body.item.id })).status, 200);   // at once: the turn must still run
   const steer = await post('/api/bots/cos/send', { text: 'steer me', steer: true });
   assert.equal(steer.body.action, 'steering', JSON.stringify(steer.body));
   const msg = JSON.parse(await bl(['msg', 'show', String(steer.body.item.msg), '--json']));
   assert.equal(msg.session_id, sid); assert.equal(msg.delivered, null);   // a messages row for the running session's hook
-  assert.equal((await post('/api/bots/cos/unqueue', { id: drop.body.item.id })).status, 200);
   assert.equal((await post('/api/bots/cos/unqueue', { id: 99999 })).status, 404);
   let det = (await get('/api/bots/cos')).body;
   assert.equal(det.bot.status, 'thinking');

@@ -334,8 +334,9 @@ function makePane(K, name) {
   p.drawQueue = () => {
     const items = p.data?.queue || [];
     const tItems = p.data?.session?.items || [];
-    const key = x => x.text.trim().slice(0, 80);
-    const inThread = x => tItems.some(u => u.kind === 'user' && Date.parse(u.ts) >= (x.sentAt || x.at) - 5000 && String(u.text || '').includes(key(x)));
+    const flat = t => String(t || '').replace(/\s+/g, ' ').trim();   // a message typed into a terminal had its newlines flattened
+    const key = x => flat(x.text).slice(0, 80);
+    const inThread = x => tItems.some(u => u.kind === 'user' && Date.parse(u.ts) >= (x.sentAt || x.at) - 5000 && flat(u.text).includes(key(x)));
     const show = items.filter(x => x.state === 'queued' || x.state === 'steering' || x.state === 'sending'
       || x.state === 'sent' && Date.now() - (x.sentAt || x.at) < 10 * 60e3 && !inThread(x));
     const sig = JSON.stringify(show.map(x => [x.id, x.state, x.note, x.error]));

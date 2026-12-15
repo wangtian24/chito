@@ -153,6 +153,8 @@ test('sendToBot: thinking bot -> queued (or steering); idle bot with waiting mes
   assert.deepEqual(added, [['bot:g', 'hello', false], ['bot:g', 'steer it', true]]);
   r = await sendToBot(deps, 'g', 'x', { direct: true });
   assert.equal(r.status, 409, 'the queue\'s own send never queues again');
+  ({ deps } = botDeps('asleep', { ...queue, list: () => [{ state: 'steering' }] }));
+  assert.equal((await sendToBot(deps, 'g', 'after a leftover steer')).body.action, 'waiting', 'a leftover steer goes first');
   const waiting = { ...queue, list: () => [{ state: 'queued' }] };
   ({ deps } = botDeps('asleep', waiting));
   r = await sendToBot(deps, 'g', 'after the others', { steer: true });
@@ -160,4 +162,38 @@ test('sendToBot: thinking bot -> queued (or steering); idle bot with waiting mes
   const plain = botDeps('asleep', { ...queue, list: () => [] });
   r = await sendToBot(plain.deps, 'g', 'now');
   assert.equal(r.body.action, 'background');
+});
+
+test('a started run that refuses the turn (claimed in between): the batch goes back to the queue, then is sent once', async () => {
+  const f = fakeBot();
+  let refuse;
+  let first = true;
+  const q = createChatQueue({ ...f.deps, deliver: async (t, text) => {
+    if (first) { first = false; return { ok: true, refused: new Promise(ok => { refuse = ok; }) }; }
+    return f.deps.deliver(t, text);
+  } }, { file: tmpFile() });
+  await q.add('bot:g', 'a'); await q.add('bot:g', 'b');
+  f.busy = false;
+  await q.drain();
+  assert.deepEqual(q.list('bot:g').map(x => x.state), ['sent', 'sent']);
+  refuse(true); await new Promise(ok => setTimeout(ok, 0));
+  assert.deepEqual(q.list('bot:g').map(x => x.state), ['queued', 'queued']);
+  await q.drain();
+  assert.deepEqual(f.turns, ['a\n\nb']);
+});
+
+test('withdraw fails (bl error): the steer stays steering, nothing after it is sent, cancel says try again', async () => {
+  const f = fakeBot();
+  let broken = true;
+  const q = createChatQueue({ ...f.deps, withdraw: async id => { if (broken) throw new Error('database is locked'); return f.deps.withdraw(id); } }, { file: tmpFile() });
+  const s = await q.add('bot:g', 'steer', { steer: true });
+  await q.add('bot:g', 'after');
+  assert.equal((await q.cancel(s.id)).ok, false);
+  f.busy = false;
+  await q.drain();
+  assert.deepEqual(f.turns, []);
+  assert.deepEqual(q.list('bot:g').map(x => x.state), ['steering', 'queued']);
+  broken = false;
+  await q.drain();
+  assert.deepEqual(f.turns, ['steer\n\nafter']);
 });
