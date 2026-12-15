@@ -103,6 +103,18 @@ code { font-size: .86em; }
 .app.collapsed .view-count { position: absolute; top: 1px; right: 0; margin: 0; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--color-paper-3); color: var(--color-ink-2); font: 600 9.5px/15px var(--font-mono); text-align: center; box-sizing: border-box; }
 .app.collapsed .view-tab #dp-count, .app.collapsed .view-tab #bl-count { background: var(--color-accent); color: var(--color-accent-ink); }
 .app.collapsed .view-count:empty { display: none; }
+/* Deployment's alert chip (main red, deploy failed); a spinning wrench while the fix ticket is in progress. */
+.nav-alert { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px 0 4px; border-radius: 9px; background: var(--bl-failed-wash); color: var(--bl-failed); font: 600 10.5px/1 var(--font-mono); white-space: nowrap; }
+.nav-alert[hidden] { display: none; }
+.nav-alert b { display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; background: var(--bl-failed); color: var(--color-sheet); font: 700 9px/1 var(--font-mono); }
+.nav-alert svg { width: 12px; height: 12px; fill: currentColor; animation: nav-wrench 1.6s ease-in-out infinite; transform-origin: 50% 50%; }
+@keyframes nav-wrench { 0%, 100% { transform: rotate(-25deg); } 50% { transform: rotate(25deg); } }
+@media (prefers-reduced-motion: reduce) { .nav-alert svg { animation: none; } }
+.nav-alert:not([hidden]) ~ .view-count { margin-left: 6px; }
+.app.collapsed .view-tab > span.nav-alert { position: absolute; top: 1px; left: 0; width: 15px; height: 15px; padding: 0; justify-content: center; overflow: visible; clip: auto; border-radius: 8px; background: var(--bl-failed); color: var(--color-sheet); }
+.app.collapsed .view-tab > span.nav-alert[hidden] { display: none; }
+.app.collapsed .nav-alert-text { display: none; }
+.app.collapsed .nav-alert b { background: none; }
 
 /* ---------- Sidebar: the index ---------- */
 .sidebar { background: var(--color-paper); border-right: var(--sidebar-edge); display: flex; flex-direction: column; min-width: 0; min-height: 0; }

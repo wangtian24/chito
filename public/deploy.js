@@ -32,9 +32,37 @@ async function load(refresh = false) {
   loading = null; done();
   const n = $('#dp-count');
   if (n) n.textContent = data?.waiting ? String(data.waiting) : '';
+  navAlert();
   const nav = document.querySelector('.view-tab[data-view="deploy"] [data-i18n]');
   if (nav && !hasDeploy && repos.length) nav.textContent = t('Commits');
   if (!$('#deploy').hidden) { renderDeploy(); if (timer) startDeployPolling(); }
+}
+
+// A chip by Deployment in the left nav when something is wrong: main red (a spinning wrench while its fix ticket
+// is being worked), or the last deploy failed. Hidden when all is well.
+const WRENCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L4 16.7 7.3 20l5.3-5.3a4 4 0 0 0 5.1-5.4l-2.4 2.4-2.3-.6-.6-2.3z"/></svg>';
+function navAlert() {
+  const a = $('#dp-alert');
+  if (!a) return;
+  const h = data?.health, lr = data?.lastRun;
+  let text = '', tip = '', fixing = false;
+  if (h?.state === 'red') {
+    const fix = h.red?.fix, key = h.red?.ticket;
+    fixing = fix?.state === 'in_progress';
+    text = t('main red');
+    tip = t('Main is red since {sha}: {suites}', { sha: short(h.red?.sha), suites: h.red?.suites || '?' })
+      + (key ? '\n' + (fixing ? t('{key} is fixing it now', { key }) : t('Fix ticket {key}: {state}', { key, state: fix?.state || '?' })) : '')
+      + '\n' + t('Merges and deploys of main wait until it is green');
+  } else if (lr && !data.run && lr.conclusion && lr.conclusion !== 'success' && lr.conclusion !== 'cancelled' && !/^blocked:/.test(lr.summary || '') && lr.headSha === data.head) {
+    text = t('deploy failed');
+    tip = t('last deploy {result} at {time}', { result: lr.conclusion, time: pacificTime(lr.updatedAt) });
+  }
+  a.hidden = !text;
+  a.classList.toggle('is-fixing', fixing);
+  a.title = tip;
+  a.setAttribute('aria-label', text ? text + (fixing ? ', ' + t('being fixed') : '') : '');
+  a.innerHTML = text ? (fixing ? WRENCH : '<b>!</b>') : '';
+  if (text) a.append(el('span', 'nav-alert-text', text));
 }
 
 const short = sha => (sha || '').slice(0, 7);
