@@ -85,7 +85,7 @@ test('a full order: triage, reply, follow-up, and only the moves that matter', a
   r = await wo.tick(deps);
   assert.equal(r.updates, 1);
   const last = slack.posts.at(-1);
-  assert.match(last.text, /^\*All done\*/); assert.match(last.text, /<https:\/\/github\.com\/o\/r\/pull\/12\|PR #12>/); assert.equal(last.broadcast, true);
+  assert.match(last.text, /^\*All done\*/); assert.match(last.text, /<https:\/\/github\.com\/o\/r\/pull\/12\|PR #12>/); assert.equal(last.broadcast, false);
   assert.equal((await wo.tick(deps)).updates, 0);
 });
 
@@ -309,7 +309,7 @@ test('All done sums up every ticket of the order, not only the last one to move'
   assert.match(last.text, /^\*All done\* :tada:  _1 done, 1 canceled_/);
   assert.match(last.text, /Q-1>  First  _done_.*\n>\*Outcome:\* First is live\.\n>\*Work:\* Merged PR #1\./s);
   assert.match(last.text, /Q-2>  Second  _canceled_\n>\*Why:\* Not needed after Q-1\./);
-  assert.equal(last.broadcast, true);
+  assert.equal(last.broadcast, false);
 });
 
 test('a vague new thread sees the recent orders and ties to the latest; a self-contained one files as before', async () => {
