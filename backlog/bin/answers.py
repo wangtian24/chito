@@ -112,12 +112,18 @@ def save(c, t, h, clear_tldr=False):
 
 def put(c, key, d):
     """Apply one step of chito's (inside a transaction). expect = the answer id it is about: when the ticket has a newer
-    answer by now, nothing is written. Returns {"ok", "superseded"}."""
+    answer by now, nothing is written. packet = the ready_at chito acted on; from = the phase it must
+    still be in. Returns {"ok", "superseded"?, "state": the answer's state as written}."""
     t = B.ticket(c, key)
     h = handoff(t)
     cur = h.get("answer") or {}
     if d.get("expect") and cur.get("id") != d["expect"]:
         return {"ok": False, "superseded": True}
+    if d.get("from") and h.get("phase") != d["from"]:
+        return {"ok": False}
+    if "packet" in d and (h.get("ready_at") or None) != d["packet"]:
+        # a new packet landed since chito looked: the answer was handled, and the new ask stays with the owner
+        d = {"answer": {**(d.get("answer") or {}), "state": "handled"}, "what": "handled", "note": "the session asked something new"}
     a = d.get("answer") or {}
     if a:
         h["answer"] = {**cur, **a} if a.get("id", cur.get("id")) == cur.get("id") else a
@@ -143,7 +149,7 @@ def put(c, key, d):
         B.event(c, "answer", t["key"], body=d.get("note") or what, data={"what": what, "why": d.get("why"), "id": h.get("answer", {}).get("id")})
     if phase == "awaiting" and d.get("back"):
         B.notify_human(c, t, d["back"].get("why", "")[:180])
-    return {"ok": True}
+    return {"ok": True, "state": h.get("answer", {}).get("state")}
 
 
 def stats(c, days=7):

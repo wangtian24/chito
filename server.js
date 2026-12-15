@@ -272,8 +272,9 @@ const answers = createAnswers({
     const [bin, args] = backgroundArgs(meta, prompt, { accountFlags: flags, fresh });
     return startBackground(meta, prompt, onExit, { bin, args, env: bgEnv(account) });
   },
-  // The `claude` process running this session (its id is on the command line), if one is.
-  pidOf: async id => Number((await run('pgrep', ['-f', '--', `--(resume|session-id) ${id}`]).catch(() => '')).split('\n')[0]) || null,
+  // The processes running this session: its id (pi: its file, named after it) is on the command line.
+  runPids: async id => (await run('pgrep', ['-f', '--', `(--resume|--session-id|resume|--session) [^ ]*${id}`]).catch(() => '')).split('\n').map(Number).filter(Boolean),
+  kill: pid => { try { process.kill(-pid, 'SIGTERM'); } catch { } setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { } }, 10000).unref(); },   // (runs are detached: each leads its own process group)
 }, { adopt: PORT === 8791 || process.env.CHITO_ANSWERS === '1', tickMs: Number(process.env.CHITO_ANSWERS_TICK_MS) || 15000 });
 const answerBody = A => ({ ok: true, action: A.state === 'queued' ? 'waiting' : A.state === 'delivered' ? 'queued' : 'background', state: A.state, until: A.until || null, reason: A.reason || null, where: whereText(A), bg: bgInfo(A.run_session || A.session) });
 
