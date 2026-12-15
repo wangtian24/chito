@@ -251,7 +251,8 @@ function makePane(K, name) {
   const convo = el('div', 'org-convo');
   const thread = el('div', 'org-thread'); thread.dataset.tools = 'count'; thread.dataset.work = 'hide';
   const echo = el('div', 'org-thread org-echo');   // what you just sent, until the session's transcript has it
-  convo.append(thread, echo);
+  const waitBox = el('div', 'org-thread org-echo org-queue');   // messages waiting for the bot's next turn, or steering this one (CHITO-45)
+  convo.append(thread, echo, waitBox);
   const msgs = el('div', 'msg-thread org-msgs'); msgs.hidden = true;
   const err = el('div', 'org-err'); err.hidden = true;
   const state = el('div', 'org-state muted');
@@ -267,21 +268,41 @@ function makePane(K, name) {
   ta.addEventListener('input', fit);
   ta.addEventListener('keydown', e => {
     e.stopPropagation();   // the board's keys stay out of the draft
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      // Cmd/Ctrl+Enter steers a running turn; otherwise (and when nothing runs) it is a plain send
+      p.steerNext = (e.metaKey || e.ctrlKey) && p.data?.bot.status === 'thinking';
+      form.requestSubmit();
+    }
   });
   const sendBtn = el('button', 'btn primary', tr('Send')); sendBtn.type = 'submit';
-  form.append(ta, sendBtn);
+  sendBtn.title = tr('Enter. While it is thinking, the message waits and goes as its next turn.');
+  const steerBtn = el('button', 'btn org-steer', tr('Steer')); steerBtn.type = 'button'; steerBtn.hidden = true;
+  steerBtn.title = tr('Cmd/Ctrl+Enter. Put the message into the running turn: it gets it at its next step (the next tool call, or before it finishes).');
+  steerBtn.addEventListener('click', () => { p.steerNext = true; form.requestSubmit(); });
+  const btns = el('div', 'org-send-btns');
+  btns.append(sendBtn, steerBtn);
+  form.append(ta, btns);
   form.addEventListener('submit', async e => {
     e.preventDefault();
+    const steer = !!p.steerNext; p.steerNext = false;
     const text = ta.value.trim();
     if (!text || p.sending) return;
-    p.sending = true; sendBtn.disabled = true;
+    p.sending = true; sendBtn.disabled = true; steerBtn.disabled = true;
     ta.value = ''; fit();
-    const mine = { text, at: Date.now(), note: tr('Sending…') };
+    const mine = { text, at: Date.now(), note: steer ? tr('Steering…') : tr('Sending…') };
     p.pending.push(mine);
     p.drawEcho();
     try {
-      const j = await post(`/api/bots/${encodeURIComponent(name)}/send`, { text });
+      const j = await post(`/api/bots/${encodeURIComponent(name)}/send`, { text, steer });
+      if (j.action === 'waiting' || j.action === 'steering') {   // the chat queue has it now: shown from there
+        p.pending = p.pending.filter(x => x !== mine); p.drawEcho();
+        if (j.item && p.data) { p.data.queue = [...(p.data.queue || []).filter(x => x.id !== j.item.id), j.item]; p.drawQueue(); }
+        p.K.ctx.toast(j.action === 'steering' ? tr('Steering: it gets this at its next step') : j.item?.note ? tr('Queued: {why}', { why: j.item.note }) : tr('Queued: it goes as the next turn'));
+        p.watchUntil = Date.now() + 15 * 60e3;
+        p.at = 0; p.load(); kickBots(p.K);
+        return;
+      }
       // queued to a terminal session: it stays until the queued list below shows it
       mine.queued = j.action === 'queued';
       mine.note = { typed: tr('Typed into its terminal'), queued: tr('Queued: its terminal session gets it on its next tool call') }[j.action] || tr('Sent');
@@ -290,7 +311,7 @@ function makePane(K, name) {
         starting: tr('Starting its first session, then sending (a minute or two)'), background: tr('Sent; it is thinking') }[j.action] || tr('Sent'));
       p.watchUntil = Date.now() + 15 * 60e3;
       p.at = 0; p.load(); kickBots(p.K);
-    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) { ta.value = text; fit(); } p.pending = p.pending.filter(x => x !== mine); p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; }
+    } catch (e2) { p.K.ctx.toast(e2.message); if (!ta.value) { ta.value = text; fit(); } p.pending = p.pending.filter(x => x !== mine); p.drawEcho(); } finally { p.sending = false; sendBtn.disabled = false; steerBtn.disabled = false; }
   });
   box.append(head, convo, msgs, err, state, form);
   p.el = box; p.ta = ta;
@@ -307,6 +328,46 @@ function makePane(K, name) {
       echo.append(m);
     }
     if (p.pending.length) requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
+  };
+  // The chat queue (CHITO-45): what waits for the next turn (with Remove), what is steering the running one, and what
+  // just went, until the transcript (or, for a steer, the messages list below the thread) has it.
+  p.drawQueue = () => {
+    const items = p.data?.queue || [];
+    const tItems = p.data?.session?.items || [];
+    const flat = t => String(t || '').replace(/\s+/g, ' ').trim();   // a message typed into a terminal had its newlines flattened
+    const key = x => flat(x.text).slice(0, 80);
+    const inThread = x => tItems.some(u => u.kind === 'user' && Date.parse(u.ts) >= (x.sentAt || x.at) - 5000 && flat(u.text).includes(key(x)));
+    const show = items.filter(x => x.state === 'queued' || x.state === 'steering' || x.state === 'sending'
+      || x.state === 'sent' && Date.now() - (x.sentAt || x.at) < 10 * 60e3 && !inThread(x));
+    const sig = JSON.stringify(show.map(x => [x.id, x.state, x.note, x.error]));
+    if (sig === p.queueSig) return;
+    p.queueSig = sig;
+    waitBox.textContent = '';
+    for (const x of show) {
+      const it = { kind: 'user', uuid: `org-queue-${x.id}`, text: x.text, ts: new Date(x.at).toISOString() };
+      let m; try { m = R ? R.renderItem(it, -1, 0) : null; } catch { m = null; }
+      if (!m) { m = el('div', 'msg user'); m.append(el('div', 'bubble', x.text)); }
+      m.classList.add('org-pending', `org-q-${x.state}`);
+      const note = el('div', 'org-pending-note');
+      const chip = el('span', `org-q-chip ${x.state}`, { queued: tr('queued'), steering: tr('steering'), sending: tr('sending'), sent: tr('sent') }[x.state]);
+      note.append(chip, ' ', { queued: tr('goes as its next turn, when this one ends'), steering: tr('it gets this at its next step in the running turn'),
+        sending: tr('starting its next turn…'), sent: x.joined ? tr('sent as the next turn (joined with {n} more)', { n: x.joined - 1 }) : tr('sent as the next turn') }[x.state]);
+      if (x.note) note.append(el('div', 'muted', x.note));
+      if (x.error) note.append(el('div', 'org-err-line', tr('Last try failed: {error}; trying again', { error: x.error })));
+      if (x.state === 'queued' || x.state === 'steering') {
+        const rm = el('button', 'btn link org-q-rm', tr('Remove')); rm.type = 'button';
+        rm.addEventListener('click', async () => {
+          rm.disabled = true;
+          try { await post(`/api/bots/${encodeURIComponent(name)}/unqueue`, { id: x.id }); p.K.ctx.toast(tr('Removed')); }
+          catch (e3) { p.K.ctx.toast(e3.message); }
+          p.at = 0; p.load();
+        });
+        note.append(' ', rm);
+      }
+      m.append(note);
+      waitBox.append(m);
+    }
+    if (show.length) requestAnimationFrame(() => { convo.scrollTop = convo.scrollHeight; });
   };
   p.load = () => {
     if (p.loading || Date.now() - p.at < 2500) return;
@@ -340,10 +401,12 @@ function makePane(K, name) {
           : items.some(u => u.kind === 'user' && Date.parse(u.ts) >= x.at - 5000 && String(u.text || '').includes(key(x))))));
       if (left.length !== p.pending.length) { p.pending = left; p.drawEcho(); }
     }
-    renderMsgs(msgs, s?.messages || [], p);
+    p.drawQueue();
+    steerBtn.hidden = b.status !== 'thinking';
+    renderMsgs(msgs, s?.messages || [], p, d.queue || []);
     err.hidden = !b.error;
     err.textContent = b.error ? errText(b.error) : '';
-    state.textContent = b.status === 'thinking' ? (s ? tr('{name} is thinking… the reply appears above.', { name }) : tr('{name} is starting its first session…', { name }))
+    state.textContent = b.status === 'thinking' ? (s ? tr('{name} is thinking… the reply appears above. Send queues your message for its next turn; Steer (Cmd/Ctrl+Enter) puts it into this one.', { name }) : tr('{name} is starting its first session…', { name }))
       : b.status === 'terminal' ? tr('Open in a terminal: messages are queued to it (or typed in when it is idle).') : '';
     renderChain(chain, chainBtn, d.chain, p);
     if (p.data && wasThinking !== (b.status === 'thinking')) kickBots(p.K);
@@ -354,8 +417,12 @@ function makePane(K, name) {
   return p;
 }
 
-// Messages queued to a terminal session (bl msg send) and the bot's bl msg reply answers.
-function renderMsgs(box, list, p) {
+// Messages queued to a terminal session (bl msg send), steers that reached a running turn (CHITO-45), and the bot's
+// bl msg reply answers. A steer still waiting shows in the queue above instead; one taken back (it went as the next
+// turn instead) is left out.
+function renderMsgs(box, all, p, queue = []) {
+  const steers = new Map(queue.filter(x => x.msg).map(x => [x.msg, x]));
+  const list = all.filter(m => m.via !== 'withdrawn' && !(m.dir === 'in' && steers.get(m.id)?.state === 'steering'));
   const sig = JSON.stringify(list);
   if (sig === p.msgSig) return;
   p.msgSig = sig;
@@ -369,7 +436,9 @@ function renderMsgs(box, list, p) {
     row.append(q);
     const rs = replies.get(m.id) || [];
     for (const r of rs) { const a = el('div', 'msg-a'); a.append(el('span', 'msg-who', tr('Reply')), el('span', 'msg-body', r.body), el('span', 'msg-time num', p.K.ctx.fmtRel(r.created))); row.append(a); }
-    if (!rs.length) row.append(el('div', 'msg-state', m.delivered ? tr('Delivered; waiting for its reply') : tr('Queued; it gets this on its next tool call')));
+    const st = steers.get(m.id);
+    if (st) row.append(el('div', 'msg-state', tr('Steered: it got this in the middle of its turn')));
+    else if (!rs.length) row.append(el('div', 'msg-state', m.delivered ? tr('Delivered; waiting for its reply') : tr('Queued; it gets this on its next tool call')));
     box.append(row);
   }
 }
