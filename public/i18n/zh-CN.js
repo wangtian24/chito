@@ -2,6 +2,13 @@
 // Natural Chinese, not word-for-word. Content (transcripts, ticket titles and bodies, comments) is never translated.
 // Check coverage with `npm test` (scripts/check-i18n.mjs).
 export default {
+  "main red": "主干红",
+  "Main is red since {sha}: {suites}": "主干自 {sha} 起变红：{suites}",
+  "{key} is fixing it now": "{key} 正在修复",
+  "Fix ticket {key}: {state}": "修复工单 {key}：{state}",
+  "Merges and deploys of main wait until it is green": "主干转绿之前，合并和部署都会等待",
+  "deploy failed": "部署失败",
+  "being fixed": "正在修复",
   "{n}m": "{n}分钟",
   "{n}h": "{n}小时",
   "{n}d": "{n}天",
