@@ -1,5 +1,4 @@
 /* Providers (public/providers.js): Claude accounts, their usage and details. */
-.view-providers .topbar, .view-providers .convo, .view-providers .composer, .view-providers .info { display: none !important; }
 .providers-inner { max-width: 1240px; }
 .pv-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-lg); margin-bottom: var(--space-xl); }
 .pv-top h1 { margin: 0; font: 650 24px/1.2 var(--font-display); letter-spacing: -0.02em; color: var(--color-ink); }

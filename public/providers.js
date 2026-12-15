@@ -1,17 +1,24 @@
-// Providers (/providers): every Claude Code account on this laptop (bl account, backlog/bin/accounts.py): its sign-in,
+// Factory → Providers (/factory, mounted by public/backlog.js): every Claude Code account on this laptop (bl account, backlog/bin/accounts.py): its sign-in,
 // plan, config dir, where its token lives, which projects use it, how to open it in a terminal (cld N), and its usage
 // (the 5-hour and weekly windows Claude's /usage shows, refreshed by the daemon every few minutes, or now with Refresh).
 // The default account and fallback switches are the same settings as Settings → Daemon.
 import { t, tp, LOCALE } from '/i18n.js';
 
-const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
-let data = null, error = null, timer = null, busy = false, refreshing = false;
+let data = null, error = null, timer = null, busy = false, refreshing = false, host = null, loadedAt = 0;
 
-export const isProvidersPath = p => /^\/providers\/?$/.test(p);
-export function startProvidersPolling() { stopProvidersPolling(); timer = setInterval(() => { if (!document.hidden) load(); }, 30000); }
-export function stopProvidersPolling() { clearInterval(timer); timer = null; }
+// Draw into box (the Factory page re-renders every few seconds, each time with a new box) from what we have, and
+// fetch when that is older than 30 s. Polls every 30 s while the box is on the page.
+export function mountProviders(box) {
+  host = box;
+  renderProviders();
+  if (Date.now() - loadedAt > 30000) load();
+  if (!timer) timer = setInterval(() => {
+    if (!host?.isConnected) { clearInterval(timer); timer = null; return; }
+    if (!document.hidden) load();
+  }, 30000);
+}
 
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'x-chito': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
@@ -20,9 +27,10 @@ async function api(path, body) {
   return d;
 }
 export async function load(refresh = false) {
+  loadedAt = Date.now();
   try { data = await api('/api/providers' + (refresh ? '?refresh=1' : '')); error = null; }
   catch (e) { error = e.message; }
-  if (!$('#providers').hidden) renderProviders();
+  if (host?.isConnected) renderProviders();
 }
 async function act(fn) {
   if (busy) return;
@@ -244,14 +252,12 @@ function seg(cur, values, labels, onPick) {
   return s;
 }
 
-export function renderProviders() {
-  const box = $('#providers-inner');
-  if (!box) return;
-  document.title = `${t('Providers')} · chito`;
+function renderProviders() {
+  const box = host;
+  if (!box?.isConnected) return;
   box.textContent = '';
   const head = el('div', 'pv-top');
   const h = el('div');
-  h.append(el('h1', null, t('Providers')));
   const accts = data?.accounts || [];
   const sub = [tp(accts.length, '{n} Claude account', '{n} Claude accounts')];
   if (data?.next) sub.push(t('next run uses {name}', { name: data.next }));

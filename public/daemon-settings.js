@@ -97,13 +97,13 @@ function statusCard() {
   return card;
 }
 
-// Claude accounts (bl account): which one runs work by default; their usage and details live on Providers (/providers).
+// Claude accounts (bl account): which one runs work by default; their usage and details live on Factory → Providers (/factory).
 function accountsGroup() {
   const a = data.accounts;
   if (!a || a.error) return group(t('Claude accounts'), el('div', 'wo-err', a?.error || t('bl account is not available')));
   const names = Object.fromEntries(a.accounts.map(x => [x.name, x.name]));
   const link = el('a', 'wo-sub', t('Usage, sign-ins and config dirs: Providers'));
-  link.href = '/providers';
+  link.href = '/factory';
   return group(t('Claude accounts'), link,
     row(t('Default account'), t('In order: the first account in the list that still has room. Or always start with one account. A project can pick its own on its Details tab'), seg('account', { auto: t('In order: {list}', { list: a.accounts.map(x => x.name).join(' → ') }), ...names })),
     row(t('Fallback'), t('A named account at its limit hands work to the other one; off: wait for it'), seg('account_fallback', { true: t('On'), false: t('Off') })));

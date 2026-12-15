@@ -39,6 +39,16 @@ test('old /backlog URLs redirect to /projects, keeping the path and query', asyn
   }
 });
 
+test('the Factory page serves the app; Providers and the old Factory and Stats tabs redirect to it', async () => {
+  for (const p of ['/factory', '/factory/workers', '/factory/stats']) assert.equal((await get(p)).status, 200, p);
+  const cases = [['/providers', '/factory'], ['/projects?tab=factory', '/factory/workers'], ['/projects?tab=stats', '/factory/stats'], ['/projects?tab=stats&ticket=X-1', '/factory/stats?ticket=X-1']];
+  for (const [from, to] of cases) {
+    const r = await get(from);
+    assert.equal(r.status, 301, from);
+    assert.equal(r.headers.get('location'), to, from);
+  }
+});
+
 test('the Keys help lists g p', async () => {
   const html = await (await get('/projects')).text();
   assert.match(html, /<kbd>g<\/kbd> <kbd>p<\/kbd><\/div><div[^>]*>Projects/);
