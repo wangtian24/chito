@@ -124,13 +124,23 @@ def ticket_inputs(c, t, gh=True):
     L = [f"# Ticket {t['key']} (project {t['project']}): {t['title']}", "", "## Spec (the goal and its Done when)",
          _clip(t["body"], 7000) or "(no body)", "", "## What the worker reported",
          "Result (bl done -m): " + (_clip(t["result"], 3000) or "(none)")]
+    kids = B.clusters.children(c, t["key"])
+    if kids:   # a cluster root: done means every child's Done when is met too
+        per = max(900, 24000 // len(kids))
+        L += ["", f"## Its {len(kids)} child tickets (one session did them all; the goal is met only if each child's Done when is)"]
+        for k in kids:
+            L += [f"### {k['key']} [{k['state']}] {k['title']}", _clip(k["body"], per) or "(no body)",
+                  "Child result: " + (_clip(k["result"], 1200) or "(none)")]
+            if k["state"] == "canceled":
+                ev = c.execute("SELECT body FROM events WHERE ticket=? AND kind='state' ORDER BY id DESC LIMIT 1", (k["key"],)).fetchone()
+                L.append(f"Not required: {ev['body'] if ev else 'canceled'}")
     if (meta.get("tldr") or {}).get("text"):
         L.append("TL;DR: " + _clip(meta["tldr"]["text"], 500))
     notes = c.execute("SELECT at, actor, body FROM events WHERE ticket=? AND kind IN ('comment','note') AND actor<>? "
                       "ORDER BY id DESC LIMIT 12", (t["key"], ACTOR)).fetchall()
     if notes:
         L += ["", "## Progress notes (newest first)"] + [f"- {n['at'][:16]} {n['actor']}: {_clip(n['body'], 400)}" for n in notes]
-    prs = _prs([t["result"]] + [n["body"] for n in notes], gh)
+    prs = _prs([t["result"]] + [k["result"] for k in kids] + [n["body"] for n in notes], gh, limit=8 if kids else 4)
     if prs:
         L += ["", "## PRs named"] + prs
     sp = c.execute("SELECT data FROM events WHERE ticket=? AND kind='spawn' ORDER BY id DESC LIMIT 1", (t["key"],)).fetchone()
@@ -226,7 +236,7 @@ def budget(c):
     hours = float(B.setting(c, "goal_nudge_window_hours"))
     rate = float(B.setting(c, "goal_nudge_rate"))
     since = _ago(hours)
-    fin = c.execute("SELECT count(*) FROM tickets WHERE state='done' AND finished>=?", (since,)).fetchone()[0]
+    fin = c.execute("SELECT count(*) FROM tickets WHERE state='done' AND parent IS NULL AND finished>=?", (since,)).fetchone()[0]
     nudges = c.execute(f"SELECT count(*) FROM goal_checks WHERE action IN {NUDGED} AND at>=?", (since,)).fetchone()[0]
     checks = c.execute("SELECT count(*) n, sum(verdict='unmet') f FROM goal_checks WHERE at>=? AND mode<>'baseline'", (since,)).fetchone()
     allowed = int(rate * fin + 1e-9)
@@ -375,7 +385,7 @@ def due(c, limit=10):
     """(kind, key) pairs waiting for an automatic check: worker-finished done tickets and reached milestones, newest window only."""
     since = max(B.setting(c, "goal_check_since") or "", _ago(float(B.setting(c, "goal_check_window_hours"))))
     out = []
-    for t in c.execute("SELECT t.* FROM tickets t WHERE t.state='done' AND t.finished>=? AND coalesce(t.assignee,'')<>'human' AND NOT EXISTS "
+    for t in c.execute("SELECT t.* FROM tickets t WHERE t.state='done' AND t.finished>=? AND t.parent IS NULL AND coalesce(t.assignee,'')<>'human' AND NOT EXISTS "
                        "(SELECT 1 FROM goal_checks g WHERE g.kind='ticket' AND g.target=t.key AND g.finish=t.finished) ORDER BY t.finished",
                        (since,)).fetchall():
         ev = worker_finish(c, t["key"])

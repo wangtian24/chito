@@ -159,7 +159,7 @@ def status(c, key):
             (SELECT 1 FROM deps d JOIN tickets b ON b.key=d.blocker WHERE d.ticket=t.key AND b.state NOT IN ('done','canceled'))
             ORDER BY priority, id""", keys)]
     res["done_24h"] = [dict(tk(r), finished=r["finished"], result=B._clip(((r["result"] or "").splitlines() or [""])[0], 200))
-                       for r in c.execute(f"SELECT * FROM tickets WHERE project IN ({q}) AND state='done' AND finished>=? "
+                       for r in c.execute(f"SELECT * FROM tickets WHERE project IN ({q}) AND state='done' AND parent IS NULL AND finished>=? "
                                           "ORDER BY finished DESC", (*keys, day_ago))]
     return res
 

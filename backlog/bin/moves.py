@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS ticket_aliases(old_key TEXT PRIMARY KEY, new_key TEXT
 CREATE INDEX IF NOT EXISTS ticket_aliases_new ON ticket_aliases(new_key);
 """
 # Argument names that hold ticket keys (comma lists for after/blocks), and the commands where a name means something else.
-KEY_ARGS = ("key", "keys", "ticket", "blocker", "target", "after", "blocks", "parent", "gate")
+KEY_ARGS = ("key", "keys", "ticket", "blocker", "target", "after", "blocks", "parent", "gate", "root")
 NOT_A_TICKET = {("project", "key"), ("schedule", "key"), ("team", "key"), ("config", "key"), ("milestone", "target"),
                 ("msg", "target"), ("move-project", "project")}
 
@@ -109,6 +109,9 @@ def move(c, key, proj, milestone=None):
               + ": move it once the worker is done (or bl release it first)")
     if p["status"] == "archived":
         B.die(f"{dest} is archived (bl project resume {dest} first)")
+    if t["parent"]:
+        B.die(f"{old} is a child of cluster {t['parent']}: move {t['parent']} (its children follow), or take {old} out first "
+              f"(bl cluster rm {old} --reason …)")
     meta = B.json.loads(t["meta"] or "{}")
     if meta.get("showcase_for"):
         B.die(f"{old} is the showcase ticket of {meta['showcase_for']}: it stays with its milestone")
@@ -123,41 +126,51 @@ def move(c, key, proj, milestone=None):
         B.die(f"{m['key']} belongs to {m['project']}, not {dest}")
     with B.tx(c):
         c.execute("PRAGMA defer_foreign_keys=ON")   # tickets.key is referenced by deps and parent: check at commit
-        seq = c.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=? RETURNING next_seq-1", (dest,)).fetchone()[0]
-        new = f"{dest}-{seq}"
-        if c.execute("SELECT 1 FROM tickets WHERE key=?", (new,)).fetchone():
-            B.die(f"{new} already exists (the project's sequence is behind): nothing moved")
-        oldm = c.execute("SELECT * FROM milestones WHERE key=?", (t["milestone"],)).fetchone() if t["milestone"] else None
-        if oldm and oldm["showcase_ticket"]:   # leaving its milestone: the showcase no longer waits on it
-            c.execute("DELETE FROM deps WHERE ticket=? AND blocker=?", (oldm["showcase_ticket"], old))
-        c.execute("UPDATE tickets SET key=?, project=?, milestone=NULL, updated=? WHERE key=?", (new, dest, B.now(), old))
-        for sql in ("UPDATE deps SET ticket=? WHERE ticket=?", "UPDATE deps SET blocker=? WHERE blocker=?",
-                    "UPDATE tickets SET parent=? WHERE parent=?", "UPDATE notes SET ticket=? WHERE ticket=?",
-                    "UPDATE messages SET ticket=? WHERE ticket=?", "UPDATE milestones SET gate=? WHERE gate=?",
-                    "UPDATE schedules SET last_ticket=? WHERE last_ticket=?", "UPDATE inbox SET ticket=? WHERE ticket=?",
-                    "UPDATE ticket_aliases SET new_key=? WHERE new_key=?"):   # older aliases follow, one hop deep
-            c.execute(sql, (new, old))
-        c.execute("UPDATE events SET ticket=?, project=? WHERE ticket=?", (new, dest, old))
-        c.execute("DELETE FROM ticket_aliases WHERE old_key=?", (new,))   # never alias a live key
-        c.execute("INSERT OR REPLACE INTO ticket_aliases(old_key,new_key,at,actor) VALUES(?,?,?,?)", (old, new, B.now(), B.agent_id()))
-        if m:
-            B.assign_milestone(c, new, m["key"])
-        if oldm:
-            B.sync_showcase(c, oldm)
-        if p["status"] == "done" and t["state"] in ("todo", "backlog", "failed", "in_review"):
-            B.set_project_status(c, dest, "executing", f"ticket {new} moved in")
-        B.event(c, "moved", new, dest, body=f"moved from {old} ({t['project']})" + (f", milestone {m['key']}" if m else ""),
-                data={"from": old, "to": new})
-        B.event(c, "moved", None, t["project"], body=f"{old} moved to {new} ({dest})", data={"from": old, "to": new})
-        for r in c.execute("SELECT scope, value FROM settings WHERE key='main_health'").fetchall():   # the red-main fix ticket
-            h = B.json.loads(r["value"] or "{}")
-            if isinstance(h, dict) and h.get("ticket") == old:
-                h["ticket"] = new
-                c.execute("UPDATE settings SET value=? WHERE scope=? AND key='main_health'", (B.json.dumps(h), r["scope"]))
-        if c.execute("SELECT 1 FROM deps WHERE ticket=? OR blocker=? UNION ALL SELECT 1 FROM tickets WHERE parent=?",
-                     (old, old, old)).fetchone():
-            B.die(f"move left references to {old}: nothing moved")
+        kids = B.clusters.children(c, old)   # read inside the transaction: a child added just now moves too
+        new = _move_one(c, t, p, m)
+        for k in kids:   # a cluster stays in one project: the children follow their root
+            _move_one(c, k, p, m)
     return old, new
+
+
+def _move_one(c, t, p, m):
+    """Give one ticket its new key in project p, inside move()'s transaction."""
+    old, dest = t["key"], p["key"]
+    seq = c.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=? RETURNING next_seq-1", (dest,)).fetchone()[0]
+    new = f"{dest}-{seq}"
+    if c.execute("SELECT 1 FROM tickets WHERE key=?", (new,)).fetchone():
+        B.die(f"{new} already exists (the project's sequence is behind): nothing moved")
+    oldm = c.execute("SELECT * FROM milestones WHERE key=?", (t["milestone"],)).fetchone() if t["milestone"] else None
+    if oldm and oldm["showcase_ticket"]:   # leaving its milestone: the showcase no longer waits on it
+        c.execute("DELETE FROM deps WHERE ticket=? AND blocker=?", (oldm["showcase_ticket"], old))
+    c.execute("UPDATE tickets SET key=?, project=?, milestone=NULL, updated=? WHERE key=?", (new, dest, B.now(), old))
+    for sql in ("UPDATE deps SET ticket=? WHERE ticket=?", "UPDATE deps SET blocker=? WHERE blocker=?",
+                "UPDATE tickets SET parent=? WHERE parent=?", "UPDATE notes SET ticket=? WHERE ticket=?",
+                "UPDATE messages SET ticket=? WHERE ticket=?", "UPDATE milestones SET gate=? WHERE gate=?",
+                "UPDATE schedules SET last_ticket=? WHERE last_ticket=?", "UPDATE inbox SET ticket=? WHERE ticket=?",
+                "UPDATE ticket_aliases SET new_key=? WHERE new_key=?"):   # older aliases follow, one hop deep
+        c.execute(sql, (new, old))
+    c.execute("UPDATE events SET ticket=?, project=? WHERE ticket=?", (new, dest, old))
+    c.execute("DELETE FROM ticket_aliases WHERE old_key=?", (new,))   # never alias a live key
+    c.execute("INSERT OR REPLACE INTO ticket_aliases(old_key,new_key,at,actor) VALUES(?,?,?,?)", (old, new, B.now(), B.agent_id()))
+    if m:
+        B.assign_milestone(c, new, m["key"])
+    if oldm:
+        B.sync_showcase(c, oldm)
+    if p["status"] == "done" and t["state"] in ("todo", "backlog", "failed", "in_review"):
+        B.set_project_status(c, dest, "executing", f"ticket {new} moved in")
+    B.event(c, "moved", new, dest, body=f"moved from {old} ({t['project']})" + (f", milestone {m['key']}" if m else ""),
+            data={"from": old, "to": new})
+    B.event(c, "moved", None, t["project"], body=f"{old} moved to {new} ({dest})", data={"from": old, "to": new})
+    for r in c.execute("SELECT scope, value FROM settings WHERE key='main_health'").fetchall():   # the red-main fix ticket
+        h = B.json.loads(r["value"] or "{}")
+        if isinstance(h, dict) and h.get("ticket") == old:
+            h["ticket"] = new
+            c.execute("UPDATE settings SET value=? WHERE scope=? AND key='main_health'", (B.json.dumps(h), r["scope"]))
+    if c.execute("SELECT 1 FROM deps WHERE ticket=? OR blocker=? UNION ALL SELECT 1 FROM tickets WHERE parent=?",
+                 (old, old, old)).fetchone():
+        B.die(f"move left references to {old}: nothing moved")
+    return new
 
 
 def cmd_move_project(a):

@@ -20,7 +20,9 @@ Run `bl status`, `bl run PROJ --dry-run` and `bl config PROJ`.
 |---|---|---|
 | A few small tickets | **Inline**: this session does them one after another | loop `bl claim PROJ --json`, do the work (backlog-worker rules), `bl done/fail`; stop on exit code 3 |
 | Medium | **Subagents** from this session | `bl claim PROJ KEY` for each ready ticket (up to N), dispatch an Agent with `bl prompt KEY` as its brief, in the background. When one returns, check it ran `bl done`, or run it from its report, then claim the next |
-| Large or long-running, or the user is away | **Orchestrator** | `bl run PROJ --parallel N` in the background; one `claude -p` per ticket |
+| Large or long-running, or the user is away | **Orchestrator** | `bl run PROJ --parallel N` in the background; one `claude -p` per ticket (one per cluster) |
+
+**Clusters**: a ticket with children (`bl cluster show KEY`) is claimed and run as one ticket, by one session or subagent; `bl prompt ROOT` carries every child's spec. Children can't be claimed on their own.
 
 Claiming enforces the global in-flight cap (6, shared with the daemon) and the project's `max_parallel`. A session claim makes this session the project's **owner**, kept alive by the PostToolUse hook, or by the orchestrator's heartbeat. When the owner goes silent, the project shows as orphaned.
 

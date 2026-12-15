@@ -13,8 +13,9 @@ You hold a lease on one ticket in the shared backlog (`bl`, SQLite). You may hav
    - **Main red?** If the prompt opens with "MAIN IS RED" (or `bl main` exits 1), step back from main: base your work on the last green commit, don't merge (a hook blocks it) unless you are the fix ticket, and don't chase failures in code you didn't touch. When your PR is ready, `bl main wait`; still red, release the ticket with the PR link.
    - **Speculation** (projects with `speculate` on): once your code is pushed and your PR is open, run `bl stage $BL_TICKET --branch <branch> --pr <url>` before your final tests, so tickets waiting on you can start on your branch; run it again after pushing changes. If your prompt has a "Speculative start" section, you are building on a blocker's unmerged branch: don't merge until it is done, then rebase onto main, re-test and merge.
    - **PR ready but can't merge yet** (blockers unfinished, or main red; self-merge only): don't wait in your session. Run `bl park $BL_TICKET --pr <url>`; your slot frees, and the daemon resumes this same session when you can rebase, re-test and merge.
+   - **Is it a cluster?** If the prompt has a "Cluster" section (`bl cluster show $BL_TICKET` lists children), your ticket is the root of a mini project and this one session owns every child. See "Clusters" below.
 2. **Stay in scope.** Meet the spec's "Done when" checks.
-   - Follow-up work you find goes in a new ticket: `bl add PROJ "…" -b "…" --after $BL_TICKET`.
+   - Follow-up work you find goes in a new ticket (in a cluster, work that matters to it becomes a child you finish yourself, see below): `bl add PROJ "…" -b "…" --after $BL_TICKET`.
    - If something has to happen *first*, file it with `--blocks $BL_TICKET`, then `bl release $BL_TICKET --reason "split: needs KEY"`, and stop.
    - If the spec is wrong or unclear, write a `bl comment` and `bl release` the ticket. Don't guess at large changes.
 3. **Decide how to work it.** Small tickets (s/m): do them directly. Large ones (l/xl, or several independent parts): you may dispatch subagents or a short workflow inside this ticket. You hold the lease and you report; subagents never call `bl` for this ticket.
@@ -30,5 +31,13 @@ You hold a lease on one ticket in the shared backlog (`bl`, SQLite). You may hav
    - `bl release $BL_TICKET --reason "…"`. This hands the ticket back without counting an attempt.
    The `-m` text is injected into every downstream ticket's prompt, so write it for the next agent.
 7. **Hard limits**: never deploy, spend money, push to main, or touch secrets unless the spec says so and the ticket isn't assigned to `human`. Don't change other tickets' state except to add new ones or comment on them.
+
+## Clusters: when your ticket has children
+- **You orchestrate it.** Read all the children first, then choose the order, what to do yourself and what to give subagents, and whether it is one PR or several. The aim is fewer, fuller PRs; split when parts are safer apart.
+- **Mark each child when its piece is finished**: `bl done CHILD -m "what changed, PR, how verified"`. If you are interrupted, those marks are what the resumed session keeps. A child may be marked before its PR merges; the root may not.
+- **Discovered work that matters to the cluster** becomes a new child, finished in this session: `bl add PROJ "…" -b "… Done when …" --parent $BL_TICKET`. Only unrelated work becomes a separate ticket.
+- **A child you won't do**: `bl cancel CHILD --reason "…"`, or `bl cluster rm CHILD --reason "…"` to hand it back as an ordinary ticket.
+- **Dependencies belong to the root.** `bl dep add`, `--after` and `--blocks` on a child act on the root.
+- Children can be added while you run, so check `bl cluster show $BL_TICKET` before finishing. `bl done $BL_TICKET` refuses while a child is open. Its `-m` sums up the whole cluster for downstream tickets. Name the root's key in each PR title.
 
 The Stop hook blocks you from ending while `$BL_TICKET` is still `in_progress`. Report first.
