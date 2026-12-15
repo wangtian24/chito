@@ -660,9 +660,17 @@ def cmd_account(a):
             B.event(c, "quota", body=f"account limit cleared: {a.name or 'all'}")
         print("ok")
         return
+    if act == "limited":
+        # bl account limited NAME < claude's message: it hit its usage limit (chito's own runs, CHITO-43); then as pick --any
+        acct = find(c, a.name or "")
+        if not acct:
+            B.die(f"no account {a.name} (bl account ls)")
+        with B.tx(c):
+            B.note_quota(c, None, sys.stdin.read()[-4000:], B.agent_id(), account=acct["name"])
+        act, a.name, a.any = "pick", None, True
     if act == "pick":
         # for chito and scripts: which account a project's next claude run uses, and its env
-        name = pick(c, a.name) or candidates(c, a.name)[0]
+        name = (pick_any(c, a.name) if a.any else pick(c, a.name)) or candidates(c, a.name)[0]
         acct = find(c, name)
         B.out(a, {"name": name, "dir": dir_of(acct), "limited_until": limited_until(c, a.name),
                   "resume_flags": resume_flags(c)}, f"{name} {dir_of(acct) or ''}".strip())
@@ -722,7 +730,7 @@ def add_parser(P):
 
 def _account_parser(P):
     p = P("account", cmd_account)
-    p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir", "usage", "details", "order", "stop-at"])
+    p.add_argument("action", nargs="?", default="ls", choices=["ls", "status", "add", "link", "login", "rm", "use", "clear", "pick", "dir", "usage", "details", "order", "stop-at", "limited"])
     p.add_argument("name", nargs="?")
     p.add_argument("value", nargs="?")
     p.add_argument("more", nargs="*", help="order: the rest of the names")
@@ -730,6 +738,7 @@ def _account_parser(P):
     p.add_argument("--email")
     p.add_argument("--fast", action="store_true", help="ls without asking claude for each sign-in")
     p.add_argument("--quiet", action="store_true", help="usage: refresh and store, print nothing (the daemon)")
+    p.add_argument("--any", action="store_true", help="pick: any account with quota left, whatever the default prefers")
     p.add_argument("--fallback", action="store_true")
     p.add_argument("--no-fallback", action="store_true")
     return p

@@ -16,6 +16,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'chito-bg-'));
 const ID = randomUUID();
 const CWD = path.join(TMP, 'work');
 const ARGS_OUT = path.join(TMP, 'args.json');
+const BL = path.join(TMP, 'fake-bl');   // two accounts: the very first send already carries the switch (CHITO-43)
 let srv;
 
 before(async () => {
@@ -27,6 +28,7 @@ before(async () => {
     { type: 'user', cwd: CWD, sessionId: ID, timestamp: ts, permissionMode: 'acceptEdits', message: { role: 'user', content: 'hello' } },
     { type: 'assistant', cwd: CWD, sessionId: ID, timestamp: ts, message: { id: 'm1', role: 'assistant', model: 'x', content: [{ type: 'text', text: 'hi' }] } },
   ].map(x => JSON.stringify(x)).join('\n') + '\n');
+  fs.writeFileSync(BL, '#!/bin/sh\nsleep 0.5\necho \'{"name":"one","dir":null,"resume_flags":["--allow-account-switch"]}\'\n', { mode: 0o755 });
   // Fake claude: record argv and cwd, wait for a release file, then exit.
   const fake = path.join(TMP, 'fake-claude.mjs');
   fs.writeFileSync(fake, `#!/usr/bin/env node
@@ -37,7 +39,7 @@ const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(path.join(TMP, 
 `, { mode: 0o755 });
   srv = spawn(process.execPath, ['server.js'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, CHITO_PORT: String(PORT), CHITO_PROJECTS_DIR: path.join(TMP, 'projects'), CHITO_CACHE_DIR: path.join(TMP, 'cache'), CHITO_CODEX_SESSIONS_DIR: path.join(TMP, 'codex'), CHITO_PI_SESSIONS_DIR: path.join(TMP, 'pi'), CHITO_CLAUDE_BIN: fake, CHITO_BG_LOG_DIR: path.join(TMP, 'logs'), CHITO_CLAUDE_FLAGS: '--allow-dangerously-skip-permissions' },
+    env: { ...process.env, CHITO_BL: BL, CHITO_PORT: String(PORT), CHITO_PROJECTS_DIR: path.join(TMP, 'projects'), CHITO_CACHE_DIR: path.join(TMP, 'cache'), CHITO_CODEX_SESSIONS_DIR: path.join(TMP, 'codex'), CHITO_PI_SESSIONS_DIR: path.join(TMP, 'pi'), CHITO_CLAUDE_BIN: fake, CHITO_BG_LOG_DIR: path.join(TMP, 'logs'), CHITO_CLAUDE_FLAGS: '--allow-dangerously-skip-permissions' },
   });
   await new Promise((ok, fail) => {
     const t = setTimeout(() => fail(new Error('server did not start')), 15000);
@@ -59,8 +61,8 @@ test('background send resumes headless in the session cwd, blocks a second send,
 
   assert.ok(await waitFor(() => fs.existsSync(ARGS_OUT)), 'fake claude ran');
   const { argv, cwd } = JSON.parse(fs.readFileSync(ARGS_OUT, 'utf8'));
-  assert.deepEqual(argv, ['--resume', ID, '--allow-dangerously-skip-permissions', '--permission-mode', 'acceptEdits', '--allowedTools', argv[6], '-p', 'do the thing']);
-  assert.ok(argv[6].split(',').includes('Bash(bl:*)'), 'bl is pre-approved');
+  assert.deepEqual(argv, ['--resume', ID, '--allow-account-switch', '--allow-dangerously-skip-permissions', '--permission-mode', 'acceptEdits', '--allowedTools', argv[7], '-p', 'do the thing']);
+  assert.ok(argv[7].split(',').includes('Bash(bl:*)'), 'bl is pre-approved');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(CWD));
 
   const meta = (await (await fetch(`${BASE}/api/sessions/${ID}`)).json()).meta;

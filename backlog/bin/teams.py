@@ -154,10 +154,11 @@ def status(c, key):
         f"SELECT * FROM tickets WHERE project IN ({q}) AND state IN ('in_progress','in_review') ORDER BY started", keys)]
     res["failed"] = [dict(tk(r), attempts=r["attempts"], result=B._clip((r["result"] or ""), 300)) for r in c.execute(
         f"SELECT * FROM tickets WHERE project IN ({q}) AND state='failed' ORDER BY updated DESC", keys)]
-    res["needs_human"] = [tk(r) for r in c.execute(
+    waiting, hand = B.answers.split(c.execute(
         f"""SELECT * FROM tickets t WHERE project IN ({q}) AND state='todo' AND assignee='human' AND NOT EXISTS
             (SELECT 1 FROM deps d JOIN tickets b ON b.key=d.blocker WHERE d.ticket=t.key AND b.state NOT IN ('done','canceled'))
-            ORDER BY priority, id""", keys)]
+            ORDER BY priority, id""", keys).fetchall())
+    res["needs_human"], res["in_hand"] = [tk(r) for r in waiting], [dict(tk(r), in_hand=r["in_hand"]) for r in hand]
     res["done_24h"] = [dict(tk(r), finished=r["finished"], result=B._clip(((r["result"] or "").splitlines() or [""])[0], 200))
                        for r in c.execute(f"SELECT * FROM tickets WHERE project IN ({q}) AND state='done' AND parent IS NULL AND finished>=? "
                                           "ORDER BY finished DESC", (*keys, day_ago))]

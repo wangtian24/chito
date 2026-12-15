@@ -184,3 +184,33 @@ test('readReply: numbers, letters, several questions, free text', () => {
   // Numbered steps in a body are not options.
   assert.deepEqual(f.asksOf({ title: 'Ship it?', body: '1. Run the migration\n2. Then deploy' })[0].options, []);
 });
+
+test('CHITO-43: an answer in hand or parked posts no question; handed back says what failed and takes "retry"', async () => {
+  const pk = packet('Land it?', [{ q: 'Land it?', options: ['A: yes', 'B: no'] }]);
+  const t = { key: 'MC-SKI-40', project: 'MC-SKI', title: 'Land it', state: 'todo', assignee: 'human', meta: ho('awaiting', pk) };
+  const { deps, calls } = world([t]), slack = fakeSlack(), st = {}, retried = [];
+  deps.retry = async k => { retried.push(k); return 'sent to its session'; };
+  await run(st, slack, deps, { decisionsBackfill: ['MC-SKI'] });
+  const th = st.decisions.tickets[t.key].ts;
+  slack.threads[th] = [{ ts: '800.1', user: ME, text: 'A' }];
+  await run(st, slack, deps);
+  t.meta = ho('discussing', pk, { answer: { state: 'queued', reason: 'limit' }, updated: new Date(Date.now() + 60e3).toISOString() });
+  let n = slack.posts.length;
+  await run(st, slack, deps); await run(st, slack, deps);
+  assert.equal(slack.posts.length, n, 'nothing while it is in hand');
+  // Parked: one line, no question, and only once.
+  t.meta = ho('parked', pk, { park: { until: '2099-12-21T18:30:00Z', why: 'The schedule closes it.', at: 'p1' }, updated: new Date(Date.now() + 90e3).toISOString() });
+  await run(st, slack, deps); await run(st, slack, deps);
+  assert.equal(slack.posts.length, n + 1);
+  assert.match(slack.posts.at(-1).text, /nothing more to do\. It stays open on purpose until .*The schedule closes it/);
+  // Back after the tries: what failed, the answer kept, retry.
+  t.meta = ho('awaiting', pk, { back: { kind: 'failed', why: 'the last run crashed', text: `[${t.key} handoff feedback] (from Slack) Land it? -> A: yes`, tries: 3, at: 'b1' }, updated: new Date(Date.now() + 120e3).toISOString() });
+  n = slack.posts.length;
+  await run(st, slack, deps); await run(st, slack, deps);
+  assert.equal(slack.posts.length, n + 1);
+  assert.match(slack.posts.at(-1).text, /Your answer didn't get done\* \(tried 3 times\)\. What failed: the last run crashed[\s\S]*>Land it\? -&gt; A: yes[\s\S]*`retry`/);
+  assert.doesNotMatch(slack.posts.at(-1).text, /Asked again/);
+  slack.threads[th].push({ ts: '800.2', user: ME, text: 'Retry' });
+  await run(st, slack, deps);
+  assert.deepEqual(retried, [t.key]); assert.equal(calls.answer.length, 1);
+});

@@ -1287,7 +1287,7 @@ html { scrollbar-color: var(--color-rule-2) transparent; }
 .bl-needs-act .btn { height: 28px; padding: 0 var(--space-sm); font-size: 12.5px; border: 1px solid var(--color-rule-sheet); }
 .bl-needs-act .btn.primary { border-color: transparent; margin-left: 0; }
 .bl-needs-pending { font: var(--meta-style) 400 12px var(--font-body); color: var(--color-muted); }
-@media (max-width: 900px) { .bl-needs-row { grid-template-columns: 1fr; } .bl-needs-act { justify-self: start; } }
+@media (max-width: 900px) { .bl-needs-row { grid-template-columns: 1fr; } .bl-needs-act { justify-self: start; flex-wrap: wrap; } }
 
 /* handoff packet */
 .bl-handoff { margin: 0 0 var(--space-lg); padding: var(--space-md); border: 1px solid var(--bl-failed); border-radius: var(--radius-box); background: color-mix(in oklch, var(--bl-failed-wash) 30%, var(--color-sheet)); }
@@ -1725,7 +1725,22 @@ html:lang(zh-CN) .msg.show-work .work-summary .ws-act::after { content: "收起"
 .bl-compact-row.needs-you.dismissed .bl-compact-title { color: color-mix(in srgb, var(--bl-failed) 55%, var(--color-sheet)); font-weight: inherit; }
 /* Answered handoffs: in hand, so muted, with a small "Sent" mark in the in-progress color, until their state changes. */
 .bl-handling-tag { margin-left: var(--space-sm); font: 600 11.5px var(--font-body); color: var(--bl-in_progress); }
-.bl-card-meta .bl-handling-tag { margin-left: 0; }
+.bl-card-meta .bl-handling-tag, .bl-card-meta .bl-parked-tag { margin-left: 0; }
+.bl-parked-tag { margin-left: var(--space-sm); font: 600 11.5px var(--font-body); color: var(--color-muted); }
+.bl-needs-why.back { white-space: normal; text-align: left; max-width: 46ch; color: var(--bl-failed); }
+.bl-needs-answers { padding: var(--space-sm) var(--space-md); border-top: 1px solid color-mix(in oklch, var(--bl-failed) 25%, transparent); font: 400 12px var(--font-body); color: var(--color-muted); }
+.bl-needs.folded .bl-needs-answers { display: none; }
+.bl-ho-answer { margin: var(--space-sm) 0 var(--space-md); padding: var(--space-sm) var(--space-md); border-radius: 8px; background: color-mix(in oklch, var(--bl-in_progress) 8%, var(--color-sheet)); }
+.bl-ho-answer.back { background: color-mix(in srgb, var(--bl-failed) 10%, var(--color-sheet)); }
+.bl-handoff.ph-parked { border-color: var(--color-rule-2); background: var(--color-well); }
+.bl-ho-phase.ph-parked { color: var(--color-muted); }
+.bl-ho-answer b { font: 600 13.5px var(--font-body); color: var(--color-ink); }
+.bl-ho-answer p { margin: var(--space-xs) 0 0; }
+.bl-ho-kept-h { margin-top: var(--space-sm); font: 600 12px var(--font-body); color: var(--color-muted); }
+.bl-ho-kept { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
+.bl-ho-answer .bl-retry { margin: var(--space-sm) 0 0; }
+.bl-ho-again > summary { cursor: pointer; color: var(--color-ink-2); margin-bottom: var(--space-sm); }
+:root:not([data-panel="side"]) .bl-ho-split > .bl-ho-answer { grid-column: 1 / -1; }
 .bl-compact-row.handling .bl-compact-title, .bl-table tr.handling td.c-title .bl-tt-text { color: var(--color-muted); }
 .bl-compact-row.handling .bl-compact-why { color: var(--bl-in_progress); }
 .bl-needs-row.handling { opacity: .7; }

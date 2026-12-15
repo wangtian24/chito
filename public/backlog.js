@@ -254,9 +254,16 @@ const approvedRecently = t => !!t.meta?.approved?.at && Date.now() - new Date(t.
 // You answered the handoff and its session is acting on it ("discussing"): not on your plate until the phase changes
 // (the session closes it, asks again, or chito brings it back when the run did nothing). Two hours without a change
 // and it counts as yours again, so a session that went quiet mid-discussion can't hide it.
+// While chito has the answer in hand (sent, queued for a usage limit, being checked or tried again: lib/answers.js) there
+// is no such clock: it always ends in closed, parked, a new question, or handed back with what failed.
+const ANSWER_ACTIVE = ['sending', 'running', 'delivered', 'checking', 'queued'];
+const answerInHand = t => (ANSWER_ACTIVE.includes(t.meta?.handoff?.answer?.state) ? t.meta.handoff.answer : null);
 const handling = t => t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && t.meta?.handoff?.phase === 'discussing'
-  && Date.now() - new Date(t.meta.handoff.answered_at || t.meta.handoff.updated || 0).getTime() < 2 * 3600e3;
-const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && !handling(t));
+  && !!(answerInHand(t) || Date.now() - new Date(t.meta.handoff.answered_at || t.meta.handoff.updated || 0).getTime() < 2 * 3600e3);
+// Answered and open on purpose (a time gate): off your plate until its date.
+const parked = t => t.state === 'todo' && t.assignee === 'human' && t.meta?.handoff?.phase === 'parked' && new Date(t.meta.handoff.park?.until || 0).getTime() > Date.now();
+const backOf = t => (t.state === 'todo' && t.meta?.handoff?.phase === 'awaiting' ? t.meta.handoff.back || null : null);   // answered, and yours again: why
+const needsYou = t => t.state === 'failed' || (t.state === 'in_review' && !approvedRecently(t)) || (t.state === 'todo' && t.assignee === 'human' && !isBlocked(t) && !handling(t) && !parked(t));
 
 // One request at a time, shared by every caller. The server answers 304 when nothing changed since the last
 // answer (ETag), and then the board keeps the data it has. After a change of yours, fresh: true waits out a request
@@ -662,7 +669,7 @@ function actBtn(label, action, key, value, { confirm = false, confirmText = null
 
 // Words that come from the database as codes; anything not listed shows as stored.
 const ROLE = { worker: tr('worker'), created: tr('created'), touched: tr('touched') };
-const EVENT = { cluster: tr('cluster'), created: tr('created'), state: tr('state'), claim: tr('claim'), comment: tr('comment'), edit: tr('edit'), dep: tr('dep'), spawn: tr('spawn'), handoff: tr('handoff'), brief: tr('brief'), run: tr('run'), quota: tr('quota'), milestone: tr('milestone'), project: tr('project'), daemon: tr('daemon'), orchestrator: tr('orchestrator') };
+const EVENT = { cluster: tr('cluster'), created: tr('created'), state: tr('state'), claim: tr('claim'), comment: tr('comment'), edit: tr('edit'), dep: tr('dep'), spawn: tr('spawn'), handoff: tr('handoff'), brief: tr('brief'), run: tr('run'), quota: tr('quota'), answer: tr('answer'), milestone: tr('milestone'), project: tr('project'), daemon: tr('daemon'), orchestrator: tr('orchestrator') };
 const SESS_KIND = { 'Handoff session': tr('Handoff session'), Briefing: tr('Briefing'), 'Worker session': tr('Worker session'), 'Orchestrator session': tr('Orchestrator session') };
 const PRIO = [tr('Urgent'), tr('High'), tr('Normal'), tr('Low'), tr('None')];
 const PROJECT_STATUSES = ['planning', 'executing', 'paused', 'done'];
@@ -1442,17 +1449,57 @@ function nextMilestone(p) {
   return (bl.data.milestones || []).filter(m => m.project === p.key && ['planned', 'active', 'reached'].includes(m.status)).sort((a, b) => a.seq - b.seq)[0];
 }
 
-// "Sent": you answered this handoff and its session is on it; hover says when.
+// "3:05 PM", with the date when it is not today.
+const clock = iso => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ctx.fmtDateTime(iso); };
+// What chito is doing with your answer, in words.
+function answerText(t) {
+  const a = answerInHand(t);
+  if (a?.state === 'queued' && a.reason === 'limit') return tr('Sends at {time}, when the limit resets', { time: clock(a.until) });
+  if (a?.state === 'queued' && a.reason === 'busy') return tr('Sends when its session is free');
+  if (a?.state === 'queued') return tr('Sends again at {time}', { time: clock(a.until) });
+  if (a?.stage) return tr('Handling your answer, try {n}', { n: a.stage + 1 });
+  return tr('Handling your answer');
+}
+const parkedText = t => tr('Parked until {time}', { time: clock(t.meta.handoff.park.until) });
+function backText(t) {
+  const b = backOf(t);
+  return b && (b.kind === 'failed' ? tr('Your answer did not get done: {why}', { why: b.why }) : b.why);
+}
+function parkedTag(t) {
+  const s = el('span', 'bl-parked-tag', tr('Parked'));
+  s.title = `${parkedText(t)}${t.meta.handoff.park.why ? '. ' + t.meta.handoff.park.why : ''}`;
+  return s;
+}
+// The same answer again, after chito's own tries ran out.
+function retryBtn(t) {
+  const b = el('button', 'btn primary bl-retry', tr('Retry')); b.type = 'button';
+  b.title = tr('Send the same answer again');
+  b.addEventListener('click', async e => {
+    e.preventDefault(); e.stopPropagation(); b.disabled = true;
+    try {
+      const r = await fetch(`/api/answers/${t.key}/retry`, { method: 'POST', headers: { 'x-chito': '1' } });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
+      ctx.toast(`${t.key}: ${sentText(j)}`);
+      await loadBacklog({ fresh: true }); bl.ticket = null; renderBacklog();
+    } catch (err) { ctx.toast(tr('Not sent: {error}', { error: err.message })); b.disabled = false; }
+  });
+  return b;
+}
+const sentText = j => (j.action === 'waiting' && j.reason === 'limit' ? tr('Claude is at its usage limit: your answer sends at {time}', { time: clock(j.until) })
+  : j.action === 'waiting' ? tr('Its session is busy: your answer sends as soon as it is free')
+  : j.action === 'queued' ? tr('Sent to the running session; it picks it up on its next step') : tr('Sent: chito makes sure it gets done'));
+// You answered this handoff and it is in hand; hover says when.
 function handlingTag(t) {
-  const s = el('span', 'bl-handling-tag', tr('Sent'));
+  const s = el('span', 'bl-handling-tag', answerText(t));
   s.title = tr('You answered {ago}; the session is acting on it. It comes back to you if it needs you again.', { ago: ctx.fmtRelAgo(t.meta.handoff.answered_at || t.meta.handoff.updated) });
   return s;
 }
 // ---- needs you: what is asked and where to answer ----
-const PHASE = { preparing: tr('Preparing your handoff'), awaiting: tr('Ready for you'), discussing: tr('In discussion') };
+const PHASE = { preparing: tr('Preparing your handoff'), awaiting: tr('Ready for you'), discussing: tr('In discussion'), parked: tr('Parked') };
 function needReason(t) {
   const ph = t.meta?.handoff?.phase;
-  if (handling(t)) return tr('Sent · agent on it');
+  if (handling(t)) return answerText(t);
+  if (backOf(t)) return backText(t);
   if (t.assignee === 'human' && PHASE[ph]) return PHASE[ph];
   if (t.state === 'failed') return tr('Failed, decide: retry, fix the spec or cancel');
   if (t.state === 'in_review') return tr('Review the PR, then approve');
@@ -1542,7 +1589,7 @@ document.addEventListener('keydown', e => {
 const ago = iso => { const s = el('span', 'bl-needs-ago', ' · ' + tr('created {ago}', { ago: ctx.fmtRelAgo(iso) })); s.title = ctx.fmtDateTime(iso); return s; };
 // Dismissing an item hides it from "Waiting on you" (per browser) until it changes: a new state, a new
 // handoff, another attempt. The dismissed ones stay one click away at the foot of the panel.
-const needSig = t => [t.state, t.meta?.handoff?.phase || '', t.meta?.handoff?.ready_at || '', t.attempts || 0].join('|');
+const needSig = t => [t.state, t.meta?.handoff?.phase || '', t.meta?.handoff?.ready_at || '', t.attempts || 0, ...(t.meta?.handoff?.back ? [t.meta.handoff.back.at] : [])].join('|');
 const msSig = m => `ms|${m.status}`;
 function dismissedMap() { const d = store.get('blNeedsDismissed', {}); return d && typeof d === 'object' ? d : {}; }
 function setDismissed(id, sig) {
@@ -1567,12 +1614,14 @@ function needRow(t) {
   title.append(el('span', 'num', t.key), el('span', null, t.title), ...[clusterTag(t)].filter(Boolean));
   // Just how long it has waited; what it is (ready, in discussion, failed, review) is on hover.
   const sent = handling(t) ? t.meta.handoff.answered_at || t.meta.handoff.updated : null;
-  const why = el('span', 'bl-needs-why', sent ? tr('Answered {ago} · agent on it', { ago: ctx.fmtRelAgo(sent) }) : t.created ? ctx.fmtRelAgo(t.created) : '');
-  why.title = sent ? tr('You answered; the session is acting on it. It comes back here if it needs you again.') : `${needReason(t)}${t.created ? ' · ' + tr('created {ago}', { ago: ctx.fmtDateTime(t.created) }) : ''}`;
+  const back = sent ? null : backText(t);
+  const why = el('span', `bl-needs-why${back ? ' back' : ''}`, sent ? answerText(t) : back || (t.created ? ctx.fmtRelAgo(t.created) : ''));
+  why.title = sent ? tr('You answered {ago}; the session is acting on it. It comes back to you if it needs you again.', { ago: ctx.fmtRelAgo(sent) }) : `${needReason(t)}${t.created ? ' · ' + tr('created {ago}', { ago: ctx.fmtDateTime(t.created) }) : ''}`;
   const act = el('div', 'bl-needs-act');
   const b = t.meta?.brief;
-  const sess = answerSession(t);
-  if (t.meta?.handoff?.packet) act.append(linkTo(el('a', `btn${handling(t) ? '' : ' primary'} bl-open-handoff`, tr('Open handoff')), openPath(t)));
+  const sess = answerSession(t), failed = backOf(t)?.kind === 'failed';
+  if (failed) act.append(retryBtn(t));
+  if (t.meta?.handoff?.packet) act.append(linkTo(el('a', `btn${handling(t) || failed ? '' : ' primary'} bl-open-handoff`, tr('Open handoff')), openPath(t)));
   else if (b?.pending) act.append(el('span', 'bl-needs-pending', tr('Preparing a briefing')));
   if (sess) {
     // Two small icons: read the session in chito (a screen), answer it in a terminal (the prompt bubble).
@@ -1630,6 +1679,12 @@ function needsYouPanel(tks, { bare = false } = {}) {
   if (!items.length && !ms.length) box.append(el('div', 'bl-needs-row bl-needs-none', tr('Nothing new waiting on you.')));
   // Answered: kept in view, muted and not counted, so you can see it's in hand and don't answer twice.
   for (const t of busy) { const row = needRow(t); row.classList.add('handling'); row.append(el('span')); box.append(row); }
+  const A = bl.data.answers;
+  if (A?.sent) {
+    const n = el('div', 'bl-needs-answers num', tr('Your answers, {days} days: {sent} sent, {retried} auto-retried, {returned} handed back', A));
+    n.title = tr('{handled} handled, {parked} parked, {queued} queued. The same count: bl answers', A);
+    box.append(n);
+  }
   if (gone.length) {
     const showDis = store.get('blNeedsShowDismissed', false);
     const foot = el('button', 'bl-needs-dis-toggle'); foot.type = 'button';
@@ -1670,6 +1725,7 @@ function card(t, inPlace = false) {
   if (t.state === 'todo') {
     if (bs.length) meta.append(el('span', 'wait', tr('Waits on {keys}', { keys: bs.map(b => b.startsWith(t.project + '-') ? b.slice(t.project.length + 1) : b).join(', ') })));
     else if (handling(t)) meta.append(handlingTag(t));
+    else if (parked(t)) meta.append(parkedTag(t));
     else if (t.assignee === 'human') meta.append(el('span', 'bad', tr('Needs you')));
     else meta.append(el('span', 'ok', tr('Ready')));
   }
@@ -2460,7 +2516,7 @@ function table(tks, all = false) {
       if (g.kids) { const st = el('i', 'bl-stem'); st.style.left = `${x(g.depth)}px`; tcell.append(st); }
       const dot = el('i', `bl-node-dot bl-${t.state}`); dot.style.left = `${x(g.depth) - DOT}px`; tcell.append(dot);
     }
-    td('c-state', statePill(t.state), ...(needsYou(t) ? [el('span', 'bl-needs-tag', tr('Needs you'))] : handling(t) ? [handlingTag(t)] : isReady(t) ? [el('span', 'bl-ready', tr('ready'))] : isBlocked(t) ? [el('span', 'bl-blocked', tr('blocked'))] : []));
+    td('c-state', statePill(t.state), ...(needsYou(t) ? [el('span', 'bl-needs-tag', tr('Needs you'))] : handling(t) ? [handlingTag(t)] : parked(t) ? [parkedTag(t)] : isReady(t) ? [el('span', 'bl-ready', tr('ready'))] : isBlocked(t) ? [el('span', 'bl-blocked', tr('blocked'))] : []));
     if (on('deps')) td('c-deps', ...depCell(bl.directBlockers.get(t.key) || [], t.project));
     if (on('blocks')) td('c-blocks', ...depCell(bl.directDependents.get(t.key) || [], t.project));
     if (on('priority')) td(`c-priority num p${t.priority}`, String(t.priority));
@@ -3082,7 +3138,7 @@ function drawDrawer(box, t) {
 export function initBacklog(c) {
   ctx = c;
   setTeamsKit({ ctx, data: () => bl.data, rerender: () => { if (!$('#backlog')?.hidden && !midEdit()) renderBacklog(); }, head, md, linkTo, openPath, progress,
-    needRow, handling, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
+    needRow, handling, parked, msActions, msTickets, prChips, stateIcon, actBtn, act, isBlocked, nextMilestone, MS_LABEL, PSTATE, setNeedsOrder: list => { bl.needsOrder = list; } });
   // With a ticket open, Left / Right step through the tickets in the table's order.
   document.addEventListener('keydown', e => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -3276,6 +3332,18 @@ function nextWaiting(t) {
   if (inPanel.length) return inPanel[0];
   return (bl.data?.tickets || []).filter(ok).sort((a, b) => a.priority - b.priority || String(a.created).localeCompare(String(b.created)))[0] || null;
 }
+// Where your answer stands, above the packet: in hand, parked, or back with you and why (your answer kept, a Retry).
+function answerNote(t) {
+  const b = backOf(t), on = handling(t), a = t.meta?.handoff?.answer;
+  if (!b && !on && !parked(t)) return null;
+  const n = el('div', `bl-ho-answer${b ? ' back' : ''}`);
+  n.append(el('b', null, b ? backText(t) : on ? answerText(t) : parkedText(t)));
+  if (parked(t) && t.meta.handoff.park.why) n.append(el('p', null, t.meta.handoff.park.why));
+  const text = String(b?.text || a?.text || '').replace(/^\[[^\]]* handoff feedback\]\s*/, '');
+  if (text) n.append(el('div', 'bl-ho-kept-h', tr('Your answer')), el('div', 'bl-ho-kept', text));
+  if (b?.kind === 'failed') n.append(retryBtn(t));
+  return n;
+}
 // ---- the handoff packet: a short doc shaped to the ticket, plus what is asked ----
 function handoffView(t) {
   const h = t.meta?.handoff;
@@ -3285,6 +3353,8 @@ function handoffView(t) {
   head.append(el('b', null, tr('Handoff')), el('span', `bl-ho-phase ph-${h.phase}`, PHASE[h.phase] || h.phase || ''));
   if (h.ready_at) { const w = el('span', 'bl-ho-when', tr('ready {ago}', { ago: ctx.fmtRelAgo(h.ready_at) })); w.title = ctx.fmtDateTime(h.ready_at); head.append(w); }
   box.append(head);
+  const note = answerNote(t);
+  if (note) box.append(note);
   if (!h.packet) { box.append(el('p', 'bl-d-empty', tr('The AI is compiling what was done, how to see it and what to test. You will be notified.'))); return box; }
   const pk = h.packet;
   // Context on the left, what is asked of you on the right (side by side only in the center pop-up).
@@ -3401,10 +3471,8 @@ function handoffView(t) {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || r.statusText);
         ta.value = ''; for (const a of answers) { a.v = ''; a.raw = ''; } delete ui.hoDraft[t.key];
-        // Its own toast first, so the one saying where the message went stays up. If marking it answered failed,
-        // stay on the ticket and leave that error in view.
-        if (!await act('ticket-handoff', t.key, 'discussing')) { send.disabled = false; return; }
-        const where = j.action === 'typed' ? tr('Typed into the live session') : j.action === 'queued' ? tr('Sent to the running session; it picks it up on its next step') : tr('Sent: the session is answering in the background (no window); its reply shows in the session');
+        await loadBacklog({ fresh: true });   // the server marked it answered: it has left "Waiting on you"
+        const where = sentText(j);
         // Answered: move on to the next thing waiting on you in this project, or close the panel.
         const next = nextWaiting(t);
         if (next) go(openPath(next)); else closeDrawer();
@@ -3412,7 +3480,10 @@ function handoffView(t) {
       } catch (err) { ctx.toast(tr('Not sent: {error}', { error: err.message })); }
       send.disabled = false;
     });
-    side.append(form);
+    if (handling(t) || parked(t)) {   // already answered: the old questions stay folded, for a change of mind
+      const d = el('details', 'bl-ho-again'); d.append(el('summary', null, tr('Add to your answer or change it')), form);
+      side.append(d);
+    } else side.append(form);
   }
   box.append(main);
   if (side.childNodes.length) { box.append(side); box.classList.add('bl-ho-split'); }
