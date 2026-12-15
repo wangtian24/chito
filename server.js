@@ -551,6 +551,13 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(301, { location: '/projects' + p.slice('/backlog'.length) + url.search });
       return res.end();
     }
+    // Providers and the Projects page's Factory and Stats tabs moved to the Factory page (Providers, Workers, Stats).
+    const oldTab = p === '/projects' && url.searchParams.get('tab');
+    if (p === '/providers' || p === '/providers/' || oldTab === 'factory' || oldTab === 'stats') {
+      url.searchParams.delete('tab');
+      res.writeHead(301, { location: (oldTab === 'factory' ? '/factory/workers' : oldTab === 'stats' ? '/factory/stats' : '/factory') + url.search });
+      return res.end();
+    }
     // Settings permalinks: /settings and /settings/<tab> open the settings panel over Projects.
     if (p === '/settings' || p.startsWith('/settings/')) {
       const tab = p.slice('/settings/'.length).replace(/[^a-z-]/g, '');
@@ -568,7 +575,7 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
     }
-    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/providers' || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/') || p === '/org' || p.startsWith('/org/')) {
+    if (p === '/' || p === '/catchup' || p.startsWith('/s/') || p === '/artifacts' || p === '/deploy' || p === '/schedules' || p.startsWith('/schedules/') || p === '/factory' || p.startsWith('/factory/') || p === '/projects' || p.startsWith('/projects/') || p === '/teams' || p.startsWith('/teams/') || p === '/org' || p.startsWith('/org/')) {
       return sendStatic(req, res, path.join(ROOT, 'public/index.html'), 'text/html; charset=utf-8');
     }
     // Self-hosted theme fonts (scripts/fetch-fonts.mjs): content-named, so they never change and cache for good.

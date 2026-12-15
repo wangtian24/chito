@@ -7,6 +7,7 @@ import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
 import { WORKER_MODELS } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
 import { briefSection } from '/brief.js';
+import { mountProviders } from '/providers.js';
 import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav, refreshTeams, teamIcon, teamHue } from '/teams.js';
 
 const $ = s => document.querySelector(s);
@@ -237,6 +238,9 @@ const liveRun = project => (bl.data.runs || []).find(r => r.project === project 
 
 // ---------- routing ----------
 export function parseBacklogPath(pathname) {
+  // The Factory page (/factory, /factory/workers, /factory/stats) is drawn here too: its Workers and Stats tabs read the board.
+  const f = pathname.match(/^\/factory(?:\/(workers|stats))?\/?$/);
+  if (f) return { project: null, ticket: null, factory: f[1] || 'providers' };
   // /projects is the board's home; /backlog is the old name, still accepted (the server redirects it too).
   const m = pathname.match(/^\/(?:projects|backlog)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/);
   if (!m) { const tp = parseTeamsPath(pathname); return tp ? { project: null, ticket: null, teams: tp } : null; }   // /teams, /teams/KEY
@@ -330,6 +334,8 @@ function renderBacklogInner(root) {
     renderDrawer(queryTicket() ? queryTicket().toUpperCase() : null);
     return;
   }
+  // The Factory page (its Providers tab reads /api/providers, not the board) draws its own loading state.
+  if (route.factory) { ui.page = 'factory'; renderFactoryPage(root, route.factory); renderDrawer(queryTicket() ? queryTicket().toUpperCase() : null); return; }
   if (!bl.data) {
     root.append(el('div', 'prs-empty', tr('Loading…')));
     // The panel needs only its own ticket (a small request), so it opens without waiting for the whole board.
@@ -1616,7 +1622,7 @@ function card(t, inPlace = false) {
 
 // ---- main page tabs: Overview (daemon, waiting on you, open projects) and Projects (lanes + the tickets toggle) ----
 // The tab lives in ?tab=; with none in the URL, the last one picked is used, else Overview.
-const TABS = [['overview', tr('Overview')], ['projects', tr('Projects')], ['tickets', tr('Tickets')], ['factory', tr('Factory')], ['stats', tr('Stats')]];
+const TABS = [['overview', tr('Overview')], ['projects', tr('Projects')], ['tickets', tr('Tickets')]];
 function currentTab() {
   const q = new URLSearchParams(location.search).get('tab');
   if (TABS.some(([k]) => k === q)) return q;
@@ -1668,12 +1674,6 @@ function renderLanes(root) {
   }
   root.append(tabBar(tab, { overview: you, projects: projects.length, tickets: all.filter(t => projects.some(p => p.key === t.project)).length }));
   if (tab === 'tickets') { renderTicketsTab(root, all, projects); return; }
-  if (tab === 'factory') { renderFactoryTab(root, all); return; }
-  if (tab === 'stats') {
-    renderStatsTab(root, { data: bl.data, cap: Number(setting(null, 'global_max_parallel', 8)) || 8, go, openPath,
-      openSession: id => ctx.openSession(id), rerender: () => { if (currentTab() === 'stats' && !midEdit()) renderBacklog(); } });
-    return;
-  }
   if (tab === 'overview') { renderOverview(root, projects, all); return; }
   if (finishedMode()) setClosed('none');   // the Projects tab has no Finished view (it lives on the Tickets tab)
   const pf = laneProject() && projects.some(p => p.key === laneProject()) ? laneProject() : null;
@@ -2437,7 +2437,36 @@ function colsChooser() {
   d.append(menu);
   return d;
 }
-// ---- Factory tab: the software factory floor (a vanity dashboard) ----
+// ---- Factory page (/factory): the software factory together. Providers (the Claude accounts, public/providers.js,
+// the landing tab), Workers (the factory floor: what runs now) and Stats (how it has been doing, public/stats.js). ----
+const FACTORY_TABS = [['providers', tr('Providers'), '/factory'], ['workers', tr('Workers'), '/factory/workers'], ['stats', tr('Stats'), '/factory/stats']];
+const factoryTab = () => parseBacklogPath(location.pathname)?.factory || null;
+function renderFactoryPage(root, tab) {
+  document.title = `${FACTORY_TABS.find(([k]) => k === tab)[1]} · ${tr('Factory')} · chito`;
+  root.append(head(tr('Factory'), tr('Who does the work, what runs now, and how it has been going')));
+  const bar = el('div', 'tabs bl-tabs'); bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', tr('Factory views'));
+  FACTORY_TABS.forEach(([k, label, path], i) => {
+    const b = el('button', 'tab', label); b.type = 'button'; b.id = `fx-tab-${k}`;
+    b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(k === tab)); b.tabIndex = k === tab ? 0 : -1;
+    b.addEventListener('click', () => { if (k !== tab) go(path); });
+    b.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); e.stopPropagation();
+      go(FACTORY_TABS[(i + (e.key === 'ArrowRight' ? 1 : FACTORY_TABS.length - 1)) % FACTORY_TABS.length][2]);
+      $(`#fx-tab-${factoryTab()}`)?.focus();
+    });
+    bar.append(b);
+  });
+  root.append(bar);
+  if (tab === 'providers') { const box = el('div', 'fx-providers'); root.append(box); mountProviders(box); return; }
+  if (!bl.data) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
+  if (!bl.data.available) { root.append(el('div', 'prs-empty', tr('No backlog database.'))); return; }
+  if (tab === 'workers') { renderFactoryTab(root, bl.data.tickets); return; }
+  renderStatsTab(root, { data: bl.data, cap: Number(setting(null, 'global_max_parallel', 8)) || 8, go, openPath,
+    openSession: id => ctx.openSession(id), rerender: () => { if (factoryTab() === 'stats' && !midEdit()) renderBacklog(); } });
+}
+
+// ---- Factory → Workers: the software factory floor (a vanity dashboard) ----
 // One block per worker slot (the global cap), five to a row, colored by project; gauges on top for sessions in
 // flight, tokens per minute and spend per minute. Rates come from per-ticket usage deltas between refreshes
 // (kept in memory for 10 minutes), so they start at zero and fill in as the tab stays open.
@@ -2613,8 +2642,8 @@ function renderFactoryTab(root, all) {
   if (!factory.fsBound) {
     factory.fsBound = true;
     document.addEventListener('fullscreenchange', () => {
-      document.body.classList.toggle('fx-full', !!document.fullscreenElement && currentTab() === 'factory');
-      if (currentTab() === 'factory') renderBacklog();
+      document.body.classList.toggle('fx-full', !!document.fullscreenElement && factoryTab() === 'workers');
+      if (factoryTab() === 'workers') renderBacklog();
     });
   }
   tools.append(fsb);
@@ -2642,7 +2671,7 @@ function renderFactoryTab(root, all) {
   root.append(floor, shippedChart(shipped));
   // keep the floor live while the tab is open
   if (!factory.timer) factory.timer = setInterval(async () => {
-    if (currentTab() !== 'factory' || document.hidden || location.pathname !== '/projects') return;
+    if (factoryTab() !== 'workers' || document.hidden || $('#backlog')?.hidden) return;
     await loadBacklog(); if (!midEdit()) renderBacklog();
   }, 10000);
 }
