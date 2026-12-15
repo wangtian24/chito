@@ -26,7 +26,7 @@ A lightweight, Linear-like backlog in one SQLite file. Many Claude Code sessions
 | `projects` | `key`, name, repo, `doc_slug`, **`status`** (planning, executing, paused, done, archived), **`executor`** (session or daemon), **`owner`** and `owner_heartbeat`, **`evergreen`**, **`team`** (null = unowned), **`desk`** (1 = the team's desk), `next_seq`, `meta` |
 | `teams` | `key`, name, charter, `numbers` (the team's numbers in words), `desk` (its home project), repo, `meta`. See §5c4 |
 | `bots`, `bot_sessions` | A bot (name, role `cos`/`head`, team, model, home `cwd`, `current_session`, status, roll thresholds) and its chain of sessions (session id, started, ended, `handoff` note, tokens). See §5c6 |
-| `tickets` | `key` (PROJ-12), title, body (the spec), state, priority 0–4, estimate, labels, assignee (null or `human`), `doc_slug`, `parent` (its cluster's root, §5d), `locks`, attempts / max_attempts, `claimed_by`, `lease_until`, `result` (the summary for downstream tickets), `meta` (review, size, model, executor, …), timestamps |
+| `tickets` | `key` (PROJ-12), title, body (the spec), state, priority 0–4, estimate, labels, assignee (null or `human`), `doc_slug`, `parent` (its cluster's root, §5c1), `locks`, attempts / max_attempts, `claimed_by`, `lease_until`, `result` (the summary for downstream tickets), `meta` (review, size, model, executor, …), timestamps |
 | `ticket_aliases` | `(old_key, new_key)`: keys of tickets moved to another project (`bl move-project`), kept one hop deep. See §5c5 |
 | `deps` | `(ticket, blocker)` edges, checked for cycles on insert with a recursive CTE; edges may cross projects |
 | `events` | Append-only log: created, state, comment, claim, spawn, dep, edit, project, run, daemon. Each records an actor and **the Claude Code session id that wrote it**, which chito uses to link tickets to sessions |
@@ -49,7 +49,7 @@ Only `executing` projects are claimable, so `planning` is a safe place to build 
 
 **Ticket**: `backlog → todo → in_progress → in_review → done`, plus `failed` (out of attempts; blocks its dependents) and `canceled` (unblocks them). "Blocked" is derived from the graph, never stored.
 
-**Ready** = in `todo`, not a cluster's child (§5d), every blocker done or canceled, assignee not `human`, no needed lock held by a running ticket, the project `executing`, and the executor matching the claimer.
+**Ready** = in `todo`, not a cluster's child (§5c1), every blocker done or canceled, assignee not `human`, no needed lock held by a running ticket, the project `executing`, and the executor matching the claimer.
 
 ## 4. Claims, leases, ownership
 - A claim is one `BEGIN IMMEDIATE` transaction:
@@ -144,7 +144,7 @@ A project's roadmap is an ordered list of milestones (`bl milestone add PROJ "Ti
 - **Showcase:** each milestone gets a showcase ticket that waits on the milestone's work, or on the deploy gate. Its worker produces the portfolio piece (screenshots, a demo, a localhost URL, a link) and records it with `bl milestone showcase M --file|--url|--note`. Files are copied to `~/.backlog/showcase/<M>/`.
 - **Status:** planned → active → reached → showcased → **accepted**. You view the showcase and run `bl milestone accept M`, or `bl milestone reopen M --note "..."`. A showcased milestone counts as waiting on you.
 
-## 5d. Clusters: a root ticket with flat children, run as one session
+## 5c1. Clusters: a root ticket with flat children, run as one session
 A cluster (CHITO-42, `clusters.py`) is a mini project inside one ticket: a **root** and **child** tickets whose `parent` is the root. One level only, one project. The daemon runs only the root; that one session owns every child and decides the order, whether to use subagents, and whether it is one PR or several. The aim is fewer small PRs and sessions. Clusters are made by choice (planning, bots, triage, a person); nothing is regrouped automatically.
 
 | Command | Does |
