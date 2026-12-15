@@ -2273,6 +2273,27 @@ function depChip(k, proj = bl.byKey.get(bl.ticketKey || '')?.project) {
   return c;
 }
 
+// A ticket's Waits on / Blocks cell: open tickets first, at most 3 chips, then a "…" that opens a small tip with all of them.
+const DEP_SHOW = 3;
+function depCell(keys, proj) {
+  const sorted = [...keys].sort((a, b) => (FINAL.has(bl.byKey.get(a)?.state) ? 1 : 0) - (FINAL.has(bl.byKey.get(b)?.state) ? 1 : 0));
+  if (sorted.length <= DEP_SHOW) return sorted.map(k => depChip(k, proj));
+  const btn = el('button', 'bl-chip bl-dep-more', '…'); btn.type = 'button';
+  btn.title = tr('Show all {n}', { n: sorted.length });
+  const pop = el('div', 'bl-dep-pop'); pop.setAttribute('popover', '');
+  pop.append(...sorted.map(k => depChip(k, proj)));
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (pop.matches(':popover-open')) return pop.hidePopover();
+    pop.showPopover();
+    const b = btn.getBoundingClientRect();
+    pop.style.top = `${Math.min(b.bottom + 4, innerHeight - pop.offsetHeight - 8)}px`;
+    pop.style.left = `${Math.max(8, Math.min(b.left, innerWidth - pop.offsetWidth - 8))}px`;
+  });
+  pop.addEventListener('click', e => e.stopPropagation());
+  return [...sorted.slice(0, DEP_SHOW).map(k => depChip(k, proj)), btn, pop];
+}
+
 function table(tks, all = false) {
   bl.rowOrder = [];
   const openKey = parseBacklogPath(location.pathname)?.ticket || null;   // the route, not bl.ticketKey, which the drawer sets after the table renders
@@ -2373,8 +2394,8 @@ function table(tks, all = false) {
       const dot = el('i', `bl-node-dot bl-${t.state}`); dot.style.left = `${x(g.depth) - DOT}px`; tcell.append(dot);
     }
     td('c-state', statePill(t.state), ...(needsYou(t) ? [el('span', 'bl-needs-tag', tr('Needs you'))] : handling(t) ? [handlingTag(t)] : isReady(t) ? [el('span', 'bl-ready', tr('ready'))] : isBlocked(t) ? [el('span', 'bl-blocked', tr('blocked'))] : []));
-    if (on('deps')) td('c-deps', ...(bl.directBlockers.get(t.key) || []).map(k => depChip(k, t.project)));
-    if (on('blocks')) td('c-blocks', ...(bl.directDependents.get(t.key) || []).map(k => depChip(k, t.project)));
+    if (on('deps')) td('c-deps', ...depCell(bl.directBlockers.get(t.key) || [], t.project));
+    if (on('blocks')) td('c-blocks', ...depCell(bl.directDependents.get(t.key) || [], t.project));
     if (on('priority')) td(`c-priority num p${t.priority}`, String(t.priority));
     if (on('attempts')) td('c-attempts num', t.attempts ? `${t.attempts}${t.max_attempts ? '/' + t.max_attempts : ''}` : '');
     if (on('who')) td('c-who', el('span', 'bl-who', t.claimed_by ? executorOf(t)[0] : (t.assignee || '')));
