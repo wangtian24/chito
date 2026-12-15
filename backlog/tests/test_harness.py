@@ -48,7 +48,7 @@ class HarnessTest(unittest.TestCase):
 
     def test_lean_worker_profile(self):
         # No superpowers install here, so no plugin swap (that's test_superpowers_without_its_hook).
-        env = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "none"), "HOME": self.tmp.name})
+        env = patch.dict(os.environ, {"HOME": self.tmp.name})
         env.start(); self.addCleanup(env.stop)
         t = self.c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()
         full = self.bl["worker_command"](self.c, t, "opus", "prompt")
@@ -85,9 +85,10 @@ class HarnessTest(unittest.TestCase):
         (cfg / "plugins" / "installed_plugins.json").write_text(json.dumps(
             {"plugins": {"superpowers@claude-plugins-official": [{"installPath": str(src)}]}}))
         t = self.c.execute("SELECT * FROM tickets WHERE key='A-1'").fetchone()
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(cfg), "HOME": self.tmp.name}):
-            cmd = self.bl["worker_command"](self.c, t, "opus", "prompt")
+        with patch.dict(os.environ, {"HOME": self.tmp.name}):
+            cmd = self.bl["worker_command"](self.c, t, "opus", "prompt", str(cfg))
             quiet = Path(cmd[cmd.index("--plugin-dir") + 1])
+            self.assertEqual(quiet, Path(self.tmp.name) / "plugins" / "cfg" / "superpowers")
             self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]),
                              {"enabledPlugins": {"superpowers@claude-plugins-official": False}})
             self.assertEqual(os.readlink(quiet / "skills"), str(src / "skills"))
@@ -98,18 +99,18 @@ class HarnessTest(unittest.TestCase):
             src.rename(new)
             (cfg / "plugins" / "installed_plugins.json").write_text(json.dumps(
                 {"plugins": {"superpowers@claude-plugins-official": [{"installPath": str(new)}]}}))
-            self.bl["worker_command"](self.c, t, "opus", "prompt")
+            self.bl["worker_command"](self.c, t, "opus", "prompt", str(cfg))
             self.assertEqual(os.readlink(quiet / "skills"), str(new / "skills"))
             # Lean merges into the same --settings (one flag).
             self.c.execute("INSERT INTO settings VALUES('global','worker_profile','\"lean\"')")
-            cmd = self.bl["worker_command"](self.c, t, "opus", "prompt")
+            cmd = self.bl["worker_command"](self.c, t, "opus", "prompt", str(cfg))
             self.assertEqual(cmd.count("--settings"), 1)
             st = json.loads(cmd[cmd.index("--settings") + 1])
             self.assertIn("skillOverrides", st)
             self.assertEqual(st["enabledPlugins"], {"superpowers@claude-plugins-official": False})
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "none"), "HOME": self.tmp.name}):
+        with patch.dict(os.environ, {"HOME": self.tmp.name}):
             self.c.execute("DELETE FROM settings WHERE key='worker_profile'")
-            cmd = self.bl["worker_command"](self.c, t, "opus", "prompt")
+            cmd = self.bl["worker_command"](self.c, t, "opus", "prompt", str(Path(self.tmp.name) / "none"))
             self.assertNotIn("--plugin-dir", cmd)   # not installed: nothing to swap
             self.assertNotIn("--settings", cmd)
 
