@@ -108,13 +108,14 @@ class MoveProjectTest(unittest.TestCase):
         self.assertIn("parked", r.stderr)
         # field=value keys: bl set KEY parent=OLD resolves the alias too
         self.bl("move-project", "OLD-2", "NEW")
-        self.bl("add", "OLD", "kid")           # OLD-3
-        self.bl("set", "OLD-3", "parent=OLD-2")
-        self.assertEqual(self.show("OLD-3")["parent"], "NEW-1")
+        self.bl("add", "NEW", "kid")           # NEW-2
+        self.bl("set", "NEW-2", "parent=OLD-2")
+        self.assertEqual(self.show("NEW-2")["parent"], "NEW-1")
+        self.bl("add", "OLD", "other")         # OLD-3
         # an unrelated dangling reference elsewhere doesn't block a move
         c = sqlite3.connect(self.db)
         c.execute("INSERT INTO deps(ticket, blocker) VALUES('OLD-3', 'GONE-9')"); c.commit()
-        self.assertEqual(self.bl("move-project", "OLD-3", "NEW"), "OLD-3 -> NEW-2")
+        self.assertEqual(self.bl("move-project", "OLD-3", "NEW"), "OLD-3 -> NEW-3")
 
     def test_main_health_fix_ticket_follows(self):
         self.bl("add", "OLD", "fix main")

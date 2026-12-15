@@ -20,6 +20,7 @@ Work out which kind of request this is, then act. `bl` is the only thing that wr
 - **Usage limits**: a worker that hits a quota puts its ticket back without using an attempt, and every claim pauses until the reset (`bl quota`, `bl quota clear`).
 - **Human tickets** (`--assignee human`): once unblocked, the daemon prepares a **briefing session** with the context, how to see the work, and 1 to 3 questions. The user answers by resuming that session. The briefing records a **handoff packet** with `bl handoff KEY --packet -`: a **tldr** (required; what the "Waiting on you" row shows: at most 3 short sentences, or `- ` bullets if it needs more), **pics** (screenshots or mocks; the user won't read long text, so show it), a summary, a Markdown body shaped to the ticket (a review, a decision or an errand only the human can do read differently), optional links and a tickable checklist, and 1 to 3 asks, each a pick-one with options or a free answer. That notifies the user and shows the packet in chito. If you're preparing a human ticket yourself, record one too. When the user answers: run `bl handoff KEY --phase discussing`; for any follow-up question record a new packet with only the open asks (they answer on the board, not in the session), file fixes with `bl add … --blocks KEY`, record the decision with `bl comment`, and close with `bl resolve KEY -m "…"` (no claim needed). Write human tickets as questions with a clear decision ("go / no-go to merge X, after checking Y").
 - **Project area** (`bl area PROJ`, and the project page in chito): the structured shared context of a project, in the `notes` table. **Memory** (`bl memo`: durable facts and decisions), **messages** (`bl say`: heads-ups, shown for 7 days), **touching** (`bl touching KEY`: what an in-flight ticket is changing). Every worker prompt includes it with in-flight and recently done tickets; `bl forget ID` retires a note. Put a decision the user makes for a whole project in memory (or the standing instructions if it is a rule for how to work).
+- **Clusters** (`bl cluster`): a root ticket with flat child tickets, worked by **one session** as a mini project (that session picks the order, subagents or not, one PR or several). Only the root is claimed and only the root has dependencies; children are marked done by the root's session. Group related tickets that would each be a small PR in the same area. Design: `backlog/docs/design.md` §5c1.
 - **Evergreen**: the project never moves to done, so it stays a standing queue (`--evergreen`, or `bl project set KEY evergreen=1`).
 - **Ticket states**: `backlog` (captured, not scheduled) → `todo` → `in_progress` → `in_review` → `done`, plus `canceled` and `failed`. Done and canceled unblock dependents; failed does not.
   - **Ready** means: the ticket is in todo, every blocker is done or canceled, it isn't assigned to `human`, and no lock it needs is held.
@@ -73,7 +74,7 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
 
 ## 4. Plan (break work into a DAG)
 1. Recall any history of the project. If the work is big, write or refresh a design doc first (where docs go is in LOCAL.md) and set `bl project set KEY doc_slug=…`. The ticket body holds *what* and *done-when*; the doc holds *why* and *how*.
-2. One deliverable per ticket, about one PR's worth. The body has:
+2. One deliverable per ticket, usually about one PR's worth. Several related deliverables (same files or the same idea, mostly one after another) go in a **cluster** so one session does them: file the root with the goal, then `bl add PROJ "…" --parent ROOT` for each child. Keep tickets separate when they should run in parallel or a human gate sits between them. The body has:
    - **Goal**: one or two lines
    - **Done when**: checks someone can verify
    - **Touches**: the files or areas involved
@@ -110,6 +111,7 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
 
 ## 6. Groom
 - Reprioritize with `bl set KEY priority=N` (0 is urgent, 4 is none). Promote with `bl move KEY todo`, demote with `bl move KEY backlog`.
+- To cluster small related tickets that are still todo: `bl cluster create KEY KEY … --title "goal" [--dry-run]` (or `--root KEY`); `bl cluster add|rm|dissolve|show|ls`. Outside dependencies move to the root by themselves. Running, parked, in-review, human, showcase and deploy tickets are refused, and so is a mix of backlog and todo.
 - To split: add the new tickets, move the dependency edges onto them (`bl dep add|rm`), then cancel the original. To merge: copy the content into one ticket and cancel the other.
 - Fix the edges and check with `bl graph`. Fill in thin specs. For anything bigger than a couple of edits, show a before/after summary. Use `bl project plan KEY` first if workers might grab tickets while you're regrooming.
 
@@ -118,7 +120,7 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
 
 ## 8. Configure
 `bl config PROJ` shows the effective settings, and `bl config PROJ key value` sets one (`bl config global …` for global). Settings resolve from `label:x`, then `project:X`, then `global`.
-- **Review policy** (`review`), roughly one PR per ticket:
+- **Review policy** (`review`), for a ticket's PR (a cluster may have several):
   - `self`: the worker tests its own change and merges it, then the ticket goes to done.
   - `pr`: the worker stops at `in_review`; after the merge, run `bl approve`.
   - `ask` (the default): like `pr`, and flagged as needing the user.
@@ -126,7 +128,7 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
 - **Caps**: `global_max_parallel` (6), `daemon_max_parallel` (6), `max_parallel` (3 per project), `daemon_max_runs_per_day` (60).
 - **Daemon**: `bl daemon status | pause | resume | install | uninstall`. Settings: `orphan_policy` (`adopt`, `daemon` or `wait`), `adopt_after_minutes` (10), `orchestrate_min_ready` (1), `orchestrator_model` (opus).
 - **Usage limits**: `bl quota` (status), `bl quota clear`, `bl quota set MIN`; `quota_backoff_minutes` (30).
-- **Other settings**: `model` (opus), `max_attempts` 2, `lease_minutes` 30, `worker_timeout_minutes` 120, `worktree` true, `on_stuck`, `notify_cmd` (a shell command using `$BL_MSG`), `worker_cmd`, `doc_hint`.
+- **Other settings**: `model` (opus), `max_attempts` 2, `lease_minutes` 30, `worker_timeout_minutes` 120 (`cluster_timeout_minutes` 480 for a cluster's root), `worktree` true, `on_stuck`, `notify_cmd` (a shell command using `$BL_MSG`), `worker_cmd`, `doc_hint`.
 
 ## 9. View
 `bl graph PROJ [--mermaid]`, `bl ls PROJ --all`, `bl show KEY`, `bl log PROJ`, `bl daemon status`. The board is chito `/backlog`. For a shareable snapshot, run `bl export PROJ` (markdown plus mermaid) and publish it wherever LOCAL.md says.

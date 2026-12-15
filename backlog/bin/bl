@@ -14,6 +14,7 @@ import moves  # noqa: E402  moves.py: bl move-project, ticket_aliases (old keys 
 import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOTS)
 import goalcheck  # noqa: E402  goalcheck.py: bl goal, the post-finish goal checker and its nudges (CHITO-18)
 import accounts  # noqa: E402  accounts.py: bl account, which Claude account (CLAUDE_CONFIG_DIR) runs what (CHITO-ACCOUNTS)
+import clusters  # noqa: E402  clusters.py: bl cluster, a root ticket with flat children run as one session (CHITO-42)
 import fresh_base  # noqa: E402  fresh_base.py: new worktrees start from freshly fetched origin/<default> (MC-OPS-227)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
@@ -88,6 +89,7 @@ DEFAULTS = {
 }
 DEFAULTS.update(goalcheck.DEFAULTS)
 DEFAULTS.update(accounts.DEFAULTS)
+DEFAULTS.update(clusters.DEFAULTS)
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -188,6 +190,7 @@ def connect():
     bots.migrate(c)
     goalcheck.migrate(c)
     accounts.migrate(c)
+    clusters.migrate(c)
     if c.execute("SELECT 1 FROM projects WHERE status='active' LIMIT 1").fetchone():
         try:
             c.execute("UPDATE projects SET status='executing' WHERE status='active'")
@@ -294,8 +297,16 @@ def would_cycle(c, tkt, blk):
     return bool(r)
 
 def add_dep(c, tkt, blk, force=False):
-    tkt, blk = tkt.upper(), blk.upper()
     t, b = ticket(c, tkt), ticket(c, blk)
+    if t["parent"] or b["parent"]:   # only a cluster's root has dependencies
+        asked = f"{t['key']} waits on {b['key']}"
+        clusters.record_edge(c, t, b)   # the child remembers it, so taking it out gives the edge back
+        t, b = ticket(c, clusters.root_key(t)), ticket(c, clusters.root_key(b))
+        if t["key"] == b["key"]:
+            clusters.note(f"{asked}: both are in cluster {t['key']}, so no edge is added (its session chooses the order)")
+            return
+        clusters.note(f"{asked}: only a cluster's root has dependencies, so {t['key']} waits on {b['key']}")
+    tkt, blk = t["key"], b["key"]
     if tkt == blk:
         die("a ticket cannot depend on itself")
     if would_cycle(c, tkt, blk):
@@ -310,7 +321,7 @@ def add_dep(c, tkt, blk, force=False):
 
 READY_SQL = """
 SELECT t.* FROM tickets t JOIN projects p ON p.key=t.project
-WHERE t.state='todo' {proj} {mode}
+WHERE t.state='todo' AND t.parent IS NULL {proj} {mode}
   AND (t.assignee IS NULL OR t.assignee=:agent)
   AND NOT EXISTS (SELECT 1 FROM deps d JOIN tickets b ON b.key=d.blocker
                   WHERE d.ticket=t.key AND b.state NOT IN ('done','canceled')
@@ -373,6 +384,8 @@ def ready(c, project=None, agent=None, only=None, mode=None, include_paused=Fals
     rows = c.execute(sql, {"project": project, "agent": agent or agent_id(), "only": only,
                            "adopt": 1 if setting(c, "orphan_policy") == "daemon" else 0}).fetchall()
     rows = [t for t in rows if not park_waiting(c, t)]
+    held = clusters.lock_blocked(c, rows)
+    rows = [t for t in rows if t["key"] not in held]
     return rows if include_paused else [t for t in rows if not quota_until(c, t["project"])]
 
 # ---------------------------------------------------------------- parking (a merge queue)
@@ -571,7 +584,7 @@ def sync_showcase(c, m):
     if m["trigger"] == "deploy" and m["gate"]:
         need = [m["gate"]]
     else:
-        need = [w["key"] for w in ms_work(c, m) if w["state"] != "canceled"]
+        need = list(dict.fromkeys(clusters.root_key(w) for w in ms_work(c, m) if w["state"] != "canceled"))   # a cluster's root stands for its children
     for k in need:
         if not c.execute("SELECT 1 FROM deps WHERE ticket=? AND blocker=?", (st, k)).fetchone() and not would_cycle(c, st, k):
             c.execute("INSERT OR IGNORE INTO deps(ticket, blocker) VALUES(?,?)", (st, k))
@@ -620,10 +633,10 @@ def assign_milestone(c, tkey, mkey):
         t = ticket(c, tkey)
         if m["project"] != t["project"]:
             die(f"{mkey} belongs to {m['project']}, not {t['project']}")
-        c.execute("UPDATE tickets SET milestone=? WHERE key=?", (m["key"], tkey))
+        c.execute("UPDATE tickets SET milestone=? WHERE key=? OR parent=?", (m["key"], tkey, tkey))   # children follow their root
         sync_showcase(c, milestone(c, mkey))
     else:
-        c.execute("UPDATE tickets SET milestone=NULL WHERE key=?", (tkey,))
+        c.execute("UPDATE tickets SET milestone=NULL WHERE key=? OR parent=?", (tkey, tkey))
 
 def project_processes(key, orchestrators_only=False):
     """Live processes working on a project: orchestrator and worker sessions (by their prompt's first line) and
@@ -1026,6 +1039,7 @@ def cmd_project(a):
                                                    (a.key.upper(),)).fetchall()] if new != "executing" else []
             for k in cleared:
                 c.execute("UPDATE tickets SET meta=json_remove(meta,'$.go'), updated=? WHERE key=?", (now(), k))
+                clusters.set_go(c, k, False)
                 event(c, "go", k, body=f"go flag cleared: project {a.action}")
         msg = new + (f" (go cleared on {', '.join(cleared)})" if cleared else "")
         if new in ("paused", "planning", "archived") and not getattr(a, "soft", False):
@@ -1067,6 +1081,21 @@ def cmd_project(a):
                 msg += f" (stopped {n} orchestrator processes; back to todo: {', '.join(rel) or 'none'})"
         print(msg)
 
+def new_ticket(c, proj, title, body, state="todo", priority=2, estimate=None, labels=None, assignee=None, doc=None, lock=None,
+               max_attempts=None, meta=None):
+    """Insert a ticket (inside the caller's transaction); returns its key."""
+    seq = c.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=? RETURNING next_seq-1", (proj,)).fetchone()[0]
+    key = f"{proj}-{seq}"
+    if state == "todo" and project_row(c, proj)["status"] == "done":
+        set_project_status(c, proj, "executing", f"new ticket {key}")
+    c.execute("""INSERT INTO tickets(key,project,title,body,state,priority,estimate,labels,assignee,doc_slug,
+                 locks,max_attempts,meta,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+              (key, proj, title, body, state, priority, estimate,
+               json.dumps([l.strip() for l in (labels or "").split(",") if l.strip()]), assignee, doc,
+               json.dumps([l.strip() for l in (lock or "").split(",") if l.strip()]), max_attempts, json.dumps(meta or {}), now(), now()))
+    event(c, "created", key, proj, body=title)
+    return key
+
 def cmd_add(a):
     c = connect()
     proj = project_row(c, a.project)["key"]
@@ -1076,35 +1105,30 @@ def cmd_add(a):
     if a.state not in STATES:
         die(f"state must be one of {STATES}")
     with tx(c):
-        seq = c.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=? RETURNING next_seq-1", (proj,)).fetchone()[0]
-        key = f"{proj}-{seq}"
         meta = {}
         if a.review: meta["review"] = a.review
         if a.size: meta["size"] = a.size
         if a.model: meta["model"] = a.model
         if a.executor: meta["executor"] = a.executor
-        if c.execute("SELECT status FROM projects WHERE key=?", (proj,)).fetchone()["status"] == "done" and a.state == "todo":
-            set_project_status(c, proj, "executing", f"new ticket {key}")
-        c.execute("""INSERT INTO tickets(key,project,title,body,state,priority,estimate,labels,assignee,doc_slug,parent,
-                     locks,max_attempts,meta,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                  (key, proj, a.title, body, a.state, a.priority, a.estimate,
-                   json.dumps([l.strip() for l in (a.labels or "").split(",") if l.strip()]),
-                   a.assignee, a.doc, a.parent.upper() if a.parent else None,
-                   json.dumps([l.strip() for l in (a.lock or "").split(",") if l.strip()]),
-                   a.max_attempts, json.dumps(meta), now(), now()))
-        event(c, "created", key, proj, body=a.title)
+        state = a.state
+        if a.parent and state == "todo" and ticket(c, a.parent)["state"] == "backlog":
+            state = "backlog"   # a child is scheduled with its cluster
+        key = new_ticket(c, proj, a.title, body, state=state, priority=a.priority, estimate=a.estimate, labels=a.labels,
+                         assignee=a.assignee, doc=a.doc, lock=a.lock, max_attempts=a.max_attempts, meta=meta)
+        if a.milestone:
+            assign_milestone(c, key, a.milestone)   # before the grouping, which checks it against the cluster's
+        if a.parent:
+            clusters.group(c, a.parent, [key], fresh=True)
         for b in csv(a.after):
             add_dep(c, key, b)
         for d in csv(a.blocks):
             add_dep(c, d, key, force=a.force)
-        if a.milestone:
-            assign_milestone(c, key, a.milestone)
     out(a, {"key": key}, key)
 
 def fmt_line(t, extra=""):
     lab = json.loads(t["labels"])
     who = f" @{t['claimed_by']}" if t["claimed_by"] else (f" ({t['assignee']})" if t["assignee"] else "")
-    return f"{t['key']:9} {t['state']:11} p{t['priority']} {t['title']}{who}{' [' + ','.join(lab) + ']' if lab else ''}{extra}"
+    return f"{'  └ ' if t['parent'] else ''}{t['key']:9} {t['state']:11} p{t['priority']} {t['title']}{who}{' [' + ','.join(lab) + ']' if lab else ''}{extra}"
 
 def cmd_ls(a):
     c = connect()
@@ -1123,8 +1147,13 @@ def cmd_ls(a):
     if a.ready:
         rk = {r["key"] for r in ready(c, a.project.upper() if a.project else None)}
         rows = [r for r in rows if r["key"] in rk]
+    rows = clusters.in_order(rows)
+    here = {r["key"] for r in rows}
     def extra(t):
         bs = [b["key"] for b in blockers(c, t["key"]) if b["state"] not in SATISFIED]
+        cl = clusters.tag(c, t["key"])
+        return (f"  ({cl})" if cl else f"  (in {t['parent']})" if t["parent"] and t["parent"] not in here else "") + waits(t, bs)
+    def waits(t, bs):
         return f"  ⟵ {','.join(bs)}" if bs and t["state"] == "todo" else ""
     out(a, [rowd(r) for r in rows], "\n".join(fmt_line(r, extra(r)) for r in rows) or "(none)")
 
@@ -1137,9 +1166,14 @@ def cmd_show(a):
     d["blockers"] = [{"key": b["key"], "state": b["state"], "title": b["title"], "result": b["result"]} for b in bl_]
     d["dependents"] = [{"key": x["key"], "state": x["state"], "title": x["title"]} for x in de]
     d["events"] = [dict(e) for e in evs]
+    d["cluster"] = clusters._dict(c, clusters.root_key(t)) if t["parent"] or clusters.progress(c, t["key"]) else None
     lines = [f"{t['key']}  {t['title']}", f"state={t['state']} priority={t['priority']} attempts={t['attempts']}"
              f"{' claimed_by=' + t['claimed_by'] + ' lease_until=' + t['lease_until'] if t['claimed_by'] else ''}",
              f"labels={t['labels']} locks={t['locks']} assignee={t['assignee']} doc={t['doc_slug']} meta={t['meta']}"]
+    if t["parent"]:
+        lines.append(f"child of:  cluster {t['parent']} ({ticket(c, t['parent'])['state']}): its session works this ticket; dependencies are on the root")
+    elif d["cluster"]:
+        lines += [f"{clusters.tag(c, t['key'])}: this ticket's session owns every child"] + ["  " + x for x in clusters.state_lines(c, t["key"])]
     if bl_: lines.append("waits on: " + ", ".join(f"{b['key']}({b['state']})" for b in bl_))
     if de: lines.append("blocks:   " + ", ".join(f"{x['key']}({x['state']})" for x in de))
     lines += ["", t["body"] or "(no body)"]
@@ -1159,7 +1193,7 @@ def levels(c, project):
     """Topological waves of the not-yet-final tickets, assuming each one succeeds."""
     rows = c.execute("SELECT * FROM tickets WHERE project=? ORDER BY priority, id", (project,)).fetchall()
     by = {r["key"]: r for r in rows}
-    pending = {k for k, r in by.items() if r["state"] not in FINAL + ("backlog",)}
+    pending = {k for k, r in by.items() if r["state"] not in FINAL + ("backlog",) and not r["parent"]}   # children have no place of their own in the graph
     deps = {k: {d["blocker"] for d in c.execute("SELECT blocker FROM deps WHERE ticket=?", (k,))} for k in pending}
     done = set()
     def ok(b):  # outside-of-project or final blockers count as done; unknown external ones as pending
@@ -1180,11 +1214,11 @@ def cmd_graph(a):
     c = connect()
     proj = project_row(c, a.project)["key"]
     if a.mermaid:
-        rows = c.execute("SELECT * FROM tickets WHERE project=? AND (? OR state NOT IN ('canceled'))", (proj, a.all)).fetchall()
+        rows = c.execute("SELECT * FROM tickets WHERE project=? AND parent IS NULL AND (? OR state NOT IN ('canceled'))", (proj, a.all)).fetchall()
         keys = {r["key"] for r in rows}
         lines = ["graph TD"]
         for r in rows:
-            title = r["title"].replace('"', "'")
+            title = r["title"].replace('"', "'") + (f" ({clusters.tag(c, r['key'])})" if clusters.progress(c, r["key"]) else "")
             lines.append(f'  {r["key"].replace("-", "_")}["{r["key"]} {title}<br/><i>{r["state"]}</i>"]:::{r["state"]}')
         for d in c.execute("SELECT * FROM deps"):
             if d["ticket"] in keys:
@@ -1205,7 +1239,10 @@ def cmd_graph(a):
         print(f"wave {i + 1}:")
         for k in w:
             bs = [d["blocker"] for d in c.execute("SELECT blocker FROM deps WHERE ticket=?", (k,))]
-            print("  " + fmt_line(by[k], f"  ⟵ {','.join(bs)}" if bs else ""))
+            cl = clusters.tag(c, k)
+            print("  " + fmt_line(by[k], (f"  ({cl})" if cl else "") + (f"  ⟵ {','.join(bs)}" if bs else "")))
+            for kid in clusters.children(c, k):
+                print("    " + fmt_line(kid))
 
 def cmd_dep(a):
     c = connect()
@@ -1215,14 +1252,20 @@ def cmd_dep(a):
                 add_dep(c, a.ticket, b, force=a.force)
         else:
             for b in csv(a.blocker):
-                c.execute("DELETE FROM deps WHERE ticket=? AND blocker=?", (a.ticket.upper(), b))
-                event(c, "dep", a.ticket.upper(), body=f"no longer waits on {b}")
+                tt, bt = ticket(c, a.ticket), ticket(c, b)
+                if clusters.forget_edge(c, tt, bt):
+                    continue
+                tk, b = clusters.root_key(tt), clusters.root_key(bt)
+                c.execute("DELETE FROM deps WHERE ticket=? AND blocker=?", (tk, b))
+                event(c, "dep", tk, body=f"no longer waits on {b}")
     print("ok")
 
 def cmd_claim(a):
     c = connect()
     proj = a.project.upper() if a.project else None
     key = a.key.upper() if a.key else None
+    if key and ticket(c, key)["parent"]:
+        die(f"{key} is a child of cluster {ticket(c, key)['parent']}: claim {ticket(c, key)['parent']}, whose session works every child")
     if key and not proj:
         proj = ticket(c, key)["project"]
     t, why = claim(c, proj, key, lease=a.lease, force=a.force)
@@ -1233,6 +1276,9 @@ def cmd_claim(a):
     out(a, rowd(t), fmt_line(t))
 
 def own_check(t, a):
+    if t["parent"]:   # a child has no run of its own, so nothing to release, fail, park or stage
+        die(f"{t['key']} is a child of cluster {t['parent']}: report on {t['parent']}, or for the child use bl done {t['key']} -m …, "
+            f"bl cancel {t['key']} --reason …, or bl cluster rm {t['key']} --reason …")
     if t["state"] != "in_progress":
         die(f"{t['key']} is {t['state']}, not in_progress")
     if t["claimed_by"] != agent_id() and not getattr(a, "force", False):
@@ -1293,12 +1339,20 @@ def review_policy(c, t):
 
 def cmd_done(a):
     c = connect()
+    t = ticket(c, a.key)
+    if t["parent"]:
+        with tx(c):
+            print(clusters.done_child(c, a, ticket(c, a.key)))
+            finalize_projects(c)
+        return
     why = blockers_unfinished_reason(c, a.key.upper())
     if why and not a.force:
         die(f"{a.key.upper()}: {why} (or pass --force)")
-    gate = merge_gate(ticket(c, a.key), a.message, getattr(a, "force_merge", False))   # outside the write lock
+    clusters.done_gate(c, t)   # before the PR lookups; checked again inside the transaction
+    gate = merge_gate(t, " ".join([a.message or "", *clusters.results(c, t["key"])]), getattr(a, "force_merge", False))   # outside the write lock
     with tx(c):
         t = ticket(c, a.key)
+        clusters.done_gate(c, t)
         goalcheck.forget(c, t["key"])
         if t["state"] == "in_review":
             new = "done"
@@ -1353,18 +1407,20 @@ def cmd_move(a):
         die(f"state must be one of {STATES}")
     if a.state == "done":
         t = ticket(c, a.key)
-        gate = merge_gate(t, None, getattr(a, "force_merge", False))
+        gate = None if t["parent"] else merge_gate(t, " ".join(clusters.results(c, t["key"])), getattr(a, "force_merge", False))
         if gate:
             die(f"{t['key']} stays {t['state']}: {gate}")
     with tx(c):
         t = ticket(c, a.key)
+        clusters.move_check(c, t, a.state)
         fin = now() if a.state in FINAL + ("failed",) else None
         c.execute("UPDATE tickets SET state=?, claimed_by=NULL, lease_until=NULL, updated=?, finished=? WHERE key=?",
                   (a.state, now(), fin, t["key"]))
         if a.state == "todo" and a.reset:
             c.execute("UPDATE tickets SET attempts=0 WHERE key=?", (t["key"],))
         event(c, "state", t["key"], body=f"{t['state']} → {a.state}" + (f": {a.reason}" if a.reason else ""))
-        if a.state != t["state"]:
+        clusters.moved(c, t, a.state, a.reason)
+        if a.state != t["state"] and not t["parent"]:
             bots.inbox.ticket_finished(c, t["key"], a.state)
         if a.state == "todo" and project_row(c, t["project"])["status"] == "done":
             set_project_status(c, t["project"], "executing", f"{t['key']} reopened")
@@ -1379,8 +1435,10 @@ def cmd_go(a):
     c = connect()
     out = []
     with tx(c):
-        for k in a.keys:
+        for k in dict.fromkeys(clusters.root_key(ticket(c, k)) for k in a.keys):
             t = ticket(c, k)
+            if k not in {x.upper() for x in a.keys}:
+                clusters.note(f"applied to cluster root {k}: its session works every child")
             m = json.loads(t["meta"] or "{}")
             if a.off:
                 m.pop("go", None); m.pop("now", None)
@@ -1389,6 +1447,7 @@ def cmd_go(a):
                 if getattr(a, "now", False):
                     m["now"] = True
             c.execute("UPDATE tickets SET meta=?, updated=? WHERE key=?", (json.dumps(m), now(), t["key"]))
+            clusters.set_go(c, t["key"], not a.off)
             event(c, "go", t["key"], body="go flag removed" if a.off else
                   "go --now: starts at once in an express slot (outside the caps and the quota pause)" if m.get("now") else
                   "go: runs even while the project is paused")
@@ -1413,14 +1472,19 @@ def cmd_go(a):
 
 def cmd_set(a):
     c = connect()
-    allowed = {"title", "body", "priority", "estimate", "assignee", "doc_slug", "parent", "max_attempts", "result"}
+    allowed = {"title", "body", "priority", "estimate", "assignee", "doc_slug", "max_attempts", "result"}
     bots.set_guard(c, a.fields)
     with tx(c):
         t = ticket(c, a.key)
         meta = json.loads(t["meta"])
         for kv in a.fields:
             k, v = kv.split("=", 1)
-            if k in ("labels", "locks"):
+            clusters.set_check(t, k, v, bool(clusters.children(c, t["key"])))
+            if k == "parent":
+                c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(meta), t["key"]))
+                clusters.set_parent(c, t, v)
+                t = ticket(c, t["key"]); meta = json.loads(t["meta"])
+            elif k in ("labels", "locks"):
                 c.execute(f"UPDATE tickets SET {k}=? WHERE key=?", (json.dumps([x for x in v.split(",") if x]), t["key"]))
             elif k in allowed:
                 c.execute(f"UPDATE tickets SET {k}=? WHERE key=?", (v if v != "" else None, t["key"]))
@@ -1614,14 +1678,15 @@ def area_lines(c, project, me=None, recent=8, mem_limit=60, mem_clip=500):
     touch = touching_of(c, project)
     others = c.execute("SELECT key, title FROM tickets WHERE project=? AND state='in_progress' AND key IS NOT ? ORDER BY started",
                        (project, me)).fetchall()
+    size = lambda k: f" ({clusters.tag(c, k)})" if clusters.progress(c, k) else ""
     L.append("In flight" + (" alongside you (check their PRs before changing the same files):" if me else ":") if others
              else "Nothing else in this project is in flight." if me else "Nothing in flight.")
-    L += [f"- {o['key']} {o['title']}" + (f" · touching: {touch[o['key']]}" if o["key"] in touch else "") for o in others]
-    done = c.execute("SELECT key, title, result FROM tickets WHERE project=? AND state='done' ORDER BY finished DESC LIMIT ?",
+    L += [f"- {o['key']} {o['title']}{size(o['key'])}" + (f" · touching: {touch[o['key']]}" if o["key"] in touch else "") for o in others]
+    done = c.execute("SELECT key, title, result FROM tickets WHERE project=? AND state='done' AND parent IS NULL ORDER BY finished DESC LIMIT ?",
                      (project, recent)).fetchall()
     if done:
         L.append("Recently done:")
-        L += [f"- {r['key']} {r['title']}: {clip(((r['result'] or '').splitlines() or [''])[0], 160)}" for r in done]
+        L += [f"- {r['key']} {r['title']}{size(r['key'])}: {clip(((r['result'] or '').splitlines() or [''])[0], 160)}" for r in done]
     L += [f"More: `bl ls {project} --all`, `bl show KEY`, `bl log {project}`; open PRs: `gh pr list`.", ""]
     return L
 
@@ -1665,7 +1730,8 @@ def add_note(a, kind):
     if kind == "touching" and not tk:
         die("bl touching needs a ticket key")
     with tx(c):
-        if kind == "touching":   # one current line per ticket
+        if kind == "touching":   # one current line per ticket; a child's line is its cluster's
+            tk = clusters.root_key(ticket(c, tk))
             c.execute("UPDATE notes SET archived=? WHERE kind='touching' AND ticket=? AND archived IS NULL", (now(), tk))
         cur = c.execute("INSERT INTO notes(project,kind,ticket,body,actor,created) VALUES(?,?,?,?,?,?)",
                         (proj, kind, tk, body, agent_id(), now()))
@@ -1700,7 +1766,8 @@ def build_prompt(c, t, compact=False):
     if docs:
         L.append(f"{setting(c, 'doc_hint', p['key'])}: " + ", ".join(docs)); L.append("")
     if not compact:
-        L += ["## Spec", t["body"] or "(no body: the title is the spec)", ""]
+        L += ["## Spec", t["body"] or ("(no body: the goal is its children's)" if clusters.progress(c, t["key"]) else "(no body: the title is the spec)"), ""]
+        L += clusters.prompt_lines(c, t)
         if bl_:
             L.append("## Upstream tickets (what they delivered)")
             for b in bl_:
@@ -1740,11 +1807,16 @@ def build_prompt(c, t, compact=False):
         if meta.get("schedule"):
             L += schedule_prompt(c, t, meta)
         if t["parent"]:
-            par = c.execute("SELECT title FROM tickets WHERE key=?", (t["parent"],)).fetchone()
-            L += [f"Parent: {t['parent']} {par['title'] if par else ''}", ""]
+            L += [f"This ticket is a child of cluster {t['parent']} ({ticket(c, t['parent'])['title']}), worked by that ticket's one session: "
+                  f"see `bl prompt {t['parent']}`. Don't claim or work it on its own.", ""]
+    else:
+        L += clusters.prompt_lines(c, t, compact=True)
+    more = (f"Found more work: if it matters to this cluster, `bl add {p['key']} \"title\" -b \"...\" --parent {t['key']}` and finish it here; "
+            f"if unrelated, `bl add {p['key']} \"title\"`." if clusters.progress(c, t["key"]) else
+            f"Found more work: `bl add {p['key']} \"title\" --after {t['key']}` "
+            f"(or `--blocks {t['key']}` then `bl release {t['key']} --reason split`). Don't widen your own scope.")
     L += ["## Protocol (backlog-worker skill)",
-          f"- Progress notes: `bl comment {t['key']} \"...\"`. Found more work: `bl add {p['key']} \"title\" --after {t['key']}` "
-          f"(or `--blocks {t['key']}` then `bl release {t['key']} --reason split`). Don't widen your own scope.",
+          f"- Progress notes: `bl comment {t['key']} \"...\"`. {more}",
           f"- Finish with exactly one: `bl done {t['key']} -m \"what changed, PR url, how verified\"` | "
           f"`bl fail {t['key']} -m \"why, what to try next\"` | `bl release {t['key']} --reason ...`.",
           "- The -m text is what downstream tickets will see. Write it for the next agent.",
@@ -2033,6 +2105,10 @@ def cmd_resolve(a):
         t = ticket(c, a.key)
         if t["state"] in FINAL:
             die(f"{t['key']} is already {t['state']}")
+        if t["parent"]:
+            die(f"{t['key']} is a child of cluster {t['parent']}: use bl done / bl cancel on it")
+        if a.state == "done":
+            clusters.done_gate(c, t)
         if t["assignee"] != "human" and not a.force:
             die(f"{t['key']} is not assigned to human; workers finish with bl done (or pass --force)")
         new = a.state
@@ -2040,6 +2116,7 @@ def cmd_resolve(a):
                   (new, a.message, now(), now(), t["key"]))
         event(c, "state", t["key"], body=f"{t['state']} → {new} (human decision)" + (f": {a.message}" if a.message else ""))
         bots.inbox.ticket_finished(c, t["key"], new)
+        clusters.moved(c, t, new, a.message)
         if handoff_of(t):
             set_handoff(c, ticket(c, t["key"]), phase="done", decided_at=now())
         finalize_projects(c)
@@ -2123,6 +2200,8 @@ def cmd_stage(a):
         t = ticket(c, a.key); own_check(t, a)
         if t["state"] != "in_progress":
             die(f"{t['key']} is {t['state']}; only an in-progress ticket can be staged")
+        if not a.clear and clusters.open_children(c, t["key"]):
+            die(f"{t['key']} still has open children ({', '.join(k['key'] for k in clusters.open_children(c, t['key']))}): stage it once all its code is written")
         m = json.loads(t["meta"])
         if a.clear:
             m.pop("staged", None)
@@ -2191,7 +2270,7 @@ def cmd_status(a):
         if has_teams and p["key"] in heads:
             tm = heads[p["key"]]
             lines.append(f"== Team {tm['key']}: {tm['name']} ==" if tm else "== No team (bl project set P team=KEY) ==")
-        cnt = {r["state"]: r["n"] for r in c.execute("SELECT state, count(*) n FROM tickets WHERE project=? GROUP BY state", (p["key"],))}
+        cnt = {r["state"]: r["n"] for r in c.execute("SELECT state, count(*) n FROM tickets WHERE project=? AND parent IS NULL GROUP BY state", (p["key"],))}   # a cluster counts once
         tot = sum(cnt.values())
         rd = ready(c, p["key"])
         human = c.execute("""SELECT key,title,state FROM tickets t WHERE project=? AND (state IN ('failed','in_review')
@@ -2214,6 +2293,12 @@ def cmd_status(a):
             w = ms_work(c, nxt)
             lines.append(f"   next milestone: {nxt['key']} {nxt['title']} [{nxt['status']}, "
                          f"{sum(1 for x in w if x['state'] == 'done')}/{len(w)} done{', due ' + nxt['due'] if nxt['due'] else ''}]")
+        cls = [dict(clusters._dict(c, r["key"]), state=r["state"]) for r in c.execute(
+            "SELECT key, state FROM tickets r WHERE project=? AND state NOT IN ('done','canceled') AND EXISTS (SELECT 1 FROM tickets k WHERE k.parent=r.key)",
+            (p["key"],)).fetchall()]
+        res[-1]["clusters"] = cls
+        if cls:
+            lines.append("   clusters: " + " · ".join(f"{x['root']} {x['done']}/{x['total']} [{x['state']}]" for x in cls))
         for h in human:
             lines.append(f"   needs you: {h['key']} [{h['state']}] {h['title']}")
         for m in c.execute("SELECT * FROM milestones WHERE project=? AND status='showcased'", (p["key"],)).fetchall():
@@ -2301,7 +2386,8 @@ def cmd_milestone(a):
             c.execute("INSERT INTO milestones(key,project,seq,title,body,trigger,gate,showcase_kind,due,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                       (key, proj, seq, a.title, a.body or "", a.trigger, a.gate.upper() if a.gate else None, a.showcase, a.due, now(), now()))
             if a.gate:
-                ticket(c, a.gate)
+                if ticket(c, a.gate)["parent"]:
+                    die(f"{a.gate} is a child of a cluster: gate on its root {ticket(c, a.gate)['parent']}")
                 c.execute("UPDATE tickets SET milestone=coalesce(milestone, ?) WHERE key=?", (key, a.gate.upper()))
             if a.showcase != "none":
                 tseq = c.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=? RETURNING next_seq-1", (proj,)).fetchone()[0]
@@ -2382,6 +2468,8 @@ def cmd_milestone(a):
                 k, v = kv.split("=", 1)
                 if k not in ("title", "body", "trigger", "gate", "due", "seq", "showcase_kind"):
                     die(f"unknown milestone field {k}")
+                if k == "gate" and v and ticket(c, v)["parent"]:
+                    die(f"{v} is a child of a cluster: gate on its root {ticket(c, v)['parent']}")
                 c.execute(f"UPDATE milestones SET {k}=?, updated=? WHERE key=?", (v if v != "" else None, now(), m["key"]))
             event(c, "milestone", project=m["project"], body=f"{m['key']} " + " ".join(a.fields))
         refresh_milestones(c, m["project"])
@@ -2466,7 +2554,10 @@ def earlier_work(c, t, cwd):
             L.append(f"- A PR was mentioned earlier: {m.group(0)} (check its state with `gh pr view`).")
     return L + [""]
 
-def resume_prompt(t, why):
+def resume_prompt(t, why, c=None):
+    return _resume_text(t, why) + (clusters.resume_lines(c, t) if c is not None else "")
+
+def _resume_text(t, why):
     k, p = t["key"], t["project"]
     if why.startswith("in_progress → todo: parked") or "parked:" in why:
         return (f"You are resuming backlog ticket {k} in project {p}: you parked it with your PR ready ({why[:200]}), and what "
@@ -2505,7 +2596,7 @@ def spawn_worker(c, t, ag, actor, express=False):
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
         earlier, new_sid = [], None
         if sid:
-            cmd = worker_command(c, t, model, resume_prompt(t, why))
+            cmd = worker_command(c, t, model, resume_prompt(t, why, c))
             cmd[1:1] = ["--resume", sid, *accounts.resume_flags(c)]      # claude --resume <sid> -p <prompt> …
         else:
             earlier = [] if custom else earlier_work(c, t, cwd)
@@ -2596,7 +2687,7 @@ def collect_children(c, children, actor, project=None):
             else:
                 FAST_FAILS.clear()   # a worker that reported: whatever was failing fast is over
                 notify(c, t["project"], f"{k} → {t['state']}: {(t['result'] or '')[:200]}")
-        elif time.monotonic() - t0 > 60 * setting(c, "worker_timeout_minutes", t["project"]):
+        elif time.monotonic() - t0 > 60 * clusters.timeout_minutes(c, t):
             try: os.killpg(pr.pid, signal.SIGTERM)
             except Exception: pr.terminate()
             notify(c, t["project"], f"{k} timed out; terminated")
@@ -2965,7 +3056,7 @@ def project_has_live_owner(c, p):
 
 def human_ready(c):
     return c.execute("""SELECT t.* FROM tickets t JOIN projects p ON p.key=t.project
-        WHERE t.state='todo' AND t.assignee='human' AND p.status='executing'
+        WHERE t.state='todo' AND t.parent IS NULL AND t.assignee='human' AND p.status='executing'
           AND NOT EXISTS (SELECT 1 FROM deps d JOIN tickets b ON b.key=d.blocker
                           WHERE d.ticket=t.key AND b.state NOT IN ('done','canceled'))
         ORDER BY t.priority, t.id""").fetchall()
@@ -2979,7 +3070,7 @@ def _mtime():
     m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
                                    Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve(),
                                    Path(bots.posts.__file__).resolve(), Path(bots.brief.__file__).resolve(),
-                                   Path(goalcheck.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
+                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -3752,7 +3843,9 @@ def hook_body(a):
         if t and t["state"] == "in_progress" and t["claimed_by"] == os.environ.get("BL_AGENT"):
             print(json.dumps({"decision": "block", "reason":
                 f"Ticket {tk} is still in_progress. Report it before stopping: `bl done {tk} -m \"...\"`, "
-                f"`bl fail {tk} -m \"...\"`, or `bl release {tk} --reason \"...\"`."}))
+                f"`bl fail {tk} -m \"...\"`, or `bl release {tk} --reason \"...\"`."
+                + (f" Its cluster still has open children: {', '.join(k['key'] for k in clusters.open_children(c, tk))}; keep going, or cancel / move out the ones you won't do."
+                   if clusters.open_children(c, tk) else "")}))
     elif a.event == "pre-tool":
         why = pre_tool_guard(c, data)
         if why:
@@ -4210,7 +4303,7 @@ def main():
     p.add_argument("--after", help="blockers, comma-separated"); p.add_argument("--blocks", help="tickets that wait on this one")
     p.add_argument("-p", "--priority", type=int, default=2); p.add_argument("-e", "--estimate", type=int)
     p.add_argument("-l", "--labels"); p.add_argument("--lock"); p.add_argument("--assignee"); p.add_argument("--doc")
-    p.add_argument("--parent"); p.add_argument("--state", default="todo"); p.add_argument("--max-attempts", type=int)
+    p.add_argument("--parent", help="a cluster root: the ticket becomes its child, worked by the root's session"); p.add_argument("--state", default="todo"); p.add_argument("--max-attempts", type=int)
     p.add_argument("--review", choices=["self", "pr", "ask"]); p.add_argument("--size", choices=["s", "m", "l", "xl"])
     p.add_argument("--model", help="worker model for this ticket, e.g. sonnet for simple work (default: opus)")
     p.add_argument("--executor", choices=["daemon", "session"], help="override the project's executor for this ticket")
@@ -4261,6 +4354,7 @@ def main():
     P("status", cmd_status)
     teams.add_parser(P)
     moves.add_parser(P)
+    clusters.add_parser(P)
     bots.add_parser(P)
     p = P("log", cmd_log); p.add_argument("project", nargs="?"); p.add_argument("-n", type=int, default=30)
     p = P("export", cmd_export); p.add_argument("project")
@@ -4327,6 +4421,7 @@ moves.bind(globals())
 bots.bind(globals())
 goalcheck.bind(globals())
 accounts.bind(globals())
+clusters.bind(globals())
 
 if __name__ == "__main__":
     main()
