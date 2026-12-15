@@ -112,6 +112,7 @@ ui.rows = savedRows();
 const saveRows = () => store.set('blLanesRows', [...ui.rows]);
 try { for (const k of ['blCollapsed', 'blLanesCollapsed', 'blClosed2', 'blSort']) localStorage.removeItem('chito.' + k); } catch { }
 ui.refresh = store.get('blRefresh', 60);
+ui.clusters = new Set([].concat(store.get('blClusters', []) || []));   // roots whose children are shown
 ui.finSort = { col: 'finished', dir: -1 };
 
 export function statePill(st) {
@@ -128,6 +129,19 @@ const factRow = (cls, ...parts) => { const m = el('span', `bl-meta${cls ? ' ' + 
 // ---------- data ----------
 function index(d) {
   bl.byKey = new Map(d.tickets.map(t => [t.key, t]));
+  // Ticket clusters (bl cluster): a root runs its children in one session, so every list, count and graph below shows
+  // only the root; its children hang under it (bl.kids) and stay reachable by key.
+  bl.kids = new Map();
+  for (const t of d.tickets) {
+    const r = t.parent && bl.byKey.get(t.parent);
+    if (!r) continue;
+    t.root = r.key;
+    if (!bl.kids.has(r.key)) bl.kids.set(r.key, []);
+    bl.kids.get(r.key).push(t);
+  }
+  for (const list of bl.kids.values()) list.sort((a, b) => a.id - b.id);
+  d.every = d.tickets;
+  d.tickets = d.tickets.filter(t => !t.root);
   bl.blockers = new Map(); bl.dependents = new Map();
   for (const t of d.tickets) { bl.blockers.set(t.key, []); bl.dependents.set(t.key, []); }
   for (const e of d.deps) {
@@ -187,8 +201,54 @@ function index(d) {
   bl.milestones = new Map((d.milestones || []).map(m => [m.key, m]));
 }
 
+// ---- clusters: a root's chip ("3/5", opens its children) and the list it opens ----
+const kidsOf = t => bl.kids?.get(t.key) || [];
+function clusterCount(kids) { const live = kids.filter(k => k.state !== 'canceled'); return { done: live.filter(k => k.state === 'done').length, total: live.length }; }
+const kidHay = t => kidsOf(t).map(k => `${k.key} ${k.title}`).join(' ');
+// Open when you opened it, or while a search finds one of its children rather than the root itself.
+const clusterOpen = (t, q = ui.q) => ui.clusters.has(t.key) || (!!q.trim() && kidsOf(t).some(k => { const h = `${k.key} ${k.title}`.toLowerCase(); return q.toLowerCase().split(/\s+/).filter(Boolean).every(w => h.includes(w)); }));
+function clusterChip(t, q = ui.q) {
+  const kids = kidsOf(t);
+  if (!kids.length) return null;
+  const { done, total } = clusterCount(kids), open = clusterOpen(t, q);
+  const b = el('button', `bl-cl${open ? ' open' : ''}`); b.type = 'button';
+  b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+  b.append(el('span', 'num', `${done}/${total}`));
+  b.setAttribute('aria-expanded', String(open));
+  b.title = tr('Cluster: one session runs these {total} tickets, {done} done. Click to show or hide them.', { done, total });
+  b.setAttribute('aria-label', b.title);
+  b.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation();
+    if (ui.clusters.has(t.key)) ui.clusters.delete(t.key); else ui.clusters.add(t.key);
+    store.set('blClusters', [...ui.clusters]); renderBacklog();
+  });
+  return b;
+}
+// The same progress as plain text, for places that are themselves one small link (graph boxes, factory slots).
+function clusterTag(t) {
+  const kids = kidsOf(t);
+  if (!kids.length) return null;
+  const { done, total } = clusterCount(kids);
+  const s = el('span', 'num bl-cl-tag', `${done}/${total}`); s.title = tr('Cluster: {done} of {total} tickets done', { done, total });
+  return s;
+}
+function kidRow(k) {
+  const a = linkTo(el('a', `bl-kid bl-${k.state}${openKey() === k.key ? ' sel' : ''}`), openPath(k));
+  const n = el('span', 'num', k.key.slice(k.project.length + 1)); n.title = k.key;
+  const ttl = el('span', 'bl-kid-title', k.title); ttl.title = k.title;
+  a.append(stateIcon(k.state), n, ttl);
+  return a;
+}
+// The open list under a root's row or card; null while it is closed.
+function kidList(t, q = ui.q) {
+  if (!kidsOf(t).length || !clusterOpen(t, q)) return null;
+  const box = el('div', 'bl-kids');
+  for (const k of kidsOf(t)) box.append(kidRow(k));
+  return box;
+}
+
 const isBlocked = t => t.state === 'todo' && (bl.blockers.get(t.key) || []).some(b => !FINAL.has(bl.byKey.get(b)?.state ?? 'done'));
-const isReady = t => t.state === 'todo' && !isBlocked(t) && t.assignee !== 'human';
+const isReady = t => t.state === 'todo' && !t.root && !isBlocked(t) && t.assignee !== 'human';
 // An approved review is the agent's to merge; if it is still unmerged two hours later, it is back on the human's plate.
 const approvedRecently = t => !!t.meta?.approved?.at && Date.now() - new Date(t.meta.approved.at).getTime() < 2 * 3600e3;
 // You answered the handoff and its session is acting on it ("discussing"): not on your plate until the phase changes
@@ -516,7 +576,7 @@ function visibleTickets(list) {
 }
 const matches = t => {
   if (!ui.q.trim()) return true;
-  const hay = `${t.key} ${t.title} ${(t.labels || []).join(' ')} ${t.assignee || ''} ${t.claimed_by || ''}`.toLowerCase();
+  const hay = `${t.key} ${t.title} ${kidHay(t)} ${(t.labels || []).join(' ')} ${t.assignee || ''} ${t.claimed_by || ''}`.toLowerCase();
   return ui.q.toLowerCase().split(/\s+/).filter(Boolean).every(w => hay.includes(w));
 };
 
@@ -602,7 +662,7 @@ function actBtn(label, action, key, value, { confirm = false, confirmText = null
 
 // Words that come from the database as codes; anything not listed shows as stored.
 const ROLE = { worker: tr('worker'), created: tr('created'), touched: tr('touched') };
-const EVENT = { created: tr('created'), state: tr('state'), claim: tr('claim'), comment: tr('comment'), edit: tr('edit'), dep: tr('dep'), spawn: tr('spawn'), handoff: tr('handoff'), brief: tr('brief'), run: tr('run'), quota: tr('quota'), milestone: tr('milestone'), project: tr('project'), daemon: tr('daemon'), orchestrator: tr('orchestrator') };
+const EVENT = { cluster: tr('cluster'), created: tr('created'), state: tr('state'), claim: tr('claim'), comment: tr('comment'), edit: tr('edit'), dep: tr('dep'), spawn: tr('spawn'), handoff: tr('handoff'), brief: tr('brief'), run: tr('run'), quota: tr('quota'), milestone: tr('milestone'), project: tr('project'), daemon: tr('daemon'), orchestrator: tr('orchestrator') };
 const SESS_KIND = { 'Handoff session': tr('Handoff session'), Briefing: tr('Briefing'), 'Worker session': tr('Worker session'), 'Orchestrator session': tr('Orchestrator session') };
 const PRIO = [tr('Urgent'), tr('High'), tr('Normal'), tr('Low'), tr('None')];
 const PROJECT_STATUSES = ['planning', 'executing', 'paused', 'done'];
@@ -857,6 +917,7 @@ function inFlight(tks) {
     const since = t.spawn?.at || t.started;
     const sess = workerSession(t);
     const ttl = el('span', 'bl-flight-title', t.title);
+    const cl = clusterChip(t); if (cl) ttl.append(' ', cl);
     if (t.touching) { ttl.append(el('span', 'bl-flight-touch', tr('touching: {what}', { what: t.touching }))); }
     r.append(stateIcon('in_progress'), el('span', 'num bl-flight-key', t.key), ttl,
       el('span', 'bl-flight-model', [t.spawn?.model, runHow(t, since)[0]].filter(Boolean).join(' · ')),
@@ -866,6 +927,7 @@ function inFlight(tks) {
     if (sess) { const a = sessionLink(sess, tr('Session')); a.classList.add('bl-flight-sess'); r.append(a); }
     else r.append(el('span', 'bl-flight-sess none', tr('no session yet')));
     wrap.append(r);
+    const kl = kidList(t); if (kl) wrap.append(kl);
   }
   return wrap;
 }
@@ -1502,7 +1564,7 @@ function needRow(t) {
   const row = el('div', 'bl-needs-row');
   if (openKey() === t.key) row.classList.add('sel');
   const title = linkTo(el('a', 'bl-needs-title'), openPath(t));
-  title.append(el('span', 'num', t.key), el('span', null, t.title));
+  title.append(el('span', 'num', t.key), el('span', null, t.title), ...[clusterTag(t)].filter(Boolean));
   // Just how long it has waited; what it is (ready, in discussion, failed, review) is on hover.
   const sent = handling(t) ? t.meta.handoff.answered_at || t.meta.handoff.updated : null;
   const why = el('span', 'bl-needs-why', sent ? tr('Answered {ago} · agent on it', { ago: ctx.fmtRelAgo(sent) }) : t.created ? ctx.fmtRelAgo(t.created) : '');
@@ -1601,6 +1663,7 @@ function card(t, inPlace = false) {
   const kk = el('span', 'bl-key num', t.key.slice(t.project.length + 1)); kk.title = t.key;
   top.append(stateIcon(t.state), kk);
   if (t.priority <= 1) top.append(el('span', `bl-prio p${t.priority}`, t.priority === 0 ? tr('Urgent') : tr('High')));
+  const cl = clusterChip(t); if (cl) top.append(cl);
   c.append(top, el('div', 'bl-card-title', t.title));
   const meta = el('div', 'bl-card-meta');
   const bs = (bl.directBlockers.get(t.key) || []).filter(b => !FINAL.has(bl.byKey.get(b)?.state ?? 'done'));
@@ -1617,6 +1680,7 @@ function card(t, inPlace = false) {
   meta.append(...prChips(t, 2));
   if (t.sessions?.length) meta.append(sessionLink(t.sessions[0], t.sessions.length > 1 ? String(t.sessions.length) : null));
   if (meta.childNodes.length) c.append(meta);
+  const kl = kidList(t); if (kl) c.append(kl);
   return c;
 }
 
@@ -1789,7 +1853,7 @@ function compactLane(p, tks, shown, nameRow, inPlace = false) {
   const run = shown.filter(t => t.state === 'in_progress').sort((a, b) => (a.started || '') < (b.started || '') ? -1 : 1);
   if (!inPlace) {   // Overview: in flight only, as before
     if (run.length || hasSummary(p)) {
-      const list = el('div', 'bl-compact-run'); for (const t of run) list.append(flightRow(t, p));
+      const list = el('div', 'bl-compact-run'); for (const t of run) list.append(flightRow(t, p), ...[kidList(t)].filter(Boolean));
       if (hasSummary(p)) list.append(summaryRow(p));
       row.append(list);
     }
@@ -1807,7 +1871,7 @@ function compactLane(p, tks, shown, nameRow, inPlace = false) {
   ].filter(([k, list]) => ui.rows.has(k) && list.length);
   if (groups.length || hasSummary(p)) {
     const list = el('div', 'bl-compact-run');
-    for (const [k, ts] of groups) for (const t of ts) list.append(k === 'flight' ? flightRow(t, p, true) : waitRow(t, p, k));
+    for (const [k, ts] of groups) for (const t of ts) list.append(k === 'flight' ? flightRow(t, p, true) : waitRow(t, p, k), ...[kidList(t)].filter(Boolean));
     if (hasSummary(p)) list.append(summaryRow(p));
     row.append(list);
   }
@@ -1827,6 +1891,7 @@ function rowToggles() {
 }
 // One line of what a finished ticket did: the first sentence of its result, without PR boilerplate.
 const doneLine = t => (String(t.result || '').split('\n').map(x => x.trim()).find(x => x && !BOILER_RE.test(x)) || '').replace(/^(done|result):\s*/i, '').slice(0, 160);
+function compactTitle(t) { const s = el('span', 'bl-compact-title', t.title); s.title = t.title; const cl = clusterChip(t); if (cl) s.prepend(cl, ' '); return s; }
 // A ticket waiting on you, failed, or just finished: key, title, what's asked, how long it has waited, and where to answer.
 function waitRow(t, p, kind) {
   const r = linkTo(el('a', `bl-compact-row bl-compact-${kind}${kind === 'you' ? needsCls(t) : ''}${queryTicket() === t.key ? ' sel' : ''}`), inPlacePath(t));
@@ -1836,7 +1901,7 @@ function waitRow(t, p, kind) {
   const extra = el('span', 'bl-compact-exec', fin ? LABEL[t.state] : t.state === 'failed' ? trp(t.attempts, '{n} attempt', '{n} attempts') : t.assignee === 'human' ? tr('Human') : LABEL[t.state]);
   const at = fin ? t.finished || t.updated : t.changed || t.updated;
   const ago = el('span', 'num bl-compact-since', at ? ctx.fmtRel(at) : ''); ago.title = at ? ctx.fmtDateTime(at) : '';
-  r.append(stateIcon(t.state), kk, el('span', 'bl-compact-title', t.title), why, extra, ago);
+  r.append(stateIcon(t.state), kk, compactTitle(t), why, extra, ago);
   const s = t.assignee === 'human' ? answerSession(t) : workerSession(t);
   if (s?.id) { const a = sessionLink(s, s.title || s.kind || s.id.slice(0, 8)); a.classList.add('bl-compact-sess'); r.append(a); }
   else r.append(el('span', 'bl-compact-sess none', ''));
@@ -1854,7 +1919,7 @@ function flightRow(t, p, inPlace = false) {
   const ago = el('span', 'num bl-compact-since', since ? ctx.fmtRel(since) : '');
   ago.title = how[1];
   const kk = el('span', 'num', t.key.slice(p.key.length + 1)); kk.title = t.key;
-  r.append(stateIcon('in_progress'), kk, el('span', 'bl-compact-title', t.title), model, exe, ago);
+  r.append(stateIcon('in_progress'), kk, compactTitle(t), model, exe, ago);
   const ws = workerSession(t);
   if (ws) { const a = sessionLink(ws, ws.title || ws.id.slice(0, 8)); a.classList.add('bl-compact-sess'); r.append(a); }
   else r.append(el('span', 'bl-compact-sess none', tr('no session yet')));
@@ -2185,6 +2250,7 @@ function graph(tks, big = false) {
     n.addEventListener('mouseleave', () => svg.querySelectorAll('.hl').forEach(e => e.classList.remove('hl')));
     if (t.assignee === 'human') top.append(el('span', 'bl-node-tag', tr('human')));
     else if (isReady(t)) top.append(el('span', 'bl-node-tag ok', tr('ready')));
+    const ct = clusterTag(t); if (ct) { n.classList.add('cluster'); top.append(ct); n.title += `\n${ct.title}\n${kidsOf(t).map(k => `${k.key} ${k.title}`).join('\n')}`; }
     n.append(top, el('div', 'bl-node-title', t.title));
     layer.append(n);
   }
@@ -2374,6 +2440,7 @@ function table(tks, all = false) {
       a.addEventListener('click', e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); e.stopPropagation(); ctx.openSession(wsess.id); });
       ttl.append(a);
     } else ttl.append(el('span', 'bl-tt-text', t.title));
+    const clq = all ? ui.tk.q : ui.q, cl = clusterChip(t, clq); if (cl) ttl.append(cl);
     if (t.labels?.length) for (const l of t.labels) ttl.append(el('span', 'bl-label', l));
     const rl = resultLine(t); if (rl) ttl.append(rl);
     if (t.usage) { const u = el('div', 'bl-tt-usage num'); u.append(factRow('', tr('{n} turns', { n: t.usage.turns }), tr('{n} tokens', { n: fmtTok(t.usage.tokens) }), fmtCost(t.usage))); u.title = usageTitle(t.usage); ttl.append(u); }
@@ -2411,6 +2478,34 @@ function table(tks, all = false) {
     }
     for (const [id] of cols) { const c = cells[id] || (id === 'finished' ? cells.updated : null); r.append(c || el('td', `c-${id}`)); }
     tbody.append(r);
+    if (cl && clusterOpen(t, clq)) for (const k of kidsOf(t)) tbody.append(kidTr(k, t, g));
+  }
+  // A cluster's child, right under its root: key, title, state, PRs and when it finished; the rest is the root's.
+  function kidTr(k, t, g) {
+    const r = el('tr', `bl-kid-tr bl-${k.state}${openKey === k.key ? ' sel' : ''}`); r.dataset.key = k.key;
+    r.addEventListener('click', e => { if (e.target.closest('a')) return; go(openPath(k)); });
+    bl.rowOrder.push(k);
+    for (const [id] of cols) {
+      const c = el('td', `c-${id}`);
+      if (id === 'key') { c.classList.add('num'); const a = linkTo(el('a', null, fin || all ? k.key : k.key.slice(k.project.length + 1)), openPath(k)); a.title = k.key; c.append(a); }
+      else if (id === 'title') {
+        const x = el('div', 'bl-tt'); x.append(el('span', 'bl-kid-mark'), el('span', 'bl-tt-text', k.title)); const rl = resultLine(k); if (rl) x.append(rl);
+        if (g) {   // keep the tree's lines running past the children
+          c.classList.add('tree');
+          const at = lvl => PAD + Math.min(lvl, MAXD) * STEP + DOT, d = Math.min(g.depth, MAXD);
+          x.style.marginLeft = `${d * STEP + TEXT}px`;
+          const lines = g.cont.map((on, i) => (on && i < MAXD ? i : null)).filter(i => i != null);
+          if (g.depth && !g.last) lines.push(g.depth - 1);
+          if (g.kids) lines.push(g.depth);
+          for (const i of lines) { const v = el('i', 'bl-guide'); v.style.left = `${at(i)}px`; c.append(v); }
+        }
+        c.append(x);
+      } else if (id === 'state') c.append(statePill(k.state));
+      else if (id === 'prs') c.append(...prChips(k, 3));
+      else if (id === 'updated' || id === 'finished') { const w = k.finished || k.changed || k.updated; c.textContent = all && w ? ctx.fmtRelAgo(w) : fmtAgo(w); if (w) c.title = ctx.fmtDateTime(w); }
+      r.append(c);
+    }
+    return r;
   }
   if (!rows.length) { const r = el('tr'); const c = el('td', 'prs-empty', fin ? (ui.q.trim() ? tr('No ticket finished in the last 7 days matches that search.') : tr('Nothing finished (done, canceled or failed) in the last 7 days.')) : ui.q ? tr('No tickets match that search.') : ui.closed === 'none' ? tr('No open tickets. Pick a past-hours window or All to see finished ones.') : tr('Nothing open or closed in the last {n} hours. Pick a longer window or All, or search.', { n: ui.recentHours })); c.colSpan = cols.length; r.append(c); tbody.append(r); }
   tbl.append(tbody); wrap.append(tbl);
@@ -2462,7 +2557,7 @@ function renderFactoryPage(root, tab) {
   if (!bl.data) { root.append(el('div', 'prs-empty', tr('Loading…'))); return; }
   if (!bl.data.available) { root.append(el('div', 'prs-empty', tr('No backlog database.'))); return; }
   if (tab === 'workers') { renderFactoryTab(root, bl.data.tickets); return; }
-  renderStatsTab(root, { data: bl.data, cap: Number(setting(null, 'global_max_parallel', 8)) || 8, go, openPath,
+  renderStatsTab(root, { data: { ...bl.data, tickets: bl.data.every }, cap: Number(setting(null, 'global_max_parallel', 8)) || 8, go, openPath,
     openSession: id => ctx.openSession(id), rerender: () => { if (factoryTab() === 'stats' && !midEdit()) renderBacklog(); } });
 }
 
@@ -2659,7 +2754,7 @@ function renderFactoryTab(root, all) {
     const since = t.spawn?.at || t.started;
     const head = el('div', 'fx-slot-head');
     head.append(el('span', 'fx-dot'), el('span', 'num fx-proj', t.project), el('span', 'fx-model', (t.spawn?.model || '').replace(/^claude-/, '')));
-    const tk = el('div', 'fx-ticket'); tk.append(el('span', 'num fx-key', t.key.slice(t.project.length + 1)), el('span', 'fx-title', t.title));
+    const tk = el('div', 'fx-ticket'); tk.append(el('span', 'num fx-key', t.key.slice(t.project.length + 1)), el('span', 'fx-title', t.title), ...[clusterTag(t)].filter(Boolean));
     const foot = el('div', 'num fx-slot-foot');
     foot.append(el('span', null, since ? ctx.fmtRel(since) : ''), el('span', null, t.usage ? fmtTok(t.usage.tokens) : '–'), el('b', null, t.usage ? fmtCost(t.usage) : '–'));
     if (since) foot.firstChild.title = tr('Started {when}', { when: ctx.fmtDateTime(since) });
@@ -2709,7 +2804,7 @@ function renderTicketsTab(root, all, projects) {
   const live = new Set(projects.map(p => p.key));
   const base = all.filter(t => live.has(t.project));
   const q = f.q.trim().toLowerCase();
-  const textOk = t => !q || q.split(/\s+/).every(w => `${t.key} ${t.title} ${(t.labels || []).join(' ')} ${t.project}`.toLowerCase().includes(w));
+  const textOk = t => !q || q.split(/\s+/).every(w => `${t.key} ${t.title} ${kidHay(t)} ${(t.labels || []).join(' ')} ${t.project}`.toLowerCase().includes(w));
   const whoOk = t => !f.who || (f.who === 'human' ? t.assignee === 'human' : f.who === 'agents' ? t.assignee !== 'human' : f.who === 'you' ? needsYou(t) : true);
   // A project's status, for the project-status chips (archived projects are not on this tab).
   const pstatus = new Map(projects.map(p => [p.key, p.status === 'active' ? 'executing' : p.status]));
@@ -2837,7 +2932,17 @@ function drawDrawer(box, t) {
   const keyLink = linkTo(el('a', 'num bl-d-key', t.key), projPath(t.project));
   keyLink.title = tr('Go to project {key}', { key: pr?.name ? `${t.project} · ${pr.name}` : t.project });
   top.append(keyLink, statePill(t.state), closeBtn());
-  box.append(top, el('h3', 'bl-d-title', t.title), ticketActions(t));
+  box.append(top, el('h3', 'bl-d-title', t.title));
+  if (t.root) {   // a child: which cluster it is in, and the session that works it
+    const c = el('div', 'bl-d-root');
+    const a = linkTo(el('a', 'bl-d-root-link'), openPath(t.root));
+    a.append(stateIcon(t.root.state), el('span', 'num', t.root.key), el('span', 'bl-d-root-title', t.root.title), ...[clusterTag(t.root)].filter(Boolean));
+    c.append(el('span', 'bl-d-lbl', tr('Part of cluster')), a);
+    const rs = workerSession(bl.byKey?.get(t.root.key) || {});
+    if (rs) c.append(sessionLink(rs, tr('Its session')));
+    box.append(c);
+  }
+  box.append(ticketActions(t));
   if (ui.notesFor === t.key && t.state === 'in_review') box.append(approveNotesForm(t));
   if (t.meta?.tldr?.text) {
     const tb = el('section', 'bl-d-tldr');
@@ -2846,6 +2951,15 @@ function drawDrawer(box, t) {
   }
   const ho = handoffView(t);
   if (ho) box.append(ho);
+  if (t.kids?.length) {
+    const { done, total } = clusterCount(t.kids);
+    const sec = el('section', 'bl-d-kids');
+    const h = el('h4', 'bl-d-h', tr('Cluster')); h.append(' ', el('span', 'num', `${done}/${total}`)); h.title = tr('One session runs this ticket and its children, one or several PRs');
+    sec.append(h, progress(t.kids));
+    const list = el('div', 'bl-kids');
+    for (const k of t.kids) { list.append(kidRow(k)); const line = k.state === 'done' ? doneLine(k).replace(URL_RE, '').trim() : ''; if (line) list.append(el('div', 'bl-kid-res', line)); }
+    sec.append(list); box.append(sec);
+  }
 
   const more = el('details', 'bl-d-more');
   more.open = ui.detailsOpen === t.key;
@@ -2856,20 +2970,21 @@ function drawDrawer(box, t) {
   row(tr('Priority'), `${prio} (${t.priority})`);
   const pms = (bl.data?.milestones || []).filter(m => m.project === t.project && m.status !== 'canceled');
   const msOf = pms.find(m => m.key === t.milestone);
-  if (pms.length && !t.meta?.showcase_for) {
+  if (pms.length && !t.meta?.showcase_for && !t.root) {
     const s = el('select', 'bl-d-ms');
     for (const [v, txt] of [['', tr('None')], ...pms.map(m => [m.key, `${msName(m)} ${msTitle(m)}`])]) { const o = el('option', null, txt); o.value = v; if (v === (t.milestone || '')) o.selected = true; s.append(o); }
     s.addEventListener('change', () => act('ticket-milestone', t.key, s.value));
     row(tr('Milestone'), s);
   } else if (t.milestone) row(tr('Milestone'), msOf ? `${t.milestone} ${msOf.title}` : t.milestone);
-  if (t.state === 'todo' && bl.data) row(tr('Status'), isBlocked(bl.byKey.get(t.key) || t) ? tr('Blocked by open tickets') : t.assignee === 'human' ? tr('Ready, waiting on you') : tr('Ready to run'));
+  if (t.root) row(tr('Status'), tr('Runs in the session of {key}', { key: t.root.key }));
+  else if (t.state === 'todo' && bl.data) row(tr('Status'), isBlocked(bl.byKey.get(t.key) || t) ? tr('Blocked by open tickets') : t.assignee === 'human' ? tr('Ready, waiting on you') : tr('Ready to run'));
   row(tr('Assignee'), t.assignee === 'human' ? tr('human') : t.assignee || null);
   row(tr('Claimed by'), t.claimed_by || null);
   if (t.lease_until && t.state === 'in_progress') row(tr('Lease until'), ctx.fmtDateTime(t.lease_until));
   row(tr('Attempts'), t.attempts ? (t.max_attempts ? tr('{n} of {max}', { n: t.attempts, max: t.max_attempts }) : String(t.attempts)) : null);
   row(tr('Labels'), t.labels?.length ? t.labels.join(', ') : null);
   row(tr('Locks'), t.locks?.length ? t.locks.join(', ') : null);
-  const meta = { ...t.meta }; for (const k of ['sessions', 'brief', 'handoff', 'showcase_for', 'tldr']) delete meta[k];
+  const meta = { ...t.meta }; for (const k of ['sessions', 'brief', 'handoff', 'showcase_for', 'tldr', 'cluster', 'cluster_left', 'canceled_with']) delete meta[k];
   if (meta.review) { row(tr('Review'), meta.review); delete meta.review; }
   if (meta.size) { row(tr('Size'), meta.size); delete meta.size; }
   for (const [k, v] of Object.entries(meta)) row(k, typeof v === 'string' ? v : JSON.stringify(v));
@@ -2997,7 +3112,7 @@ export function initBacklog(c) {
   document.addEventListener('click', e => {
     const d = $('#bl-drawer');
     if (!d || d.hidden || !e.isTrusted) return;
-    if (e.target.closest('#bl-drawer, .bl-card, .bl-node, .bl-table tbody tr, .bl-chip, .bl-flight-row, .bl-compact-row, .bl-row-toggles, .dp-ticket, .toast, .modal, a[href^="/projects/"]')) return;
+    if (e.target.closest('#bl-drawer, .bl-card, .bl-node, .bl-table tbody tr, .bl-chip, .bl-cl, .bl-kid, .bl-flight-row, .bl-compact-row, .bl-row-toggles, .dp-ticket, .toast, .modal, a[href^="/projects/"]')) return;
     if (!document.body.contains(e.target)) return; // re-rendered under the click
     closeDrawer();
   });
@@ -3119,8 +3234,8 @@ function ticketActions(t) {
     wn.addEventListener('click', e => { e.preventDefault(); ui.notesFor = ui.notesFor === t.key ? null : t.key; renderBacklog(); if (ui.notesFor) setTimeout(() => $('#bl-approve-notes')?.focus(), 0); });
     box.append(wn);
   }
-  if (t.state === 'backlog') box.append(actBtn(tr('Move to todo'), 'ticket-move', t.key, 'todo', { primary: true }));
-  if (t.state === 'todo') box.append(actBtn(tr('Move to backlog'), 'ticket-move', t.key, 'backlog'));
+  if (t.state === 'backlog' && !t.root) box.append(actBtn(tr('Move to todo'), 'ticket-move', t.key, 'todo', { primary: true }));
+  if (t.state === 'todo' && !t.root) box.append(actBtn(tr('Move to backlog'), 'ticket-move', t.key, 'backlog'));
   if (!['done', 'canceled'].includes(t.state)) box.append(actBtn(tr('Cancel'), 'ticket-cancel', t.key, null, { confirm: true, title: tr('Cancel: dependents become unblocked') }));
   const sel = (label, action, options, cur) => {
     const wrap = el('label', 'bl-sel'); wrap.append(el('span', null, label));
@@ -3130,6 +3245,7 @@ function ticketActions(t) {
     wrap.append(s); return wrap;
   };
   box.append(sel(tr('Priority'), 'ticket-priority', PRIO.map((x, i) => [i, x]), t.priority));
+  if (t.root) return box;   // who runs it is set on the root
   box.append(workerPicker(t.key, 'ticket-worker', t.meta?.harness || '', t.meta?.model || '', true));
   box.append(sel(tr('Assignee'), 'ticket-assignee', [['', tr('Agents')], ['human', tr('Human')]], t.assignee === 'human' ? 'human' : ''));
   return box;
