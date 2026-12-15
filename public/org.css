@@ -87,6 +87,7 @@
 .org-q-rm { padding: 0 4px; border: 0; background: none; cursor: pointer; font: 400 12px var(--font-body); color: var(--color-accent-text); text-decoration: underline; }
 .org-err-line { color: var(--bl-failed); }
 .org-send-btns { display: flex; flex-direction: column; gap: var(--space-xs); }
+.org-send-btns .btn[hidden] { display: none; }
 
 
 
