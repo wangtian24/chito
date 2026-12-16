@@ -1,6 +1,16 @@
 ---
 name: backlog
-description: Master entry point for everything about the local backlog (SQLite at ~/.backlog/backlog.db, CLI `bl`, board in chito at /backlog) — projects with a planning/executing lifecycle, Linear-like tickets, a dependency DAG, a background daemon, and the shared source of truth that many Claude Code sessions and agents coordinate through on long-horizon work. Use for ANY backlog-related ask: /backlog with or without arguments, "add a ticket", "put this in the backlog / queue", "break X into tickets", "plan this project", "start / pause the project", "what's next", "status", "what's running", "what's stuck / waiting on me", "triage", "groom the backlog", "show the graph/board", "run/execute/drain the backlog", "stop the run", "pause the daemon", "retry/cancel/approve KEY", "change parallelism / review policy / model", "export the board", or questions about how the backlog works. Routes execution to backlog-run and per-ticket work to backlog-worker.
+description: >-
+  Master entry point for everything about the local backlog (SQLite at ~/.backlog/backlog.db, CLI
+  `bl`, board in chito at /backlog) — projects with a planning/executing lifecycle, Linear-like
+  tickets, a dependency DAG, a background daemon, and the shared source of truth that many Claude Code
+  sessions and agents coordinate through on long-horizon work. Use for ANY backlog-related ask:
+  /backlog with or without arguments, "add a ticket", "put this in the backlog / queue", "break X into
+  tickets", "plan this project", "start / pause the project", "what's next", "status", "what's
+  running", "what's stuck / waiting on me", "triage", "groom the backlog", "show the graph/board",
+  "run/execute/drain the backlog", "stop the run", "pause the daemon", "retry/cancel/approve KEY",
+  "change parallelism / review policy / model", "export the board", or questions about how the backlog
+  works. Routes execution to backlog-run and per-ticket work to backlog-worker.
 ---
 
 # /backlog: the master skill for anything backlog
