@@ -2342,7 +2342,7 @@ def cmd_status(a):
         runs = c.execute("SELECT * FROM runs WHERE project=? AND status='running'", (p["key"],)).fetchall()
         orphan = bool(c.execute(f"SELECT 1 FROM projects p WHERE key=? AND status='executing' AND executor='session' AND {orphan_sql(c)}",
                                 (p["key"],)).fetchone()) and not runs
-        hl = dormant.health(c, p)
+        hl = dormant.health(c, p, rd or None)   # none ready: health asks again, counting quota-paused work as ready
         res.append({"project": p["key"], "team": p["team"], "desk": bool(p["desk"]), "status": p["status"], "executor": p["executor"], "evergreen": bool(p["evergreen"]),
                     "owner": p["owner"], "orphaned": orphan, "counts": cnt, "ready": [r["key"] for r in rd],
                     "needs_human": human, "in_hand": hand, "runs": [dict(r) for r in runs], "health": hl})

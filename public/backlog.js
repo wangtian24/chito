@@ -292,8 +292,8 @@ export async function loadBacklog({ fresh = false } = {}) {
   if (!backlogLoading) backlogLoading = (async () => {
     const hp = fetch('/api/backlog/health', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);   // CHITO-49
     try {
-      const h = await hp; if (Array.isArray(h)) bl.health = new Map(h.map(x => [x.project, x]));
       const r = await fetch('/api/backlog', { cache: 'no-store', headers: backlogEtag && bl.data ? { 'if-none-match': backlogEtag } : {} });
+      const h = await hp; if (Array.isArray(h)) bl.health = new Map(h.map(x => [x.project, x]));
       if (r.status === 304 && bl.data) { bl.error = null; return; }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
@@ -1860,7 +1860,7 @@ function renderLanes(root) {
   projects = sortProjects(projects, all);
   if (pf) { projects = projects.filter(p => p.key === pf); all = all.filter(t => t.project === pf); }
   if (!finishedMode()) ctl.append(projSortControl());
-  if (!finishedMode()) ctl.append(lookChip(projects));
+  if (!finishedMode() && !pf) ctl.append(lookChip(projects));
   if (ui.look && !pf && !finishedMode()) projects = projects.filter(needsLook);
   const visible = projects.map(p => p.key);
   const allCollapsed = visible.length && visible.every(k => ui.collapsed.has(k));

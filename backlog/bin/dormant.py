@@ -11,7 +11,7 @@ One rule, used by `bl status`, `bl health` (chito's Projects tab reads it) and t
 
 When several apply the first in this order wins: stuck_failure, waiting_you, waiting_time, dormant. A project with
 anything running or ready (or quota-paused ready work) gets no label. Each result also lists the parked (backlog)
-chain ends with what they unblock, so the board can offer "Move KEY to todo" even when another label won.
+chain ends with what they unblock (the board offers "Move KEY to todo" for them on dormant projects).
 
 Imported by `bl`, which calls bind(globals()). Stdlib only.
 """
@@ -73,27 +73,34 @@ def end_kind(c, t):
 
 
 def _kind_in(c, e, key):
-    """end_kind, but a plain todo in another project that isn't executing won't move by itself: someone must resume it."""
+    """end_kind, but a todo or backlog ticket in another project that isn't executing won't move by itself (nor after a
+    Move to todo): someone must resume that project."""
     k = end_kind(c, e)
-    if k == "moving" and e["state"] == "todo" and e["project"] != key:
+    if k in ("moving", "parked") and e["state"] in ("todo", "backlog") and e["project"] != key:
         r = c.execute("SELECT status FROM projects WHERE key=?", (e["project"],)).fetchone()
         if r and r["status"] != "executing":
             return "you"
     return k
 
 
-def ends(c, t, seen=None):
-    """The chain ends below an open ticket: open tickets with no open blockers (itself when it has none)."""
-    seen = set() if seen is None else seen
-    if t["key"] in seen:
+def ends(c, t, memo=None, path=None):
+    """The chain ends below an open ticket: open tickets with no open blockers (itself when it has none).
+    memo (key -> ends) makes a whole project linear; path breaks cycles."""
+    memo = {} if memo is None else memo
+    path = set() if path is None else path
+    k = t["key"]
+    if k in memo:
+        return memo[k]
+    if k in path:
         return []
-    seen.add(t["key"])
-    bs = _open_blockers(c, t["key"])
-    if not bs:
-        return [t]
-    out = []
-    for b in bs:
-        out += ends(c, b, seen)
+    path.add(k)
+    bs = _open_blockers(c, k)
+    out, have = [], set()
+    for e in ([t] if not bs else [e for b in bs for e in ends(c, b, memo, path)]):
+        if e["key"] not in have:
+            have.add(e["key"]); out.append(e)
+    path.discard(k)
+    memo[k] = out
     return out
 
 
@@ -105,7 +112,7 @@ def _schedule_waits(c, key):
     return r["next_at"] if r and r["next_at"] else None
 
 
-def health(c, p):
+def health(c, p, ready_rows=None):
     """{project, label, title, why, parked: [{key,title,unblocks}], you, time, failed} or label None (nothing to flag)."""
     key = p["key"]
     res = {"project": key, "label": None, "title": None, "why": "", "parked": [], "you": [], "time": [], "failed": []}
@@ -117,11 +124,12 @@ def health(c, p):
         return dict(res, label="paused", title=LABELS["paused"], why=f"paused with {len(rows)} unfinished tickets")
     if p["status"] != "executing":
         return res
-    if any(t["state"] == "in_progress" for t in rows) or B.ready(c, key, include_paused=True):
+    if any(t["state"] == "in_progress" for t in rows) or (ready_rows if ready_rows is not None else B.ready(c, key, include_paused=True)):
         return res
     found = {}      # chain end key -> (kind, row, set of open tickets it holds up)
+    memo = {}
     for t in rows:
-        for e in ends(c, t):
+        for e in ends(c, t, memo):
             k = found.setdefault(e["key"], [_kind_in(c, e, key), e, set()])
             if t["key"] != e["key"]:
                 k[2].add(t["key"])
@@ -159,9 +167,9 @@ def _num(k):
         return (k, 0)
 
 
-def move_hint(x):
+def move_hint(x, most=5):
     u = x["unblocks"]
-    return f"move {x['key']} to todo" + (f" to unblock {', '.join(u)}" if u else "")
+    return f"move {x['key']} to todo" + (f" to unblock {', '.join(u[:most])}{f' (+{len(u) - most} more)' if len(u) > most else ''}" if u else "")
 
 
 def all_health(c, keys=None):

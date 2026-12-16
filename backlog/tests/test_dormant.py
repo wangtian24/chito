@@ -151,6 +151,27 @@ class DormantTest(unittest.TestCase):
         self.assertEqual(r["label"], "waiting_you")
         self.assertEqual(r["you"][0]["key"], "Q-1")
 
+    def test_backlog_blocker_in_a_paused_project_needs_you(self):
+        self.bl("project", "add", "Q", "Q", "--executor", "daemon")
+        self.bl("add", "Q", "idea", "--state", "backlog")
+        self.bl("project", "start", "Q")
+        self.bl("project", "pause", "Q")
+        self.add("after idea", "--after", "Q-1")
+        r = self.health()
+        self.assertEqual(r["label"], "waiting_you")      # a Move to todo alone wouldn't run it: Q must be resumed
+        self.assertEqual(r["parked"], [])
+
+    def test_long_chain_is_linear_and_the_hint_is_clipped(self):
+        root = self.add("root", "--state", "backlog")
+        prev = root
+        for i in range(40):
+            prev = self.add(f"step {i}", "--after", prev)
+        r = self.health()
+        self.assertEqual(r["label"], "dormant")
+        self.assertEqual(len(r["parked"]), 1)
+        self.assertEqual(len(r["parked"][0]["unblocks"]), 40)
+        self.assertIn("(+35 more)", r["why"])
+
 
 if __name__ == "__main__":
     unittest.main()
