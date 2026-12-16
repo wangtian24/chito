@@ -258,7 +258,7 @@ def rules(c, bot):
          ] if bot["role"] == "cos" else []) + ([
          f"- Wrap-ups: when a ticket in your team finishes (done or failed) or a project's wrap-up report is stored, a "
          "`[bot inbox #N from worker:KEY, FYI]` row lands in your inbox; so do team events (`from event`: a milestone "
-         "showcased, a ticket failed twice, a human ticket unblocked). They don't wake you one by one: they come with your "
+         "showcased, a ticket failed twice, a human ticket unblocked, a run past 2 hours). They don't wake you one by one: they come with your "
          "next wake, or as one team digest at most once an hour. "
          "No reply: triage it (a failure: read `bl show KEY`, then file a retry, a follow-up or a human ticket; a decision "
          f"it settles: the team memo {memo})."] if bot["role"] == "head" else []) + [

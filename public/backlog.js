@@ -73,6 +73,24 @@ const runHow = (t, since) => {
   if (t.spawn?.continued) return [tr('continued'), tr("Started {when} from the earlier attempt's notes and branch", { when }) + n];
   return ['', since ? tr('Started {when}', { when }) + n : ''];
 };
+// The current run (CHITO-47): when it began, how long it has been going, and whether that is past long_run_minutes
+// (default 2 h, 0 = off). Being long is only shown: the worker is left alone until its time limit.
+const runSince = t => t.run_since || t.spawn?.at || t.started;
+const runMins = t => Math.max(0, Math.floor((Date.now() - new Date(runSince(t))) / 6e4));
+const isLongRun = t => { const lim = Number(setting(t.project, 'long_run_minutes', 120)); return lim > 0 && !!t.claimed_by && !!runSince(t) && runMins(t) >= lim; };
+const fmtMins = m => (m < 60 ? tr('{n}m', { n: m }) : tr('{h}h {m}m', { h: Math.floor(m / 60), m: m % 60 }));
+function runTag(t, cls = '') {
+  const s = el('span', `num ${cls}`, runSince(t) ? fmtMins(runMins(t)) : '');
+  s.title = runHow(t, runSince(t))[1];
+  if (isLongRun(t)) {
+    s.classList.add('bl-long');
+    const last = workerSession(t)?.lastTime;
+    s.title = [tr('Long run: past {limit}. It keeps going; check that it is working, not hung', { limit: fmtMins(Number(setting(t.project, 'long_run_minutes', 120))) }),
+      last ? tr('Session last active {ago}', { ago: ctx.fmtRelAgo(last) }) : '', s.title].filter(Boolean).join('\n');
+    s.append(el('span', 'sr-only', ` ${tr('long run')}`));
+  }
+  return s;
+}
 const lastAdded = tks => maxOf(tks, t => [t.created]);
 function lastActivity(p, tks) {
   let m = p.updated || p.created || '';
@@ -921,15 +939,14 @@ function inFlight(tks) {
   for (const t of rows) {
     const r = linkTo(el('a', 'bl-flight-row'), openPath(t));
     const [ex, cls] = executorOf(t);
-    const since = t.spawn?.at || t.started;
+    const since = runSince(t);
     const sess = workerSession(t);
     const ttl = el('span', 'bl-flight-title', t.title);
     const cl = clusterChip(t); if (cl) ttl.append(' ', cl);
     if (t.touching) { ttl.append(el('span', 'bl-flight-touch', tr('touching: {what}', { what: t.touching }))); }
     r.append(stateIcon('in_progress'), el('span', 'num bl-flight-key', t.key), ttl,
       el('span', 'bl-flight-model', [t.spawn?.model, runHow(t, since)[0]].filter(Boolean).join(' · ')),
-      el('span', 'num bl-flight-since', since ? ctx.fmtRel(since) : ''));
-    r.lastChild.title = runHow(t, since)[1];
+      runTag(t, 'bl-flight-since'));
     r.title = `${ex}${t.claimed_by ? ` (${t.claimed_by})` : ''}`;
     if (sess) { const a = sessionLink(sess, tr('Session')); a.classList.add('bl-flight-sess'); r.append(a); }
     else r.append(el('span', 'bl-flight-sess none', tr('no session yet')));
@@ -1729,6 +1746,7 @@ function card(t, inPlace = false) {
     else if (t.assignee === 'human') meta.append(el('span', 'bad', tr('Needs you')));
     else meta.append(el('span', 'ok', tr('Ready')));
   }
+  if (t.state === 'in_progress' && runSince(t)) meta.append(runTag(t));
   if (t.state === 'in_progress' && t.attempts > 1) meta.append(el('span', null, tr('try {n}', { n: t.attempts })));
   if (t.state === 'failed') meta.append(el('span', 'bad', trp(t.attempts, '{n} attempt', '{n} attempts')));
   if (t.state === 'in_review') meta.append(el('span', 'wait', tr('Waiting for approval')));
@@ -1967,13 +1985,12 @@ function waitRow(t, p, kind) {
 function flightRow(t, p, inPlace = false) {
   const r = linkTo(el('a', `bl-compact-row${inPlace && queryTicket() === t.key ? ' sel' : ''}`), openPath(t));
   const [ex] = executorOf(t);
-  const since = t.spawn?.at || t.started;
+  const since = runSince(t);
   const how = runHow(t, since);
   const model = el('span', 'bl-compact-model', [t.spawn?.model || t.meta?.model, how[0]].filter(Boolean).join(' · '));
   model.title = how[0] ? how[1] : tr('Worker model');
   const exe = el('span', 'bl-compact-exec', ex); exe.title = t.claimed_by ? tr('Executor: {who}', { who: t.claimed_by }) : '';
-  const ago = el('span', 'num bl-compact-since', since ? ctx.fmtRel(since) : '');
-  ago.title = how[1];
+  const ago = runTag(t, 'bl-compact-since');
   const kk = el('span', 'num', t.key.slice(p.key.length + 1)); kk.title = t.key;
   r.append(stateIcon('in_progress'), kk, compactTitle(t), model, exe, ago);
   const ws = workerSession(t);
@@ -2031,8 +2048,8 @@ function projDescRaw(p) {
 // What happened last: the tickets running now (up to two), else the last one finished, else the report's TL;DR.
 function latestLines(p, tks) {
   const out = [];
-  const run = tks.filter(t => t.state === 'in_progress').sort((a, b) => ((b.spawn?.at || b.started || '') > (a.spawn?.at || a.started || '') ? 1 : -1));
-  for (const t of run.slice(0, 2)) out.push({ kind: 'run', t, text: t.title, at: t.spawn?.at || t.started });
+  const run = tks.filter(t => t.state === 'in_progress').sort((a, b) => ((runSince(b) || '') > (runSince(a) || '') ? 1 : -1));
+  for (const t of run.slice(0, 2)) out.push({ kind: 'run', t, text: t.title, at: runSince(t) });
   if (run.length > 2) out.push({ kind: 'more', text: tr('+{n} more running', { n: run.length - 2 }) });
   if (!run.length) {
     const d = tks.filter(t => t.state === 'done' && t.finished).sort((a, b) => (b.finished > a.finished ? 1 : -1))[0];
@@ -2081,7 +2098,7 @@ function projectCard(p, tks) {
       const r = el('div', `bl-pcard-line ${x.kind}`);
       const i = el('span', 'bl-pcard-ic'); i.innerHTML = LATEST_IC[x.kind]; r.append(i);
       const tx = el('span', 'bl-pcard-text', x.text); if (x.t) tx.title = `${x.t.key} ${x.t.title}`; r.append(tx);
-      if (x.at) { const w = el('span', 'num bl-pcard-when', ctx.fmtRel(x.at)); w.title = ctx.fmtDateTime(x.at); r.append(w); }
+      if (x.at) { const w = x.kind === 'run' ? runTag(x.t, 'bl-pcard-when') : el('span', 'num bl-pcard-when', ctx.fmtRel(x.at)); w.title ||= ctx.fmtDateTime(x.at); r.append(w); }
       box.append(r);
     }
     c.append(box);
@@ -2760,7 +2777,7 @@ function shippedChart(done) {
 function renderFactoryTab(root, all) {
   const d = bl.data;
   const cap = Number(setting(null, 'global_max_parallel', 8)) || 8;
-  const live = all.filter(t => t.state === 'in_progress').sort((a, b) => ((a.spawn?.at || a.started || '') < (b.spawn?.at || b.started || '') ? -1 : 1));
+  const live = all.filter(t => t.state === 'in_progress').sort((a, b) => ((runSince(a) || '') < (runSince(b) || '') ? -1 : 1));
   factorySample(live);
   const shipped = shippedTickets(all);
   setFloorHues(live, shipped);
@@ -2807,13 +2824,12 @@ function renderFactoryTab(root, all) {
     if (!t) { const e = el('div', 'fx-slot idle'); e.append(el('span', 'num fx-slot-n', String(i + 1)), hamster(false), el('span', 'fx-idle', tr('idle'))); floor.append(e); continue; }
     const b = linkTo(el('a', 'fx-slot'), openPath(t));
     b.style.setProperty('--fx-proj', `oklch(0.6 0.13 ${projHue(t.project)})`);
-    const since = t.spawn?.at || t.started;
+    const since = runSince(t);
     const head = el('div', 'fx-slot-head');
     head.append(el('span', 'fx-dot'), el('span', 'num fx-proj', t.project), el('span', 'fx-model', (t.spawn?.model || '').replace(/^claude-/, '')));
     const tk = el('div', 'fx-ticket'); tk.append(el('span', 'num fx-key', t.key.slice(t.project.length + 1)), el('span', 'fx-title', t.title), ...[clusterTag(t)].filter(Boolean));
     const foot = el('div', 'num fx-slot-foot');
-    foot.append(el('span', null, since ? ctx.fmtRel(since) : ''), el('span', null, t.usage ? fmtTok(t.usage.tokens) : '–'), el('b', null, t.usage ? fmtCost(t.usage) : '–'));
-    if (since) foot.firstChild.title = tr('Started {when}', { when: ctx.fmtDateTime(since) });
+    foot.append(runTag(t), el('span', null, t.usage ? fmtTok(t.usage.tokens) : '–'), el('b', null, t.usage ? fmtCost(t.usage) : '–'));
     b.title = `${t.key} ${t.title}${t.claimed_by ? `\n${t.claimed_by}` : ''}${t.touching ? `\n${tr('touching: {what}', { what: t.touching })}` : ''}`;
     const r = ticketRate(t.key);   // ~2.4 s per turn when quiet, down to 0.35 s at 200k tokens/min and up
     b.append(head, tk, foot, hamster(true, r ? Math.max(0.35, 2.4 - Math.log10(1 + r / 1000) * 0.9) : 1.6));

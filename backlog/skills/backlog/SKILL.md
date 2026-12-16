@@ -128,7 +128,7 @@ Act straight away on the obvious ones (approve a merged PR, reap a stale lease).
 - **Caps**: `global_max_parallel` (6), `daemon_max_parallel` (6), `max_parallel` (3 per project), `daemon_max_runs_per_day` (60).
 - **Daemon**: `bl daemon status | pause | resume | install | uninstall`. Settings: `orphan_policy` (`adopt`, `daemon` or `wait`), `adopt_after_minutes` (10), `orchestrate_min_ready` (1), `orchestrator_model` (opus).
 - **Usage limits**: `bl quota` (status), `bl quota clear`, `bl quota set MIN`; `quota_backoff_minutes` (30).
-- **Other settings**: `model` (opus), `max_attempts` 2, `lease_minutes` 30, `worker_timeout_minutes` 120 (`cluster_timeout_minutes` 480 for a cluster's root), `worktree` true, `on_stuck`, `notify_cmd` (a shell command using `$BL_MSG`), `worker_cmd`, `doc_hint`.
+- **Other settings**: `model` (opus), `max_attempts` 2, `lease_minutes` 30, `worker_timeout_minutes` 120 by default, **480 on this machine** (global, set by the owner 2026-12-16, MC-PRODUCT-46: long is fine, but be aware of it; `cluster_timeout_minutes` 480 for a cluster's root; an orchestrator session gets 3x, so 24 h), `long_run_minutes` 120 (a run past it is marked on the board and noted once, quietly, to the team's head bot; it is never stopped for it; 0 = off), `worktree` true, `on_stuck`, `notify_cmd` (a shell command using `$BL_MSG`), `worker_cmd`, `doc_hint`.
 
 ## 9. View
 `bl graph PROJ [--mermaid]`, `bl ls PROJ --all`, `bl show KEY`, `bl log PROJ`, `bl daemon status`. The board is chito `/backlog`. For a shareable snapshot, run `bl export PROJ` (markdown plus mermaid) and publish it wherever LOCAL.md says.

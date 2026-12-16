@@ -15,6 +15,7 @@ import bots  # noqa: E402  bots.py: bl bot / bot, bots + bot_sessions (CHITO-BOT
 import goalcheck  # noqa: E402  goalcheck.py: bl goal, the post-finish goal checker and its nudges (CHITO-18)
 import accounts  # noqa: E402  accounts.py: bl account, which Claude account (CLAUDE_CONFIG_DIR) runs what (CHITO-ACCOUNTS)
 import clusters  # noqa: E402  clusters.py: bl cluster, a root ticket with flat children run as one session (CHITO-42)
+import longruns  # noqa: E402  longruns.py: runs past long_run_minutes, one note to the team head (CHITO-47)
 import answers  # noqa: E402  answers.py: bl answer(s), the owner's answers to waiting tickets and parking (CHITO-43)
 import fresh_base  # noqa: E402  fresh_base.py: new worktrees start from freshly fetched origin/<default> (MC-OPS-227)
 
@@ -91,6 +92,7 @@ DEFAULTS = {
 DEFAULTS.update(goalcheck.DEFAULTS)
 DEFAULTS.update(accounts.DEFAULTS)
 DEFAULTS.update(clusters.DEFAULTS)
+DEFAULTS.update(longruns.DEFAULTS)
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -2877,9 +2879,10 @@ def cmd_daemon(a):
     c = connect()
     if a.action == "status":
         d = daemon_info(c)
-        rows = c.execute("SELECT key,title,claimed_by,started,meta FROM tickets WHERE state='in_progress' ORDER BY started").fetchall()
+        rows = c.execute("SELECT key,project,title,claimed_by,started,meta FROM tickets WHERE state='in_progress' ORDER BY started").fetchall()
+        runs = {r["key"]: longruns.info(c, r) or {} for r in rows}
         if a.json:
-            print(json.dumps({**d, "in_progress": [dict(r) for r in rows]}, indent=1)); return
+            print(json.dumps({**d, "in_progress": [{**dict(r), **runs[r["key"]]} for r in rows]}, indent=1)); return
         print(f"daemon {'running pid ' + str(d['pid']) if d['alive'] else 'NOT running'}"
               f"{'' if d['enabled'] else ' · PAUSED'} · heartbeat {d['heartbeat']} · {d['workers']} workers · "
               f"{d['runs_today']}/{setting(c, 'daemon_max_runs_per_day')} runs today · in flight {d['in_flight'] - len(d['express']) - len(d['scheduled'])}/{setting(c, 'global_max_parallel')}"
@@ -2887,7 +2890,9 @@ def cmd_daemon(a):
               f"{' + ' + str(len(d['scheduled'])) + ' scheduled' if d['scheduled'] else ''}")
         for r in rows:
             x = " EXPRESS" if r["key"] in d["express"] else " SCHEDULED" if r["key"] in d["scheduled"] else ""
-            print(f"  {r['key']:20} {r['claimed_by'] or '(by hand, no claim)':34} since {r['started']}{x}  {r['title'][:60]}")
+            i = runs[r["key"]]
+            ran = f"  running {longruns.span(i['run_minutes'])}{' LONG' if i['long'] else ''}" if i else ""
+            print(f"  {r['key']:20} {r['claimed_by'] or '(by hand, no claim)':34} since {r['started']}{ran}{x}  {r['title'][:60]}")
         if d["express_max"]:
             print(f"express slots: {len(d['express'])}/{d['express_max']} (bl go KEY --now; outside every cap)")
         if d["schedule_max"]:
@@ -3086,6 +3091,7 @@ def cmd_daemon(a):
                 if setting(c, "bot_rolls") and spawning(c) and not quota_until(c):
                     bots.daemon_tick(c, me, setting(c, "bot_roll_check_minutes"))
             beat_children(c, children)
+            longruns.daemon_tick(c, me)
             with tx(c):
                 for pk, (pr, ag, t0, lf) in orchs.items():
                     c.execute("UPDATE projects SET owner_heartbeat=? WHERE key=? AND owner=?", (now(), pk, ag))
@@ -3131,7 +3137,7 @@ def _mtime():
     m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
                                    Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve(),
                                    Path(bots.posts.__file__).resolve(), Path(bots.brief.__file__).resolve(),
-                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(answers.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
+                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(longruns.__file__).resolve(), Path(answers.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -4497,6 +4503,7 @@ bots.bind(globals())
 goalcheck.bind(globals())
 accounts.bind(globals())
 clusters.bind(globals())
+longruns.bind(globals())
 answers.bind(globals())
 
 if __name__ == "__main__":

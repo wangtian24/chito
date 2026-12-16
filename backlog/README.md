@@ -29,6 +29,7 @@ bot brief --check                         # when the CoS morning brief is due (a
 | `bin/inbox.py` | Bot inbox: `bot ask/reply/inbox/wake`, table `inbox`, wake (terminal hook or headless resume, one run per bot), 2-hop loop guard; daemon runs `bot wake --due`; wrap-ups (finished tickets, project reports) and team events (failed twice, human ticket unblocked, milestone showcased) as quiet FYI rows to the owning team's head, delivered as one digest turn at most every `bot_wake_minutes` (`bot_wakes` off switch) |
 | `bin/posts.py` | Bot posts: `bot post "…" [--thread TS]` (table `bot_posts`, `bot_posts_per_day` 4, ≤8 lines) queued for chito, which posts them to the teams Slack channel and records the ts (`bot outbox ID --ts`); `bot outbox [NAME] [--pending]` lists them |
 | `bin/brief.py` | The CoS morning brief: due after the 8 AM MC-PULSE run (8:30 without one; `brief_*` settings), the daemon puts one request in the CoS's inbox a day; `bot brief -` (CoS only) stores it in `briefs` (one per PT day; chito's Overview and Org page show it) and posts it once to the teams channel |
+| `bin/longruns.py` | Runs past `long_run_minutes` (120): one quiet FYI row per run to the owning team's head; the worker is left alone |
 | `bin/moves.py` | `bl move-project`: move a ticket to another project; `ticket_aliases` keep old keys working |
 | `skills/backlog` | `/backlog`: master triage for anything backlog |
 | `skills/backlog-run` | `/backlog-run`: execute a session project (inline, subagents, or orchestrator) |
