@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readPulse, tilesFor, numberNames, unownedKeys, teamsList, teamDetail, clearTeamsCache } from '../lib/teams.js';
+import { readPulse, readTeamTiles, tilesFor, numberNames, unownedKeys, teamsList, teamDetail, clearTeamsCache } from '../lib/teams.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BL = path.join(ROOT, 'backlog/bin/bl');
@@ -41,6 +41,23 @@ test('tilesFor: pulse entries in order, numbers the team names but the pulse lac
   // no pulse at all: every named number is n/a; no numbers and no pulse: no tiles
   assert.deepEqual(tilesFor(team, null).map(x => x.value), [null, null]);
   assert.deepEqual(tilesFor({ key: 'OPS', numbers: '' }, null), []);
+});
+
+test('a team\'s own tiles file wins over the pulse, per name and whatever the case', () => {
+  const dir = path.join(tmp, 'own'); fs.mkdirSync(dir, { recursive: true });
+  const put = (key, data) => fs.writeFileSync(path.join(dir, `${key}.json`), typeof data === 'string' ? data : JSON.stringify(data));
+  put('COST', { at: '2026-12-16T22:00:00Z', url: 'https://arti.example/s/cost', tiles: [{ name: 'Cost/PR', value: '$5.82', delta: '+19%', good: 'down' }] });
+  put('BAD', '{nope'); put('ODD', { tiles: 'x' }); put('NOAT', { tiles: [] }); put('JS', { at: '2026-12-16T22:00:00Z', url: 'javascript:alert(1)', tiles: [] });
+  const own = readTeamTiles('COST', dir);
+  assert.equal(own.at, '2026-12-16T22:00:00Z'); assert.equal(own.url, 'https://arti.example/s/cost');
+  for (const k of ['NONE', 'BAD', 'ODD', 'NOAT', '../own/COST']) assert.equal(readTeamTiles(k, dir), null);
+  assert.equal(readTeamTiles('JS', dir).url, null);
+  const pulse = { teams: { COST: [{ name: 'cost/pr', value: 'n/a', good: 'up' }, { name: 'Spend', value: 9 }] } };
+  assert.deepEqual(tilesFor({ key: 'COST', numbers: 'Cost/PR; Cost/Report' }, pulse, own), [
+    { name: 'Cost/PR', value: '$5.82', delta: '+19%', good: 'down' },
+    { name: 'Spend', value: 9, delta: null, good: 'up' },
+    { name: 'Cost/Report', value: null, delta: null, good: 'up' },
+  ]);
 });
 
 test('unownedKeys: only no-team projects in some team\'s repo, never archived, done or schedule projects', () => {
@@ -86,6 +103,14 @@ test('teamsList and teamDetail read bl team ... --json (scratch DB), tiles n/a w
   const withPulse = await teamsList(run, { pulseFile: pf });
   assert.deepEqual(withPulse.pulse, { at: '2026-12-05T16:00:00Z', url: 'https://arti.example/s/mapcouch-pulse' });
   assert.deepEqual(withPulse.teams[0].tiles.map(x => x.value), [42, null]);
+
+  const tilesDir = path.join(tmp, 'team-tiles'); fs.mkdirSync(tilesDir);
+  fs.writeFileSync(path.join(tilesDir, 'GROWTH.json'), JSON.stringify({ at: '2026-12-16T22:00:00Z', url: 'https://arti.example/s/own', tiles: [{ name: 'Return rate', value: '16%', delta: '-1%' }] }));
+  const withOwn = (await teamsList(run, { pulseFile: pf, tilesDir })).teams[0];
+  assert.deepEqual(withOwn.tiles.map(x => [x.name, x.value]), [['Return rate', '16%'], ['Sign-ups per week', 42]]);
+  assert.deepEqual(withOwn.source, { at: '2026-12-16T22:00:00Z', url: 'https://arti.example/s/own' });
+  assert.equal((await teamDetail(run, 'growth', { pulseFile: pf, tilesDir })).source.url, 'https://arti.example/s/own');
+  assert.equal(withPulse.teams[0].source, null);
 
   const d = await teamDetail(run, 'growth', { pulseFile: MISSING });
   assert.equal(d.key, 'GROWTH'); assert.equal(d.charter, 'Get people and keep them.');
