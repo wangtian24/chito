@@ -47,10 +47,10 @@ test('a team\'s own tiles file wins over the pulse, per name and whatever the ca
   const dir = path.join(tmp, 'own'); fs.mkdirSync(dir, { recursive: true });
   const put = (key, data) => fs.writeFileSync(path.join(dir, `${key}.json`), typeof data === 'string' ? data : JSON.stringify(data));
   put('COST', { at: '2026-12-16T22:00:00Z', url: 'https://arti.example/s/cost', tiles: [{ name: 'Cost/PR', value: '$5.82', delta: '+19%', good: 'down' }] });
-  put('BAD', '{nope'); put('ODD', { tiles: 'x' }); put('JS', { url: 'javascript:alert(1)', tiles: [] });
+  put('BAD', '{nope'); put('ODD', { tiles: 'x' }); put('NOAT', { tiles: [] }); put('JS', { at: '2026-12-16T22:00:00Z', url: 'javascript:alert(1)', tiles: [] });
   const own = readTeamTiles('COST', dir);
   assert.equal(own.at, '2026-12-16T22:00:00Z'); assert.equal(own.url, 'https://arti.example/s/cost');
-  for (const k of ['NONE', 'BAD', 'ODD', '../own/COST']) assert.equal(readTeamTiles(k, dir), null);
+  for (const k of ['NONE', 'BAD', 'ODD', 'NOAT', '../own/COST']) assert.equal(readTeamTiles(k, dir), null);
   assert.equal(readTeamTiles('JS', dir).url, null);
   const pulse = { teams: { COST: [{ name: 'cost/pr', value: 'n/a', good: 'up' }, { name: 'Spend', value: 9 }] } };
   assert.deepEqual(tilesFor({ key: 'COST', numbers: 'Cost/PR; Cost/Report' }, pulse, own), [
