@@ -318,6 +318,15 @@ function blRun(args, input, timeout = 20000) {
   });
 }
 
+// Project health (CHITO-49): `bl health --json` (dormant, waiting on you/time, stuck on failure, paused), cached 15 s;
+// a board action drops the cache so a "Move to todo" shows at once.
+let healthCache = { at: 0, p: null };
+function backlogHealth() {
+  if (healthCache.p && Date.now() - healthCache.at < 15000) return healthCache.p;
+  healthCache = { at: Date.now(), p: blRun(['health', '--json']).then(JSON.parse).catch(() => { healthCache.at = 0; return []; }) };
+  return healthCache.p;
+}
+
 async function daemonSettings() {
   const [status, config, accounts] = await Promise.all([
     blRun(['daemon', 'status', '--json']).then(JSON.parse).catch(e => ({ error: e.message })),
@@ -679,6 +688,7 @@ const server = http.createServer(async (req, res) => {
       try { await blRun(args); return send(res, 200, { ok: true, ...(await daemonSettings()) }); } catch (e) { return send(res, 400, { error: e.message }); }
     }
     if (p === '/api/stats' && req.method === 'GET') return send(res, 200, await statsSummary({ refresh: url.searchParams.get('refresh') === '1' }));
+    if (p === '/api/backlog/health' && req.method === 'GET') return send(res, 200, await backlogHealth());
     if (p === '/api/backlog' && req.method === 'GET') { const { body, etag, gz } = await backlogBody(); return sendTagged(req, res, body, etag, gz); }
     // Teams (lib/teams.js): the board's grouping and /teams read these; bl team ... --json underneath.
     if (p === '/api/teams' && req.method === 'GET') return send(res, 200, await teamsList(blRun));
@@ -724,7 +734,7 @@ const server = http.createServer(async (req, res) => {
       const args = blArgs(body);
       if (!args) return send(res, 400, { error: 'action not allowed' });
       return execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout: 20000 }, (err, stdout, stderr) =>
-        { clearTeamsCache(); invalidateBots(); return err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }); });
+        { clearTeamsCache(); invalidateBots(); healthCache.at = 0; return err ? send(res, 400, { error: (stderr || err.message).trim().replace(/^bl: /, '') }) : send(res, 200, { ok: true, out: stdout.trim() }); });
     }
     const am = p.match(/^\/api\/answers\/([A-Za-z0-9_.-]{1,80})\/retry$/);
     if (am) {

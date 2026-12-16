@@ -48,7 +48,7 @@ const savedExpanded = () => { const v = store.get('blLanesExpanded', []); return
 const expanded = savedExpanded();
 const savedCollapsed = () => ({ has: k => !expanded.has(k), add: k => expanded.delete(k), delete: k => expanded.add(k) });
 const ui = { page: 'lanes', closedBy: { project: savedClosed('project'), lanes: savedClosed('lanes') }, q: '', sort: savedSort(), milestone: null,
-  collapsed: savedCollapsed(),
+  collapsed: savedCollapsed(), look: store.get('blLook', false) === true,
   get closed() { return this.closedBy[this.page] || 'none'; } };
 // The "past N hours" window of the Open | Past N h | All toggle (remembered per browser, default 6).
 const RECENT_HOURS = [0, 1, 2, 3, 6, 12, 24];
@@ -290,8 +290,10 @@ let backlogLoading = null, backlogEtag = null;
 export async function loadBacklog({ fresh = false } = {}) {
   if (fresh && backlogLoading) await backlogLoading;
   if (!backlogLoading) backlogLoading = (async () => {
+    const hp = fetch('/api/backlog/health', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);   // CHITO-49
     try {
       const r = await fetch('/api/backlog', { cache: 'no-store', headers: backlogEtag && bl.data ? { 'if-none-match': backlogEtag } : {} });
+      const h = await hp; if (Array.isArray(h)) bl.health = new Map(h.map(x => [x.project, x]));
       if (r.status === 304 && bl.data) { bl.error = null; return; }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
@@ -1796,6 +1798,44 @@ function tabBar(cur, counts) {
   return bar;
 }
 
+// ---- project health (CHITO-49): bl health says why an executing project has nothing going on ----
+// Dormant (every unfinished chain ends in backlog) and Stuck on failure need a look; Waiting on you / on time say why
+// it waits. Paused shows in the status chip already, so it gets no badge.
+const HEALTH = { dormant: tr('Dormant'), stuck_failure: tr('Stuck on failure'), waiting_you: tr('Waiting on you'), waiting_time: tr('Waiting on time') };
+const LOOK = new Set(['dormant', 'stuck_failure']);
+const healthOf = p => bl.health?.get(p.key) || null;
+const needsLook = p => LOOK.has(healthOf(p)?.label);
+function healthBadge(p) {
+  const h = healthOf(p); if (!h || !HEALTH[h.label]) return null;
+  const b = el('span', `bl-health h-${h.label}`, HEALTH[h.label]); b.title = h.why || '';
+  return b;
+}
+// A dormant project's parked chain ends, each with what it unblocks and a one-click Move to todo.
+function healthMoves(p) {
+  const h = healthOf(p); if (h?.label !== 'dormant' || !h.parked?.length) return null;
+  const short = k => (k.startsWith(p.key + '-') ? '-' + k.slice(p.key.length + 1) : k);
+  const box = el('div', 'bl-health-moves');
+  for (const x of h.parked.slice(0, 6)) {
+    const r = el('div', 'bl-health-move');
+    const k = linkTo(el('a', 'num'), openPath({ key: x.key, project: x.project })); k.textContent = x.key; k.title = x.title;
+    const txt = el('span', 'bl-health-txt', x.unblocks.length ? tr('to todo to unblock {list}', { list: x.unblocks.map(short).join(', ') }) : tr('to todo'));
+    r.append(el('span', 'bl-health-verb', tr('Move')), k, txt, actBtn(tr('Move to todo'), 'ticket-move', x.key, 'todo', { title: x.title }));
+    box.append(r);
+  }
+  if (h.parked.length > 6) box.append(el('div', 'bl-health-more', tr('{n} more in backlog', { n: h.parked.length - 6 })));
+  return box;
+}
+// The "Needs a look" filter chip: dormant and stuck-on-failure projects only.
+function lookChip(projects) {
+  const n = projects.filter(needsLook).length;
+  const b = el('button', `chip bl-look-chip${ui.look ? ' on' : ''}`, tr('Needs a look')); b.type = 'button';
+  b.append(el('span', 'num', String(n)));
+  b.title = tr('Show only projects that are dormant or stuck on a failure');
+  b.setAttribute('aria-pressed', String(!!ui.look));
+  b.addEventListener('click', () => { ui.look = !ui.look; store.set('blLook', ui.look); renderBacklog(); });
+  return b;
+}
+
 function renderLanes(root) {
   const d = bl.data;
   // A schedule's run project lives on the Schedules tab, not among the projects.
@@ -1820,6 +1860,8 @@ function renderLanes(root) {
   projects = sortProjects(projects, all);
   if (pf) { projects = projects.filter(p => p.key === pf); all = all.filter(t => t.project === pf); }
   if (!finishedMode()) ctl.append(projSortControl());
+  if (!finishedMode() && !pf) ctl.append(lookChip(projects));
+  if (ui.look && !pf && !finishedMode()) projects = projects.filter(needsLook);
   const visible = projects.map(p => p.key);
   const allCollapsed = visible.length && visible.every(k => ui.collapsed.has(k));
   const tog = el('button', 'btn bl-collapse-all', allCollapsed ? tr('Expand all') : tr('Collapse all'));
@@ -1845,7 +1887,7 @@ function renderLanes(root) {
     hdr.append(h);
   }
   if (!(visible.length && visible.every(k => ui.collapsed.has(k)))) grid.append(hdr); else grid.classList.add('all-collapsed');
-  if (!projects.length) grid.append(el('div', 'prs-empty', tr('No projects yet. Create one with bl project add.')));
+  if (!projects.length) grid.append(el('div', 'prs-empty', ui.look ? tr('No project needs a look: none is dormant or stuck on a failure.') : tr('No projects yet. Create one with bl project add.')));
   // Grouped by team when there are teams (public/teams.js): a group's header goes in before its first lane shown.
   const groups = pf ? null : teamGroups(projects);
   let pendingHead = null;
@@ -1871,7 +1913,9 @@ function renderLanes(root) {
     const nameRow = el('div', 'bl-lane-namerow'); nameRow.append(chev, name);
     if (collapsed) { put(compactLane(p, tks, shown, nameRow, true)); continue; }
     const badges = el('div', 'bl-lane-badges'); badges.append(...laneBadges(p));
+    const hb = healthBadge(p); if (hb) badges.append(hb);
     side.append(nameRow, badges, progress(tks));
+    const hm = healthMoves(p); if (hm) side.append(hm);
     const nm = nextMilestone(p);
     if (nm) {
       const mt = msTickets(nm);
@@ -1923,6 +1967,7 @@ function compactLane(p, tks, shown, nameRow, inPlace = false) {
   const counts = el('div', 'bl-compact-counts');
   for (const st of LANE_COLS) { const n = shown.filter(t => t.state === st).length; if (n) { const x = statePill(st); x.append(el('span', 'num', String(n))); counts.append(x); } }
   const you = tks.filter(needsYou).length; if (you) counts.append(el('span', 'bl-compact-you', trp(you, '{n} needs you', '{n} need you')));
+  const hb = healthBadge(p); if (hb) counts.append(hb);
   head.append(counts, progress(tks));
   row.append(head);
   const run = shown.filter(t => t.state === 'in_progress').sort((a, b) => (a.started || '') < (b.started || '') ? -1 : 1);
@@ -1935,6 +1980,7 @@ function compactLane(p, tks, shown, nameRow, inPlace = false) {
     lane.append(row);
     return lane;
   }
+  const hm = healthMoves(p); if (hm) row.append(hm);
   const q = ui.q.trim() ? tks.filter(matches) : tks;
   const byTime = (a, b) => ((b.changed || b.updated || '') > (a.changed || a.updated || '') ? 1 : -1);
   const groups = [
