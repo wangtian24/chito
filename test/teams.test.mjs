@@ -97,6 +97,10 @@ test('teamsList and teamDetail read bl team ... --json (scratch DB), tiles n/a w
   assert.equal(g.waiting, 1);
   assert.deepEqual(g.tiles, [{ name: 'Sign-ups per week', value: null, delta: null, good: 'up' }, { name: 'Return rate', value: null, delta: null, good: 'up' }]);
   assert.deepEqual(list.unowned, ['MC-LOOSE']);   // CHITO is in no team's repo, so it doesn't warn
+  assert.deepEqual(list.order, []);   // no saved team-section order yet
+  await run(['config', 'global', 'board_team_order', '["OPS","GROWTH"]']);   // what POST /api/teams/order writes
+  clearTeamsCache();
+  assert.deepEqual((await teamsList(run, { pulseFile: MISSING })).order, ['OPS', 'GROWTH']);
 
   const pf = pulseAt('latest-teams.json', { at: '2026-12-05T16:00:00Z', pulse_url: 'https://arti.example/s/mapcouch-pulse', teams: { GROWTH: [{ name: 'Sign-ups per week', value: 42, delta: 7, good: 'up' }] } });
   clearTeamsCache();
@@ -124,5 +128,5 @@ test('teamsList and teamDetail read bl team ... --json (scratch DB), tiles n/a w
 test('teamsList with no teams: empty, and no project counts as unowned', async () => {
   clearTeamsCache();
   const fake = async args => (args[1] === 'ls' && args[0] === 'team' ? JSON.stringify({ teams: [], unowned: ['A', 'B'] }) : '[]');
-  assert.deepEqual(await teamsList(fake, { pulseFile: MISSING }), { teams: [], unowned: [], pulse: null });
+  assert.deepEqual(await teamsList(fake, { pulseFile: MISSING }), { teams: [], unowned: [], pulse: null, order: [] });
 });

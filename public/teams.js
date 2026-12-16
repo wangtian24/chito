@@ -5,6 +5,7 @@
 import { t as tr, tp as trp } from '/i18n.js';
 import { parseOrgPath, renderOrg, headSection, headOf, refreshBots } from '/org.js';
 import { teamLook, iconEl } from '/team-icons.js';
+import { orderKeys, moveToTop } from '/team-order.js';
 
 let K = null;   // the board's helpers (see setTeamsKit in backlog.js)
 export function setTeamsKit(kit) { K = kit; }
@@ -107,7 +108,11 @@ export function teamGroups(projects) {
   if (!d || !d.teams?.length) return null;
   const known = new Map(d.teams.map(t => [t.key, t]));
   const unowned = new Set(d.unowned || []);
-  const out = d.teams.map(t => ({ kind: 'team', team: t, projects: projects.filter(p => p.team === t.key).sort(deskFirst) }));
+  const out = d.teams.map(t => ({ kind: 'team', team: t, projects: projects.filter(p => p.team === t.key).sort(deskFirst) }))
+    .filter(g => g.projects.length);
+  const rank = new Map(orderKeys(out.map(g => g.team.key), d.order).map((k, i) => [k, i]));   // the saved order (Move to top)
+  out.sort((a, b) => rank.get(a.team.key) - rank.get(b.team.key));
+  if (out[0]) out[0].top = true;
   out.push({ kind: 'other', projects: projects.filter(p => !known.has(p.team) && !unowned.has(p.key)) });
   out.push({ kind: 'unowned', projects: projects.filter(p => !known.has(p.team) && unowned.has(p.key)) });
   return out.filter(g => g.projects.length);
@@ -125,12 +130,40 @@ export function groupHead(g) {
     h.append(name, tiles(t.tiles, true));
     const w = el('span', `tm-wait${n ? ' on' : ''}`, n ? trp(n, '{n} waiting on you', '{n} waiting on you') : tr('nothing waiting on you'));
     h.append(w, K.linkTo(el('a', 'tm-ghead-link', tr('Team page →')), teamPath(t.key)));
+    h.dataset.team = t.key;
+    if (!g.top) h.append(topBtn(t.key));
+    if (moved.key === t.key && Date.now() - moved.at < 1600) h.classList.add('tm-moved');
   } else if (g.kind === 'unowned') {
     h.append(el('span', 'tm-ghead-name', tr('Unowned')));
     const why = el('span', 'tm-ghead-why', tr("In a team's repo but no team: bl project set KEY team=TEAM"));
     h.append(why);
   } else h.append(el('span', 'tm-ghead-name muted', tr('No team')));
   return h;
+}
+
+// Move to top (CHITO-50): this team's section goes first, the others keep their order. Saved in bl's global settings
+// (board_team_order), applied here at once; the page stays where it is and the moved header flashes.
+const moved = { key: null, at: 0 };
+const TOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14M12 20V9M7 14l5-5 5 5"/></svg>';
+function topBtn(key) {
+  const b = el('button', 'tm-ghead-top');
+  b.type = 'button'; b.title = tr('Move to top'); b.setAttribute('aria-label', tr('Move to top'));
+  b.innerHTML = TOP_ICON;
+  b.addEventListener('click', async e => {
+    e.preventDefault(); e.stopPropagation();
+    const d = tm.list; if (!d) return;
+    const order = moveToTop(d.teams.map(t => t.key), d.order, key);
+    const prev = d.order;
+    d.order = order; moved.key = key; moved.at = Date.now();
+    K.rerender();   // the board re-renders in place, so the page stays where it is
+    setTimeout(() => { if (moved.key === key) document.querySelector(`.tm-ghead[data-team="${CSS.escape(key)}"]`)?.classList.remove('tm-moved'); }, 1600);
+    try {
+      const r = await fetch('/api/teams/order', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chito': '1' }, body: JSON.stringify({ order }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+      tm.listText = '';   // the next /api/teams answer replaces the optimistic order
+    } catch (err) { d.order = prev; K.rerender(); K.ctx?.toast?.(tr('Could not save the order: {error}', { error: err.message })); }
+  });
+  return b;
 }
 
 // ---- /org (public/org.js) and /teams/KEY; /teams alone is the Org page ----
