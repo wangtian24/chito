@@ -89,6 +89,11 @@ function statusCard() {
       a.append(el('b', null, w.key), el('span', null, w.title));
       const lane = (d.scheduled || []).includes(w.key) ? t('SCHEDULED') : (d.express || []).includes(w.key) ? t('EXPRESS') : null;
       if (lane) a.append(el('em', 'dm-lane', lane));
+      if (w.run_minutes != null) {
+        const r = el('span', `num dm-run${w.long ? ' bl-long' : ''}`, w.run_minutes < 60 ? t('{n}m', { n: w.run_minutes }) : t('{h}h {m}m', { h: Math.floor(w.run_minutes / 60), m: w.run_minutes % 60 }));
+        if (w.long) r.append(el('span', 'sr-only', ` ${t('long run')}`));
+        a.append(r);
+      }
       list.append(a);
     }
     card.append(list);
@@ -126,7 +131,8 @@ function render() {
       row(t('Model'), t('Default for tickets; a project or ticket can pick its own'), seg('model', { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' })),
       row(t('Review'), t('Self: the worker merges. PR: leaves a PR. Ask: hands it to you'), seg('review', { self: t('Self'), pr: t('PR'), ask: t('Ask') })),
       row(t('Attempts'), t('Tries per ticket before it is marked failed'), seg('max_attempts')),
-      row(t('Time limit'), t('A worker running longer is stopped'), seg('worker_timeout_minutes', { 60: t('1 h'), 120: t('2 h'), 240: t('4 h') }))),
+      row(t('Time limit'), t('A worker running longer is stopped'), seg('worker_timeout_minutes', { 60: t('1 h'), 120: t('2 h'), 240: t('4 h'), 480: t('8 h') })),
+      row(t('Long run'), t('A run past this is marked on the board and noted once to its team bot; it keeps going'), seg('long_run_minutes', { 60: t('1 h'), 120: t('2 h'), 240: t('4 h'), 0: t('Off') }))),
     group(t('Housekeeping'),
       row(t('Stalled projects'), t('Session projects whose owner went away: adopt with a session, run as a queue, or wait for you'), seg('orphan_policy', { adopt: t('Adopt'), daemon: t('Queue'), wait: t('Wait') })),
       row(t('Briefings'), t('Prepare a briefing for each ticket waiting on you'), seg('brief_humans', onOff)),

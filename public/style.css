@@ -1012,6 +1012,9 @@ a.bl-d-key:hover { color: var(--color-ink); text-decoration: underline; text-dec
 .bl-flight-model { font: 400 12px var(--font-mono); color: var(--color-muted); }
 .bl-flight-since { font-size: 12px; color: var(--color-muted); text-align: right; }
 .bl-flight-sess { margin-left: 0 !important; justify-self: end; }
+/* A run past long_run_minutes (CHITO-47): its run time as an amber tag, the same everywhere a running ticket is listed. */
+.num.bl-long, .bl-compact-row .num.bl-long { padding: 1px 6px; border-radius: var(--radius-ctl); background: var(--bl-amber-wash); color: var(--bl-amber); font-weight: 600; white-space: nowrap; }
+.dm-work .wo-chip .dm-run { margin-left: auto; flex-shrink: 0; font-size: 11.5px; } .dm-work .dm-lane + .dm-run { margin-left: 8px; }
 .bl-flight-sess span { font: 500 12px var(--font-display) !important; }
 .bl-flight-sess.none { font: var(--meta-style) 400 12px var(--font-body); color: var(--color-muted); }
 .bl-exec { display: inline-block; padding: 1px 7px; border-radius: 999px; font: 600 11px/1.5 var(--font-display); background: var(--color-well); color: var(--color-ink-2); white-space: nowrap; }
@@ -1858,7 +1861,7 @@ body.fx-full .fx-chart { height: 220px; }
 
 /* Collapsed lanes: the same fixed columns in every project, so keys, models, workers, times and sessions line up
    down the whole board (each lane is its own grid, so max-content columns used to differ per project). */
-.bl-compact-run { grid-template-columns: 18px 2.8rem minmax(0, 1fr) 8rem 6.5rem 2.8rem 15rem; }
+.bl-compact-run { grid-template-columns: 18px 2.8rem minmax(0, 1fr) 8rem 6.5rem 4.6rem 15rem; }
 .bl-compact-run > .bl-compact-row > * { min-width: 0; }
 .bl-compact-row .bl-compact-model, .bl-compact-row .bl-compact-why, .bl-compact-row .bl-compact-exec { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bl-compact-row .bl-compact-since { text-align: right; white-space: nowrap; min-width: 3.5em; }
