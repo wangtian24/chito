@@ -114,3 +114,9 @@ details.tm-charter .md { margin-top: var(--space-sm); }
 .tm-g-team .tm-ghead-name { align-items: center; gap: var(--space-sm); font-size: 21px; letter-spacing: -0.02em; color: color-mix(in oklch, var(--tm-c) 72%, var(--color-ink)); }
 .tm-g-team .tm-ghead-key { align-self: center; padding-top: 3px; }
 .tm-h1 { display: flex; align-items: center; gap: var(--space-sm); }
+/* Move to top (CHITO-50): a small icon button at the end of a team header; the moved header flashes once. */
+.tm-ghead-top { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--color-muted); cursor: pointer; }
+.tm-ghead-top svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tm-ghead-top:hover, .tm-ghead-top:focus-visible { color: var(--color-ink); border-color: var(--color-rule, rgba(0,0,0,.15)); background: var(--color-sheet); }
+.tm-ghead.tm-moved { animation: tm-moved 1.6s ease-out; border-radius: 8px; }
+@keyframes tm-moved { 0%, 30% { background: color-mix(in srgb, var(--color-accent) 22%, transparent); } 100% { background: transparent; } }

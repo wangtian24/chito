@@ -1251,6 +1251,8 @@ export default {
   "from pulse {time} ↗": "来自脉搏 {time} ↗",
   "from its report {time} ↗": "来自该团队的报告 {time} ↗",
   "Team page →": "团队页 →",
+  "Move to top": "移到最上面",
+  "Could not save the order: {error}": "没能保存顺序：{error}",
   "Unowned": "无归属",
   "In a team's repo but no team: bl project set KEY team=TEAM": "在某个团队的仓库里但没有团队：bl project set KEY team=TEAM",
   "No team": "无团队",

@@ -21,7 +21,7 @@ import { setStaging } from './lib/staging.js';
 import { DAEMON_SETTINGS, daemonSettingArgs } from './lib/daemon-settings.js';
 import { withAccount, applyAccount, resumeFlags, refreshAccount, accountReady, pickAnyAccount, noteLimited } from './lib/accounts.js';
 import { createAnswers, whereText } from './lib/answers.js';
-import { teamsList, teamDetail, clearTeamsCache } from './lib/teams.js';
+import { teamsList, teamDetail, clearTeamsCache, TEAM_KEY_RE } from './lib/teams.js';
 import { handleBots, sendToBot, openBot, invalidateBots, warmBots, botQueueDeps } from './lib/bots.js';
 import { createChatQueue } from './lib/chat-queue.js';
 import { workOrdersStatus, saveSettings as saveWorkOrders, checkNow as checkWorkOrders, startWorkOrders, flushTeamsPosts } from './lib/work-orders.js';
@@ -154,6 +154,7 @@ const STATIC = {
   '/org.css': ['public/org.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],
+  '/team-order.js': ['public/team-order.js', 'text/javascript'],
   '/stats.js': ['public/stats.js', 'text/javascript'],
   '/stats-model.js': ['public/stats-model.js', 'text/javascript'],
   '/stats-insights.js': ['public/stats-insights.js', 'text/javascript'],
@@ -681,6 +682,15 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/backlog' && req.method === 'GET') { const { body, etag, gz } = await backlogBody(); return sendTagged(req, res, body, etag, gz); }
     // Teams (lib/teams.js): the board's grouping and /teams read these; bl team ... --json underneath.
     if (p === '/api/teams' && req.method === 'GET') return send(res, 200, await teamsList(blRun));
+    // The Projects tab's team-section order (CHITO-50, public/team-order.js): a list of team keys in bl's global settings.
+    if (p === '/api/teams/order') {
+      if (req.method !== 'POST' || req.headers['x-chito'] !== '1') return send(res, 405, { error: 'POST with x-chito header required' });
+      let body; try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad body' }); }
+      const order = body?.order;
+      if (!Array.isArray(order) || order.length > 200 || !order.every(k => typeof k === 'string' && TEAM_KEY_RE.test(k))) return send(res, 400, { error: 'order must be a list of team keys' });
+      try { await blRun(['config', 'global', 'board_team_order', JSON.stringify([...new Set(order)])]); clearTeamsCache(); return send(res, 200, { ok: true }); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
     const tm = p.match(/^\/api\/teams\/([A-Za-z0-9_-]{1,31})$/);
     if (tm && req.method === 'GET') { const t = await teamDetail(blRun, tm[1]); return t ? send(res, 200, t) : send(res, 404, { error: 'no such team' }); }
     // Bots (lib/bots.js): the Org page, a bot's chat pane, send and open in terminal.
