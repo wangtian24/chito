@@ -1,6 +1,12 @@
 ---
 name: backlog-run
-description: Execute an orchestrated (SO) backlog project's tickets in dependency (topological) order until every ticket is done — inline in this session, via subagents, or via the `bl run` orchestrator that spawns parallel `claude -p` workers. Use when the user types /backlog-run, says "run the backlog", "execute PROJ", "work through the tickets", "drain the backlog", "keep going until it's all done", "resume the orphaned project", or "stop the run". (Daemon-executed projects need no run: the background daemon drains them.)
+description: >-
+  Execute an orchestrated (SO) backlog project's tickets in dependency (topological) order until every
+  ticket is done — inline in this session, via subagents, or via the `bl run` orchestrator that spawns
+  parallel `claude -p` workers. Use when the user types /backlog-run, says "run the backlog", "execute
+  PROJ", "work through the tickets", "drain the backlog", "keep going until it's all done", "resume
+  the orphaned project", or "stop the run". (Daemon-executed projects need no run: the background
+  daemon drains them.)
 ---
 
 # /backlog-run: work through a session project's DAG
