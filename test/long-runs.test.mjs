@@ -80,4 +80,9 @@ test('the threshold is a setting; 0 turns the mark off', { skip }, async () => {
   await page.waitForSelector('.bl-long');
   assert.equal(await page.locator('.bl-flight .bl-long').count(), 2);
   bl('config', 'global', 'long_run_minutes', '120');
+  bl('project', 'set', 'DEMO', `repo=${dir}`);
+  bl('config', `repo:${dir}`, 'long_run_minutes', '240');   // a repo's setting beats the global one, as in bl
+  await page.reload();
+  await page.waitForSelector('.bl-flight-since');
+  assert.equal(await page.locator('.bl-long').count(), 0);
 });

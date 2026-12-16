@@ -316,7 +316,8 @@ function updateCount() {
 function setting(project, key, def) {
   const s = bl.data.settings;
   const pick = scope => s.find(x => x.scope === scope && x.key === key);
-  return (pick(`project:${project}`) || pick('global'))?.value ?? def;
+  const repo = project && bl.data.projects.find(p => p.key === project)?.repo;   // as bl resolves it: project, repo, global
+  return (pick(`project:${project}`) || (repo && pick(`repo:${repo}`)) || pick('global'))?.value ?? def;
 }
 
 const liveRun = project => (bl.data.runs || []).find(r => r.project === project && r.status === 'running' && r.alive);
