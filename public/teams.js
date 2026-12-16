@@ -79,10 +79,13 @@ export function tiles(list, small = false) {
   for (const x of list || []) w.append(tile(x, small));
   return w;
 }
-function pulseLink(pulse) {
+// Where the numbers come from: the team's own report (source) when it has one, else the pulse.
+function pulseLink(pulse, source) {
+  const own = !!source?.at;
+  if (own) pulse = source;
   if (!pulse?.at) return el('span', 'tm-pulse none', tr('no pulse numbers yet'));
   const when = K.ctx.fmtRel(pulse.at);
-  const a = el(pulse.url ? 'a' : 'span', 'tm-pulse', tr('from pulse {time} ↗', { time: when }));
+  const a = el(pulse.url ? 'a' : 'span', 'tm-pulse', own ? tr('from its report {time} ↗', { time: when }) : tr('from pulse {time} ↗', { time: when }));
   if (pulse.url) { a.href = pulse.url; a.target = '_blank'; a.rel = 'noopener'; }
   a.title = K.ctx.fmtDateTime(pulse.at);
   return a;
@@ -179,7 +182,7 @@ function renderTeam(root, key) {
     } else root.append(el('p', 'tm-charter', charter));
   }
   const tl = el('div', 'tm-tilebar');
-  tl.append(tiles(det?.tiles || t.tiles), pulseLink(det?.pulse ?? list?.pulse));
+  tl.append(tiles(det?.tiles || t.tiles), pulseLink(det?.pulse ?? list?.pulse, det?.source ?? t.source));
   root.append(tl);
 
   // 2. waiting on you: unblocked human tickets across the team, with the board's Answer / Open buttons and the TL;DR

@@ -1249,6 +1249,7 @@ export default {
   "Change vs 7 days ago": "与 7 天前相比",
   "no pulse numbers yet": "暂无脉搏数据",
   "from pulse {time} ↗": "来自脉搏 {time} ↗",
+  "from its report {time} ↗": "来自该团队的报告 {time} ↗",
   "Team page →": "团队页 →",
   "Unowned": "无归属",
   "In a team's repo but no team: bl project set KEY team=TEAM": "在某个团队的仓库里但没有团队：bl project set KEY team=TEAM",
