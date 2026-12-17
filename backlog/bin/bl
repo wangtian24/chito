@@ -1160,8 +1160,11 @@ def cmd_add(a):
         state = a.state
         if a.parent and state == "todo" and ticket(c, a.parent)["state"] == "backlog":
             state = "backlog"   # a child is scheduled with its cluster
+        assignee = a.assignee
+        if not assignee and not a.parent and "human" in [l.strip().lower() for l in (a.labels or "").split(",")]:
+            assignee = "human"   # a human-labeled ticket is the human's: the daemon must never claim it (MC-OPS-346)
         key = new_ticket(c, proj, a.title, body, state=state, priority=a.priority, estimate=a.estimate, labels=a.labels,
-                         assignee=a.assignee, doc=a.doc, lock=a.lock, max_attempts=a.max_attempts, meta=meta)
+                         assignee=assignee, doc=a.doc, lock=a.lock, max_attempts=a.max_attempts, meta=meta)
         if a.milestone:
             assign_milestone(c, key, a.milestone)   # before the grouping, which checks it against the cluster's
         if a.parent:
@@ -1533,6 +1536,9 @@ def cmd_set(a):
                 t = ticket(c, t["key"]); meta = json.loads(t["meta"])
             elif k in ("labels", "locks"):
                 c.execute(f"UPDATE tickets SET {k}=? WHERE key=?", (json.dumps([x for x in v.split(",") if x]), t["key"]))
+                if (k == "labels" and "human" in [x.strip().lower() for x in v.split(",")] and not ticket(c, t["key"])["assignee"]
+                        and not t["parent"] and not clusters.children(c, t["key"])):   # clusters: no assignee on a child or a root with kids
+                    c.execute("UPDATE tickets SET assignee='human' WHERE key=?", (t["key"],))   # MC-OPS-346
             elif k in allowed:
                 c.execute(f"UPDATE tickets SET {k}=? WHERE key=?", (v if v != "" else None, t["key"]))
             elif k == "milestone":
