@@ -1,6 +1,7 @@
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
 import { makeChords } from '/keys.js';
+import { artiFull } from '/arti-url.js';
 import { t, tp, lang, LOCALE, setLang, applyStatic } from '/i18n.js';
 import { initDeploy, renderDeploy, startDeployPolling, stopDeployPolling } from '/deploy.js';
 import { initSchedules, renderSchedules, startSchedulesPolling, stopSchedulesPolling, isSchedulesPath, resetSchedules, closeScheduleReport, hideScheduleReport } from '/schedules.js';
@@ -1737,8 +1738,16 @@ $('#b-link').addEventListener('click', () => copy(`${location.origin}/s/${state.
 document.addEventListener('click', e => {
   if (state.infoOpen && !e.target.closest('#info') && !e.target.closest('#b-info')) toggleInfo(false);
 });
+// Arti doc links open the full view (?v=full, CHITO-51), wherever they were rendered (ticket bodies, results, docs):
+// fixed as soon as the pointer or focus reaches the link, so the status bar, copy-link and middle-click get it too.
+const artiFullHref = e => {
+  const a = e.target.closest?.('a[href]');
+  if (a && /arti\./.test(a.hostname)) { const h = artiFull(a.href); if (h !== a.href) a.href = h; }
+};
+for (const ev of ['mouseover', 'focusin', 'mousedown', 'contextmenu']) document.addEventListener(ev, artiFullHref, true);
 // Any link off chito (arti, GitHub, …) opens in a new tab, wherever it was rendered.
 document.addEventListener('click', e => {
+  artiFullHref(e);
   const a = e.target.closest?.('a[href]');
   if (a && /^https?:$/.test(a.protocol) && a.origin !== location.origin && !a.target) { a.target = '_blank'; a.rel = 'noopener'; }
 }, true);

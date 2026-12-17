@@ -606,7 +606,7 @@ SHOWCASE_PAGE = ("**Showcase page (required):** also publish one page to arti fo
                  "`add_artifact` (named_slug `{slug}`, content_type text/html, labels showcase,{project}), or with the `arti` CLI when the page is too big "
                  "for a connector call; republishing the slug makes a new version. Before recording it, fetch the published page and check every <img> "
                  "is a data: URI that decodes to an image; if any isn't, fix and republish. "
-                 "Then record it: `bl milestone showcase {m} --kind link --url https://arti.voltcouch.com/s/{slug} --note \"Showcase page\"`. "
+                 "Then record it: `bl milestone showcase {m} --kind link --url https://arti.voltcouch.com/s/{slug}?v=full --note \"Showcase page\"`. "
                  "chito shows that link as the milestone's Open showcase button, next to Accept and Reopen.")
 
 def milestone(c, key):
@@ -1915,6 +1915,7 @@ Now:
      "Steps", "What to check", "Known gaps", "Background". No empty or forced sections; skip what doesn't apply.
    - see (optional): {{"url": ..., "how": ...}} when there is something to open (a preview, a page)
    - links (optional): [{{"label": ..., "url": ...}}]: PRs, docs, the official page
+     (arti docs as https://arti.voltcouch.com/s/<slug>?v=full, the full view)
    - checklist (optional): [{{"item": ..., "detail": ...}}] steps they can tick off as they go, titled by
      checklist_title (for example "Steps", "Before you merge"; default "Checklist")
    - asks (required, 1 to 3): what you need from them, the last one the decision. Each is
@@ -3354,6 +3355,15 @@ def tldr_backfill(c, jobs):
 # Seen (meta.report.seen_at) or hidden (meta.wrapup.hidden) reports leave the board's rows until a report for a new finish.
 WRAPUP_SECTIONS = ["TL;DR", "Before → After", "What shipped", "Key artifacts", "Decisions and dropped work", "Left over", "Live?"]
 ARTI_URL = re.compile(r"https://arti\.voltcouch\.com/s/[\w./%-]+")
+
+def arti_full(url):
+    """Arti doc links open the full view (CHITO-51): add v=full unless the link already names a v=; keep other params."""
+    if not re.match(r"https?://arti\.voltcouch\.com/s/", url):
+        return url
+    head, sep, frag = url.partition("#")
+    if re.search(r"[?&]v=", head):
+        return url
+    return head + ("&" if "?" in head else "?") + "v=full" + sep + frag
 RUNNABLE = ("todo", "in_progress", "in_review", "failed")
 
 def project_finish(c, p):
@@ -3418,7 +3428,7 @@ def wrapup_inputs(c, key, gh=True, limit=24000):
     L = [f"# Project {p['key']}: {p['name']}", f"Status: {p['status']}{' (evergreen)' if p['evergreen'] else ''}. "
          f"Finished: {fin[1] if fin else 'not yet'}. Created {p['created']}. Repo: {p['repo'] or '-'}."]
     if p["doc_slug"]:
-        L.append(f"Design doc: https://arti.voltcouch.com/s/{p['doc_slug']}")
+        L.append(f"Design doc: https://arti.voltcouch.com/s/{p['doc_slug']}?v=full")
     if (p["instructions"] or "").strip():
         L += ["", "## Description and standing instructions", _clip(p["instructions"], 2000)]
     mem = area_notes(c, p["key"], "memory", limit=30)
@@ -3462,7 +3472,7 @@ def wrapup_inputs(c, key, gh=True, limit=24000):
         if t["doc_slug"]:
             links.add(f"https://arti.voltcouch.com/s/{t['doc_slug']}")
     if links:
-        L += ["", "## Arti docs and links found in tickets"] + [f"- {u.rstrip('.,);')}" for u in sorted(links)][:40]
+        L += ["", "## Arti docs and links found in tickets"] + [f"- {arti_full(u.rstrip('.,);'))}" for u in sorted(links)][:40]
     L += ["", "## Deploy state", _deploy_state(p, prs) if gh else "(not checked)"]
     text = "\n".join(L)
     return text if len(text) <= limit else text[:limit - 40] + "\n…(truncated)"

@@ -205,7 +205,7 @@ def prompt(c, s):
             "*Decisions waiting on you*\n1. KEY: <the decision> → <the one thing to do: reply A/B, approve, set X>\n"
             "2. … (one per line, most urgent first; or: none)\n"
             "Links are added for you: write every ticket key in full (MC-GROWTH-27, never '-27' or 'MC-GROWTH-52/-27'), the "
-            "pulse by its run's key, and PRs and arti pages as their full https URL (shown by name); no <url|text> or [text](url). "
+            "pulse by its run's key, and PRs and arti pages as their full https URL (shown by name; arti as https://arti.voltcouch.com/s/<slug>?v=full); no <url|text> or [text](url). "
             "`bot brief` stores it (chito shows it at the top of Overview and on the Org page) and posts it to the teams "
             "Slack channel; don't `bot post` it too. Plain words, no preamble. Then reply 'done'.\n\n"
             + pulse)

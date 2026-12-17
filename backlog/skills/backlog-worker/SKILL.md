@@ -26,6 +26,7 @@ You hold a lease on one ticket in the shared backlog (`bl`, SQLite). You may hav
    - **A ticket is done only once its PR is merged.** Never `bl done --final` with an open PR: `bl` checks every PR linked in the result and keeps the ticket in review ("needs you") until each one is merged. Approving it in chito doesn't skip this either.
 6. **Finish with exactly one** of:
    - `bl done $BL_TICKET -m "<what changed; PR url; how verified; what downstream should know>" --tldr "<for the human>"`
+   - Arti doc links in results, comments, handoffs and Slack are written `https://arti.voltcouch.com/s/<slug>?v=full` (the full view; keep other params, e.g. `?file=index.html&v=full`).
    - `bl fail $BL_TICKET -m "<what broke; what you tried; what to try next>" --tldr "<for the human>"`. This counts as an attempt; the ticket is retried or marked failed.
    - `-m` is for the next agent and can be long. `--tldr` is what the human sees on "Waiting on you" if this lands on them: at most 3 short sentences of plain words, or `- ` bullets (at most 6) when it needs more. Lead with what they must do or decide. Anything longer belongs in a screenshot or mock, not prose.
    - `bl release $BL_TICKET --reason "…"`. This hands the ticket back without counting an attempt.
