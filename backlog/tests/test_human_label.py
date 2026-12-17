@@ -57,6 +57,14 @@ c = g['connect'](); t, why = g['claim'](c, 'P', None, agent='daemon:w1', mode='d
         self.assertEqual(self.assignee("P-1"), "human")
         self.assertEqual(self.claim(), "None")
 
+    def test_cluster_child_keeps_no_assignee(self):
+        # a cluster child may not have an assignee (clusters.set_check); the label alone stays
+        self.bl("add", "P", "root")
+        self.bl("add", "P", "child", "--parent", "P-1", "-l", "human")
+        self.assertEqual(self.assignee("P-2"), "None")
+        self.bl("set", "P-2", "labels=human,ops")
+        self.assertEqual(self.assignee("P-2"), "None")
+
     def test_unlabeled_ticket_is_still_claimed(self):
         self.bl("add", "P", "plain", "-l", "ops")
         self.assertEqual(self.assignee("P-1"), "None")
