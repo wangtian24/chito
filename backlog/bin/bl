@@ -3354,7 +3354,7 @@ def tldr_backfill(c, jobs):
 # identified by its signature (ticket count + the last finish time), so adding tickets and finishing again regenerates it.
 # Seen (meta.report.seen_at) or hidden (meta.wrapup.hidden) reports leave the board's rows until a report for a new finish.
 WRAPUP_SECTIONS = ["TL;DR", "Before → After", "What shipped", "Key artifacts", "Decisions and dropped work", "Left over", "Live?"]
-ARTI_URL = re.compile(r"https://arti\.voltcouch\.com/s/[\w./%-]+")
+ARTI_URL = re.compile(r"https://arti\.voltcouch\.com/s/[\w./%?&=#-]+")
 
 def arti_full(url):
     """Arti doc links open the full view (CHITO-51): add v=full unless the link already names a v=; keep other params."""

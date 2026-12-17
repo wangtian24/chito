@@ -34,6 +34,7 @@ test('artiFullText fixes every arti link in Slack and Markdown text', () => {
   assert.equal(artiFullText(`[doc](${A}x?file=index.html)`), `[doc](${A}x?file=index.html&v=full)`);
   assert.equal(artiFullText(`(${A}x) and *${A}y*`), `(${A}x?v=full) and *${A}y?v=full*`);
   assert.equal(artiFullText('no links https://github.com/o/r/pull/2'), 'no links https://github.com/o/r/pull/2');
+  assert.equal(artiFullText(`a ${A}x&gt; b`), `a ${A}x?v=full&gt; b`);
   assert.equal(artiFullText(null), null);
 });
 

@@ -28,7 +28,8 @@ export function artiUrl(slug, base = ARTI_PUBLIC) {
 }
 
 // Every arti /s/ URL in a piece of text (Slack mrkdwn, Markdown, plain); sentence punctuation stays outside.
-const IN_TEXT = /https?:\/\/arti\.voltcouch\.com\/s\/[^\s<>|()\[\]"'`]+/gi;
+// (an escaped &gt; / &lt; right after a bare URL ends it, as < and > do)
+const IN_TEXT = /https?:\/\/arti\.voltcouch\.com\/s\/(?:(?!&gt;|&lt;)[^\s<>|()\[\]"'`])+/gi;
 export function artiFullText(text) {
   if (text == null) return text;
   return String(text).replace(IN_TEXT, m => {
