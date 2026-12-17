@@ -7,6 +7,7 @@ import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
 import { WORKER_MODELS } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
 import { briefSection } from '/brief.js';
+import { artiUrl } from '/arti-url.js';
 import { mountProviders } from '/providers.js';
 import { setTeamsKit, parseTeamsPath, renderTeamsRoute, teamGroups, groupHead, syncTeamsNav, refreshTeams, teamIcon, teamHue } from '/teams.js';
 
@@ -2303,7 +2304,7 @@ function renderProjectDetails(root, p, tks) {
   sub.push(el('span', null, tr('review {policy}', { policy: setting(p.key, 'review', 'ask') })), parallelControl(p));
   if (p.doc_slug) {
     const base = bl.data.artiBase;
-    if (base) { const a = el('a', null, tr('doc: {slug}', { slug: p.doc_slug })); a.href = `${base.replace(/\/$/, '')}/s/${encodeURIComponent(p.doc_slug)}`; a.target = '_blank'; a.rel = 'noopener'; sub.push(a); }
+    if (base) { const a = el('a', null, tr('doc: {slug}', { slug: p.doc_slug })); a.href = artiUrl(p.doc_slug, base); a.target = '_blank'; a.rel = 'noopener'; sub.push(a); }
     else sub.push(el('span', null, tr('doc: {slug}', { slug: p.doc_slug })));
   }
   const facts = el('div', 'bl-proj-facts'); facts.append(factRow('', ...sub));
@@ -3109,7 +3110,7 @@ function drawDrawer(box, t) {
   for (const [k, v] of Object.entries(meta)) row(k, typeof v === 'string' ? v : JSON.stringify(v));
   if (t.doc_slug) {
     const base = bl.data?.artiBase;
-    if (base) { const a = el('a', null, t.doc_slug); a.href = `${base.replace(/\/$/, '')}/s/${encodeURIComponent(t.doc_slug)}`; a.target = '_blank'; a.rel = 'noopener'; row(tr('Design doc'), a); }
+    if (base) { const a = el('a', null, t.doc_slug); a.href = artiUrl(t.doc_slug, base); a.target = '_blank'; a.rel = 'noopener'; row(tr('Design doc'), a); }
     else row(tr('Design doc'), t.doc_slug);
   }
   const tu = bl.byKey.get(t.key)?.usage;

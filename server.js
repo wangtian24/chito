@@ -151,6 +151,7 @@ const STATIC = {
   '/org.js': ['public/org.js', 'text/javascript'],
   '/brief.js': ['public/brief.js', 'text/javascript'],
   '/linkify.js': ['public/linkify.js', 'text/javascript'],
+  '/arti-url.js': ['public/arti-url.js', 'text/javascript'],
   '/org.css': ['public/org.css', 'text/css'],
   '/work-orders.js': ['public/work-orders.js', 'text/javascript'],
   '/daemon-settings.js': ['public/daemon-settings.js', 'text/javascript'],

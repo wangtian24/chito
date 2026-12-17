@@ -1,7 +1,7 @@
 // Links in bot text (CHITO-21): ticket keys, shorthand runs of them and raw URLs become real links, in code rather than
 // trusted to the model. One tokenizer, two renderers: Slack mrkdwn for the teams channel (lib/teams-channel.js
 // formatPost) and Markdown for chito's copy of the morning brief (public/brief.js). Shared by the server and the
-// browser, so no imports.
+// browser, so its only import is its sibling public/arti-url.js (arti links open the full view, CHITO-51).
 //
 //   MC-GROWTH-52                      → the ticket's chito page
 //   MC-GROWTH-52/-27, MC-PAYMENT-1/3  → each one in full (MC-GROWTH-52, MC-GROWTH-27), separated by ", "
@@ -16,6 +16,8 @@ const SPLIT = /(`[^`\n]{1,300}`|<[^<>\n]{1,500}>|\[[^\]\n]{1,200}\]\([^)\s]+\)|h
 // a full key | "/N" or " / -N" chained right after one | ", -N" / " and -N" / " or -N" after a key earlier on the line
 // (a bare " -4" is a number, not a ticket: "signups -4 this week")
 const KEYS = new RegExp(String.raw`\b(${KEY})-(\d+)\b|(\/-?|[ \t]*\/[ \t]*-)(\d+)\b(?!\.\d)|((?:,|\band|\bor)[ \t]+)-(\d+)\b(?![%.,]\d|%)`, 'g');
+
+import { artiFull } from './arti-url.js';
 
 const projectOf = key => key.replace(/-\d+$/, '');
 const decode = s => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -85,16 +87,16 @@ export function tokenize(text, { projects } = {}) {
     if (p[0] === '`') { out.push({ t: 'code', s: p }); continue; }
     if (p[0] === '<') {
       const m = p.match(/^<(https?:\/\/[^|>]+)(?:\|([^>]*))?>$/);
-      if (m) { out.push({ t: 'link', url: m[1], label: m[2] || urlLabel(m[1]) }); continue; }
+      if (m) { out.push({ t: 'link', url: artiFull(m[1]), label: m[2] || urlLabel(m[1]) }); continue; }
       keysIn(p); continue;   // <!channel>, <@U…>, "a <b> c": text (escaped on the way out)
     }
     if (p[0] === '[') {
       const m = p.match(/^\[([^\]]+)\]\((\S+)\)$/);
-      if (m && /^(https?:\/\/|\/(?!\/))/.test(m[2])) { out.push({ t: 'link', url: m[2], label: m[1] }); continue; }
+      if (m && /^(https?:\/\/|\/(?!\/))/.test(m[2])) { out.push({ t: 'link', url: artiFull(m[2]), label: m[1] }); continue; }
       keysIn(p); continue;
     }
     const [url, tail] = trimUrl(p);
-    out.push({ t: 'link', url, label: urlLabel(url) });
+    out.push({ t: 'link', url: artiFull(url), label: urlLabel(url) });
     if (tail) pushText(tail);
   }
   return out;
