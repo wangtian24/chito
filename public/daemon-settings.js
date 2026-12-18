@@ -63,6 +63,10 @@ function statusCard() {
     el('b', null, d.error || !d.alive ? t('Daemon not running') : d.enabled ? t('Daemon running') : t('Daemon paused')));
   const bits = [];
   if (d.alive && d.heartbeat) bits.push(t('heartbeat {ago}', { ago: ago(d.heartbeat) }));
+  const h = d.heat;
+  if (h?.guard && h.level !== 'ok') bits.push(h.level === 'hot'
+    ? t('Machine hot: paused ({why})', { why: h.reasons.join(', ') || t('cooling down') }) + (h.frozen.length ? ' · ' + t('frozen: {keys}', { keys: h.frozen.join(', ') }) : '')
+    : t('Machine busy: going easy ({why})', { why: h.reasons.join(', ') || t('cooling down') }));
   if (d.quota_until) bits.push(t('usage limit until {until}', { until: new Date(d.quota_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }));
   if (!d.alive) bits.push(t('Start it with bl daemon install'));
   const sub = el('div', 'wo-sub', bits.join(' · '));
@@ -133,6 +137,13 @@ function render() {
       row(t('Attempts'), t('Tries per ticket before it is marked failed'), seg('max_attempts')),
       row(t('Time limit'), t('A worker running longer is stopped'), seg('worker_timeout_minutes', { 60: t('1 h'), 120: t('2 h'), 240: t('4 h'), 480: t('8 h') })),
       row(t('Long run'), t('A run past this is marked on the board and noted once to its team bot; it keeps going'), seg('long_run_minutes', { 60: t('1 h'), 120: t('2 h'), 240: t('4 h'), 0: t('Off') }))),
+    group(t('Heat guard'),
+      row(t('Heat guard'), t('Every 30 s, check memory, load and disk; back off when the laptop runs hot, resume when it is calm'), seg('heat_guard', onOff)),
+      row(t('Going easy'), t('Busy machine: at most this many daemon workers, no briefings or reports'), seg('heat_easy_parallel')),
+      row(t('Freeze when hot'), t('Hot: nothing new starts and every daemon worker but the oldest is frozen until it cools'), seg('heat_freeze', onOff)),
+      row(t('Out of memory'), t('Critical memory: stop the newest worker and queue its ticket again, before macOS kills something'), seg('heat_release_on_memory', onOff)),
+      row(t('Calm for'), t('Minutes below a level before stepping down one'), seg('heat_calm_minutes', { 2: t('2 min'), 5: t('5 min'), 10: t('10 min'), 20: t('20 min') })),
+      row(t('Slack DM'), t('A DM when it pauses and when it is back; off: a macOS notification'), seg('heat_dm', onOff))),
     group(t('Housekeeping'),
       row(t('Stalled projects'), t('Session projects whose owner went away: adopt with a session, run as a queue, or wait for you'), seg('orphan_policy', { adopt: t('Adopt'), daemon: t('Queue'), wait: t('Wait') })),
       row(t('Briefings'), t('Prepare a briefing for each ticket waiting on you'), seg('brief_humans', onOff)),

@@ -19,6 +19,7 @@ import longruns  # noqa: E402  longruns.py: runs past long_run_minutes, one note
 import answers  # noqa: E402  answers.py: bl answer(s), the owner's answers to waiting tickets and parking (CHITO-43)
 import dormant  # noqa: E402  dormant.py: bl health, why an executing project has nothing going on (CHITO-49)
 import fresh_base  # noqa: E402  fresh_base.py: new worktrees start from freshly fetched origin/<default> (MC-OPS-227)
+import heat  # noqa: E402  heat.py: the heat guard, back off when memory, load or disk run hot (CHITO-52)
 
 HOME = Path(os.environ.get("BL_HOME", Path.home() / ".backlog"))
 DB = Path(os.environ.get("BL_DB", HOME / "backlog.db"))
@@ -94,6 +95,7 @@ DEFAULTS.update(goalcheck.DEFAULTS)
 DEFAULTS.update(accounts.DEFAULTS)
 DEFAULTS.update(clusters.DEFAULTS)
 DEFAULTS.update(longruns.DEFAULTS)
+DEFAULTS.update(heat.DEFAULTS)
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -2404,7 +2406,7 @@ def daemon_info(c):
             "express": express_running(c), "express_max": setting(c, "daemon_express_max"),
             "scheduled": schedule_running(c), "schedule_max": setting(c, "daemon_schedule_max"),
             "schedule_waiting": [t["key"] for t in schedule_ready(c)],
-            "runs_today": daemon_runs_today(c)}
+            "runs_today": daemon_runs_today(c), "heat": heat.summary(c)}
 
 def daemon_runs_today(c):
     """Daemon claims today that count against daemon_max_runs_per_day: schedule-lane claims don't (CHITO-41)."""
@@ -2753,6 +2755,9 @@ def collect_children(c, children, actor, project=None):
                         hit = True
                         new = release_ticket(c, ticket(c, k), f"usage limit suspected ({fast}); retry after {until}",
                                              count_failure=False, actor=actor)
+                    elif heat.memory_critical(c):   # most likely killed by macOS for memory: not the ticket's fault
+                        new = release_ticket(c, ticket(c, k), f"worker exited ({pr.returncode}) under memory pressure",
+                                             count_failure=False, actor=actor)
                     else:
                         new = release_ticket(c, ticket(c, k), f"worker exited ({pr.returncode}) without reporting",
                                              count_failure=True, actor=actor)
@@ -2761,7 +2766,7 @@ def collect_children(c, children, actor, project=None):
             else:
                 FAST_FAILS.clear()   # a worker that reported: whatever was failing fast is over
                 notify(c, t["project"], f"{k} → {t['state']}: {(t['result'] or '')[:200]}")
-        elif time.monotonic() - t0 > 60 * clusters.timeout_minutes(c, t):
+        elif time.monotonic() - t0 > 60 * clusters.timeout_minutes(c, t) and not heat.frozen(c, pr.pid):
             try: os.killpg(pr.pid, signal.SIGTERM)
             except Exception: pr.terminate()
             notify(c, t["project"], f"{k} timed out; terminated")
@@ -2899,6 +2904,10 @@ def cmd_daemon(a):
               f"{d['runs_today']}/{setting(c, 'daemon_max_runs_per_day')} runs today · in flight {d['in_flight'] - len(d['express']) - len(d['scheduled'])}/{setting(c, 'global_max_parallel')}"
               f"{' + ' + str(len(d['express'])) + ' express' if d['express'] else ''}"
               f"{' + ' + str(len(d['scheduled'])) + ' scheduled' if d['scheduled'] else ''}")
+        h = d["heat"]
+        if h["level"] != "ok":
+            print(f"HEAT {h['level'].upper()}: {', '.join(h['reasons']) or 'cooling down'}"
+                  + (f" · frozen: {', '.join(h['frozen'])}" if h["frozen"] else "") + " (bl heat)")
         for r in rows:
             x = " EXPRESS" if r["key"] in d["express"] else " SCHEDULED" if r["key"] in d["scheduled"] else ""
             i = runs[r["key"]]
@@ -3057,6 +3066,8 @@ def cmd_daemon(a):
             normal = sum(1 for k in children if k not in express_now)   # lane runs don't take normal slots
             if probe is not None:
                 cap = normal + (0 if probe["key"] else 1)   # one canary at a time until the limit is known to be reset
+            if heat.level(c) == "easy":
+                cap = min(cap, setting(c, "heat_easy_parallel"))
             held = goalcheck.pending(c) if probe is None else 0   # free slots go to pending goal-check nudges first
             while spawning(c, workers=True) and normal + held < cap:
                 cands = [t for t in ready(c, None, me, None, "daemon") if not in_schedule_lane(c, t)]   # those wait in their lane
@@ -3103,6 +3114,10 @@ def cmd_daemon(a):
                     bots.daemon_tick(c, me, setting(c, "bot_roll_check_minutes"))
             beat_children(c, children)
             longruns.daemon_tick(c, me)
+            try:
+                heat.daemon_tick(c, children, me)
+            except Exception as e:   # never take the daemon down over the heat guard
+                print(f"[{now()}] heat tick failed: {e}", flush=True)
             with tx(c):
                 for pk, (pr, ag, t0, lf) in orchs.items():
                     c.execute("UPDATE projects SET owner_heartbeat=? WHERE key=? AND owner=?", (now(), pk, ag))
@@ -3111,6 +3126,7 @@ def cmd_daemon(a):
                 c.execute("UPDATE runs SET heartbeat=? WHERE id=?", (now(), run_id))
             time.sleep(setting(c, "poll_seconds"))
     finally:
+        heat.on_exit(c)
         stop_children(c, children, me, "daemon stopped")
         for pk, (pr, ag, t0, lf) in orchs.items():
             try: os.killpg(pr.pid, signal.SIGTERM)
@@ -3148,7 +3164,7 @@ def _mtime():
     m = tuple(f.stat().st_mtime for f in (SELF, Path(teams.__file__).resolve(), Path(moves.__file__).resolve(),
                                    Path(bots.__file__).resolve(), Path(bots.inbox.__file__).resolve(),
                                    Path(bots.posts.__file__).resolve(), Path(bots.brief.__file__).resolve(),
-                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(longruns.__file__).resolve(), Path(answers.__file__).resolve(), Path(dormant.__file__).resolve(), Path(fresh_base.__file__).resolve()) if f.exists())
+                                   Path(goalcheck.__file__).resolve(), Path(clusters.__file__).resolve(), Path(longruns.__file__).resolve(), Path(answers.__file__).resolve(), Path(dormant.__file__).resolve(), Path(fresh_base.__file__).resolve(), Path(heat.__file__).resolve()) if f.exists())
     return m or None
 DRAIN = {"mtime": _mtime(), "draining": False}   # the code this process loaded
 
@@ -3159,7 +3175,12 @@ def source_changed():
 def spawning(c, workers=False):
     """Workers keep starting while a reload waits (they are re-adopted after it); orchestrators, briefings and
     TL;DR jobs (not adoptable) don't."""
-    return bool(setting(c, "daemon_enabled")) and (workers or not DRAIN["draining"])
+    if not setting(c, "daemon_enabled"):
+        return False
+    hl = heat.level(c)   # CHITO-52: hot: nothing starts; easy: workers only (capped in the loop), no side jobs
+    if hl == "hot" or (hl == "easy" and not workers):
+        return False
+    return workers or not DRAIN["draining"]
 
 class Adopted:
     """A worker started by an earlier daemon process (before a reload, or a crash): polled by pid. bl_account is the
@@ -4495,6 +4516,7 @@ def main():
         p.add_argument("text", nargs="+", help="the note, or - for stdin")
     p = P("forget", cmd_forget, help="archive a project-area note"); p.add_argument("id", type=int)
     p = P("instructions", cmd_instructions); p.add_argument("project"); p.add_argument("--set", help="new text, or - for stdin; empty clears")
+    p = P("heat", lambda a: heat.cmd(connect(), a), help="the heat guard: machine load, memory and disk, and how the daemon backs off")
     p = P("quota", cmd_quota); p.add_argument("action", nargs="?", default="status", choices=["status", "clear", "set"])
     p.add_argument("minutes", nargs="?", type=int)
     p = P("daemon", cmd_daemon); p.add_argument("action", choices=["run", "status", "pause", "resume", "install", "uninstall"])
@@ -4526,6 +4548,7 @@ goalcheck.bind(globals())
 accounts.bind(globals())
 clusters.bind(globals())
 longruns.bind(globals())
+heat.bind(globals())
 dormant.bind(globals())
 answers.bind(globals())
 
