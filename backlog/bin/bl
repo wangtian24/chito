@@ -383,13 +383,27 @@ def orphan_sql(c):
     return (f"(p.owner IS NOT NULL AND p.owner!='daemon' AND (p.owner_heartbeat IS NULL OR p.owner_heartbeat < "
             f"'{(datetime.now(timezone.utc) - timedelta(minutes=setting(c, 'lease_minutes'))).strftime('%Y-%m-%dT%H:%M:%SZ')}'))")
 
-def ready(c, project=None, agent=None, only=None, mode=None, include_paused=False):
+def handoff_hold(t):
+    """CHITO-53: why a ticket must wait on its handoff, or None. A handoff awaiting the owner, parked until a later
+    time, or with an owner's answer that chito is delivering right now (it resumes the session itself) is never
+    claimed, whoever the assignee is: a claim would only resume the session to find no answer and release it again."""
+    h = json.loads(t["meta"] or "{}").get("handoff") or {}
+    ph = h.get("phase")
+    if ph == "awaiting":
+        return "its handoff awaits the owner's answer"
+    if ph == "parked" and ((h.get("park") or {}).get("until") or "") > now():
+        return f"its handoff is parked until {h['park']['until']}"
+    if ph == "discussing" and answers.is_active(h):
+        return "chito is delivering the owner's answer"
+    return None
+
+def ready(c, project=None, agent=None, only=None, mode=None, include_paused=False, force=False):
     sql = READY_SQL.format(proj="AND t.project=:project" if project else "",
                            only="AND t.key=:only" if only else "",
                            mode=MODE_SQL[mode].replace("{orphan}", orphan_sql(c)))
     rows = c.execute(sql, {"project": project, "agent": agent or agent_id(), "only": only,
                            "adopt": 1 if setting(c, "orphan_policy") == "daemon" else 0}).fetchall()
-    rows = [t for t in rows if not park_waiting(c, t)]
+    rows = [t for t in rows if not park_waiting(c, t) and (force or not handoff_hold(t))]
     held = clusters.lock_blocked(c, rows)
     rows = [t for t in rows if t["key"] not in held]
     return rows if include_paused else [t for t in rows if not quota_until(c, t["project"])]
@@ -1022,7 +1036,7 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
                 if pmax and c.execute(f"SELECT count(*) FROM tickets t WHERE t.state='in_progress' AND t.project=? AND NOT {SCHED_RUN}",
                              (project,)).fetchone()[0] >= pmax:
                     return None, f"project cap reached ({pmax} in progress in {project})"
-        rows = ready(c, project, agent, key, None if force else mode, include_paused=force)
+        rows = ready(c, project, agent, key, None if force else mode, include_paused=force, force=force)
         if not rows:
             if not force and project:
                 pr = c.execute("SELECT status, executor FROM projects WHERE key=?", (project,)).fetchone()
@@ -2130,6 +2144,11 @@ def cmd_handoff(a):
                 h0.pop(k, None)
             answers.save(c, t, h0); t = ticket(c, a.key)
             set_handoff(c, t, packet=pk, phase="awaiting", session=sid or handoff_of(t).get("session"), ready_at=now(), answered_at="")
+            if not t["assignee"] and not t["parent"] and not clusters.children(c, t["key"]):
+                # CHITO-53: a packet waits on the owner, so the ticket is theirs: it shows on their list, chito can send
+                # the answer (lib/answers.js), and no slot claims it meanwhile (handoff_hold keeps any other case out too)
+                c.execute("UPDATE tickets SET assignee='human' WHERE key=?", (t["key"],))
+                event(c, "edit", t["key"], body="assignee=human (handoff awaiting the owner)")
             event(c, "handoff", t["key"], body=f"handoff ready: {pk['summary'][:200]}", data={"phase": "awaiting"})
             notify_human(c, t, (pk.get("tldr") or pk["summary"])[:180])
             print("awaiting: the human has been notified")
