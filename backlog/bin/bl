@@ -387,15 +387,40 @@ def handoff_hold(t):
     """CHITO-53: why a ticket must wait on its handoff, or None. A handoff awaiting the owner, parked until a later
     time, or with an owner's answer that chito is delivering right now (it resumes the session itself) is never
     claimed, whoever the assignee is: a claim would only resume the session to find no answer and release it again."""
-    h = json.loads(t["meta"] or "{}").get("handoff") or {}
+    try:
+        h = json.loads(t["meta"] or "{}").get("handoff") or {}
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(h, dict):
+        return None
+    pk, ans = h.get("park"), h.get("answer")
     ph = h.get("phase")
     if ph == "awaiting":
         return "its handoff awaits the owner's answer"
-    if ph == "parked" and ((h.get("park") or {}).get("until") or "") > now():
-        return f"its handoff is parked until {h['park']['until']}"
-    if ph == "discussing" and answers.is_active(h):
+    if ph == "parked" and isinstance(pk, dict) and str(pk.get("until") or "") > now():
+        return f"its handoff is parked until {pk['until']}"
+    if ph == "discussing" and isinstance(ans, dict) and answers.is_active(h):
         return "chito is delivering the owner's answer"
     return None
+
+def withdraw_handoff(c, key):
+    """CHITO-53: the owner sent a ticket back to the agents: its pending ask (awaiting, or parked) is withdrawn so
+    handoff_hold lets a slot take it. The packet stays as history (phase 'withdrawn')."""
+    t = ticket(c, key)
+    m = json.loads(t["meta"] or "{}")
+    h = m.get("handoff")
+    if isinstance(h, dict) and h.get("phase") in ("awaiting", "parked", "preparing"):
+        h.update(phase="withdrawn", withdrawn={"at": now(), "from": h.get("phase"), "by": agent_id()})
+        c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(m), key))
+        event(c, "handoff", key, body="handoff phase: withdrawn (sent back to the agents)")
+
+def hand_to_owner(c, t):
+    """CHITO-53: a handoff awaiting the owner makes an unassigned ticket theirs, so it shows on their list, chito can send
+    the answer (lib/answers.js) and handoff_hold keeps it out of every slot meanwhile. Cluster tickets never get an
+    assignee (cmd_handoff refuses their packets)."""
+    if not t["assignee"] and not t["parent"] and not clusters.children(c, t["key"]):
+        c.execute("UPDATE tickets SET assignee='human' WHERE key=?", (t["key"],))
+        event(c, "edit", t["key"], body="assignee=human (handoff awaiting the owner)")
 
 def ready(c, project=None, agent=None, only=None, mode=None, include_paused=False, force=False):
     sql = READY_SQL.format(proj="AND t.project=:project" if project else "",
@@ -1557,6 +1582,9 @@ def cmd_set(a):
                     c.execute("UPDATE tickets SET assignee='human' WHERE key=?", (t["key"],))   # MC-OPS-346
             elif k in allowed:
                 c.execute(f"UPDATE tickets SET {k}=? WHERE key=?", (v if v != "" else None, t["key"]))
+                if k == "assignee" and t["assignee"] == "human" and v != "human":
+                    withdraw_handoff(c, t["key"])
+                    meta = json.loads(ticket(c, t["key"])["meta"])
             elif k == "milestone":
                 assign_milestone(c, t["key"], v or None)
             elif k.startswith("meta.") or k in ("review", "size", "model", "harness", "executor"):
@@ -2116,6 +2144,10 @@ def cmd_handoff(a):
         t = ticket(c, a.key)
         if t["assignee"] != "human" and not a.force:
             die(f"{t['key']} is not assigned to human")
+        if a.packet and (t["parent"] or clusters.children(c, t["key"])):
+            # CHITO-53: a cluster ticket can't be the owner's (no assignee), so a pending ask would hold it unseen
+            die(f"{t['key']} is in a cluster and can't wait on the owner itself. File the question as its own ticket that "
+                f"blocks the root: bl add {t['project']} \"<question>\" --assignee human --blocks {t['parent'] or t['key']}")
         if a.packet:
             raw = sys.stdin.read() if a.packet == "-" else Path(a.packet).read_text()
             try:
@@ -2144,11 +2176,7 @@ def cmd_handoff(a):
                 h0.pop(k, None)
             answers.save(c, t, h0); t = ticket(c, a.key)
             set_handoff(c, t, packet=pk, phase="awaiting", session=sid or handoff_of(t).get("session"), ready_at=now(), answered_at="")
-            if not t["assignee"] and not t["parent"] and not clusters.children(c, t["key"]):
-                # CHITO-53: a packet waits on the owner, so the ticket is theirs: it shows on their list, chito can send
-                # the answer (lib/answers.js), and no slot claims it meanwhile (handoff_hold keeps any other case out too)
-                c.execute("UPDATE tickets SET assignee='human' WHERE key=?", (t["key"],))
-                event(c, "edit", t["key"], body="assignee=human (handoff awaiting the owner)")
+            hand_to_owner(c, t)
             event(c, "handoff", t["key"], body=f"handoff ready: {pk['summary'][:200]}", data={"phase": "awaiting"})
             notify_human(c, t, (pk.get("tldr") or pk["summary"])[:180])
             print("awaiting: the human has been notified")

@@ -90,6 +90,33 @@ print(out, [t['key'] for t in g['ready'](c, 'P')])""")
         self.assertEqual(self.py("print(g['ticket'](c, 'P-1')['assignee'])"), "human")
         self.assertEqual(self.claims(), "[None, None, 'Q-1'] []")     # Q-1 has no handoff
 
+    def test_back_to_agents_withdraws_the_ask_and_chito_returns_to_the_owner(self):
+        self.bl("handoff", "P-1", "--packet", "-", "--force", stdin=json.dumps(PACKET))
+        self.bl("set", "P-1", "assignee=")                            # chito: Assignee -> Agents
+        h = json.loads(self.py("print(g['ticket'](c, 'P-1')['meta'])"))["handoff"]
+        self.assertEqual((h["phase"], h["withdrawn"]["from"]), ("withdrawn", "awaiting"))
+        self.assertEqual(self.claims(), "['P-1', None, 'Q-1'] ['P-1']")   # daemon slot takes it again (no go --now here)
+        # a parked unassigned ticket that chito brings back to the owner becomes theirs (not held unseen)
+        self.set_handoff({"phase": "parked", "park": {"until": "2000-01-01T00:00:00Z"}, "answer": {"id": "a1", "state": "parked"}})
+        self.py("""
+with g['tx'](c):
+    print(g['answers'].put(c, 'P-1', {'expect': 'a1', 'from': 'parked', 'phase': 'awaiting', 'back': {'kind': 'date', 'why': 'w'}}))""")
+        self.assertEqual(self.py("print(g['ticket'](c, 'P-1')['assignee'])"), "human")
+
+    def test_malformed_handoff_does_not_break_the_scan(self):
+        self.bl("go", "P-1", "--now")
+        self.bl("set", "P-1", "meta.handoff=legacy")
+        self.bl("set", "Q-1", "meta.handoff=[1]")
+        self.assertEqual(self.claims(), "['P-1', 'P-1', 'Q-1'] ['P-1']")
+
+    def test_cluster_tickets_take_no_packet(self):
+        self.bl("add", "P", "child", "--parent", "P-1")
+        for k in ("P-1", "P-2"):
+            r = subprocess.run([sys.executable, BL, "handoff", k, "--packet", "-", "--force"], env=self.env,
+                               capture_output=True, text=True, input=json.dumps(PACKET))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--blocks P-1", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
