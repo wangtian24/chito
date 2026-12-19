@@ -147,6 +147,8 @@ def put(c, key, d):
         B.event(c, "comment", t["key"], body=d["comment"])
     if what:
         B.event(c, "answer", t["key"], body=d.get("note") or what, data={"what": what, "why": d.get("why"), "id": h.get("answer", {}).get("id")})
+    if phase == "awaiting":
+        B.hand_to_owner(c, B.ticket(c, key))   # CHITO-53: back with the owner = theirs, or no slot would ever take it
     if phase == "awaiting" and d.get("back"):
         B.notify_human(c, t, d["back"].get("why", "")[:180])
     return {"ok": True, "state": h.get("answer", {}).get("state")}
