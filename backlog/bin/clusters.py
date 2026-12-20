@@ -171,7 +171,7 @@ def _cycle(c, inside):
 def _effective(c, t):
     p = B.project_row(c, t["project"])
     return {"review policy": B.review_policy(c, t), "executor": _meta(t).get("executor") or p["executor"] or "session",
-            "harness": B.harness_for(c, t)}
+            "harness": tuple(sorted({harness for harness, _ in B.model_candidates(c, t)}))}
 
 
 # ---------------------------------------------------------------- grouping (inside the caller's transaction)

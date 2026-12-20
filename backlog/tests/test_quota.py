@@ -56,7 +56,7 @@ class QuotaTest(unittest.TestCase):
         self.assertIsNone(ff("P-1", 1, 3))            # same ticket's retry: still one ticket
         self.assertIsNone(ff("P-2", 1, 4))
         self.assertIn("3 tickets in a row", ff("P-3", 1, 2))
-        self.assertEqual(G["FAST_FAILS"], [])
+        self.assertEqual(G["FAST_FAILS"], {})
         # a slow failure or a clean exit breaks the streak
         ff("P-4", 1, 2); ff("P-5", 1, 2)
         self.assertIsNone(ff("P-6", 1, 60))
@@ -65,7 +65,7 @@ class QuotaTest(unittest.TestCase):
         self.assertIsNone(ff("P-9", 1, 2))
         self.assertIsNone(ff("P-10", -1, 2))           # adopted worker, exit code unknown
         self.assertIsNone(ff("P-11", 1, 12, slack=5))  # seen at the next poll: still counts as instant
-        self.assertEqual(G["FAST_FAILS"], ["P-11"])
+        self.assertEqual(G["FAST_FAILS"], {None: {"P-11"}})
 
     def test_one_instant_failure_while_probing_repauses(self):
         G["FAST_FAILS"].clear()

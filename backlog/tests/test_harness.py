@@ -133,6 +133,31 @@ class HarnessTest(unittest.TestCase):
         b = self.c.execute("SELECT * FROM tickets WHERE key='B-1'").fetchone()
         self.assertIn(lines, self.bl["worker_command"](self.c, b, None, "prompt")[-1])
 
+    @patch("shutil.which", side_effect=lambda name: name)
+    def test_worker_list_works_across_lanes_and_returns_to_primary(self, _which):
+        worker_list = [{"harness": "claude", "model": "claude-opus-5-5"},
+                       {"harness": "codex", "model": "gpt-6.2-sol"}]
+        self.c.execute("INSERT INTO settings VALUES('global','worker_models',?)", (json.dumps(worker_list),))
+        self.c.execute("UPDATE tickets SET meta=? WHERE key='A-1'", (json.dumps({"model": "sonnet", "now": True}),))
+        ticket = self.bl["ticket"](self.c, "A-1")
+        self.assertEqual(self.bl["configured_worker"](self.c, ticket), ("claude", "claude-opus-5-5"))
+
+        limited = self.bl["later"](30)
+        self.c.execute("INSERT INTO settings VALUES('global','account_quota',?)", (json.dumps({"main": limited}),))
+        for lane in ("daemon", "schedule", "express", "session"):
+            self.assertIsNone(self.bl["worker_hold"](self.c, ticket, lane))
+            self.assertEqual(self.bl["worker_choice"](self.c, ticket, lane), ("codex", "gpt-6.2-sol"))
+        self.assertEqual(self.bl["claim"](self.c, "A", "A-1", "test-agent", mode="daemon")[0]["key"], "A-1")
+
+        self.bl["note_quota"](self.c, "A-1", "status 429 too many requests", "test", harness="codex")
+        self.assertIsNone(self.bl["worker_choice"](self.c, ticket, "express"))
+        self.c.execute("DELETE FROM settings WHERE key='account_quota'")
+        self.assertEqual(self.bl["configured_worker"](self.c, ticket), ("claude", "claude-opus-5-5"))
+        self.c.execute("INSERT INTO settings VALUES('global','quota_until',?)", (json.dumps(limited),))
+        self.assertEqual(self.bl["worker_hold"](self.c, ticket, "daemon"), f"usage limit until {limited}")
+        self.assertEqual(self.bl["worker_hold"](self.c, ticket, "schedule"), f"usage limit until {limited}")
+        self.assertIsNone(self.bl["worker_hold"](self.c, ticket, "express"))
+
     def test_quota_is_project_scoped(self):
         self.bl["note_quota"](self.c, "A-1", "status 429 too many requests", "test")
         self.assertIsNotNone(self.bl["quota_until"](self.c, "A"))

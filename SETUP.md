@@ -91,6 +91,16 @@ bl project archive SMOKE
 
 Tell the person the URL (http://localhost:8791) and that `/backlog` in Claude Code is where to start.
 
+### Chito controls in Slack
+
+The work-orders configuration file can grant administrative access to selected IDs from **Only from**. Set `"controlUsers": ["U…"]` in `~/.config/chito/work-orders.json`. These controls run directly, including during a model quota pause.
+
+- `?chito project-worker MC-GROWTH opus-sol` selects Opus 5.5 with Sol fallback.
+- `?chito project-resume MC-GROWTH`, `?chito schedule-resume MC-PULSE` and `?chito daemon-setting daemon_max_parallel 6` apply the same operations as the web UI.
+- `?chito ticket-go MC-OPS-396 now` requests an express slot.
+- `?chito deploy-status` checks the deploy, and `?chito deploy-run main` starts one.
+- Use a JSON object with `action`, `key` and `value` for structured values. For example, `?chito {"action":"deploy-schedule","value":true}` pauses scheduled deploys.
+
 ## Updating and removing
 
 - **Update:** `git -C ~/chito pull && ~/chito/scripts/install.sh`. The daemon reloads itself when `bl` changes, and

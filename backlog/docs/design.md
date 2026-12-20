@@ -74,6 +74,9 @@ Each project runs in one of three modes. Its `executor` field holds the mode, an
 
 Worker harness is a project setting (`claude`, `codex`, or `pi`) with an optional ticket `meta.harness` override. The model follows the same precedence; Pi requires a `provider/model` identifier. Built-in workers use argument arrays, while an explicitly configured `worker_cmd` still runs as a shell command. Auto projects run Claude orchestrator sessions when their ready tickets use Claude; otherwise the daemon starts `bl run` as a coordinator, which claims tickets in DAG order and launches workers using their effective harness/model. Below `orchestrate_min_ready`, Auto runs a queue worker. Human briefing sessions remain Claude sessions.
 
+A project can use an ordered `worker_models` list, inherited from the repo or global settings. A list selects the first provider with quota and available workforce access. Provider and model are selected together, so a Claude model name never goes to Codex. An explicit ticket harness uses its own model. An empty project list uses the project's single-model setting. In the project UI, **Opus 5.5 → Sol** uses Claude first and falls back to Codex. For custom lists, pass an ordered JSON array of objects with `harness` and `model` to `bl config PROJECT worker_models`. A provider quota failure releases the ticket without using an attempt, so the next claim can use another provider.
+
+
 The goal: once a project is executing, it moves as far as it can without you. You add tasks and step in only for human touchpoints: tickets assigned to `human` (answers, decisions, deploys), PRs in review (`review=pr|ask`), failed tickets, and milestone showcases to view and accept.
 
 ### Usage limits
