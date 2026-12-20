@@ -4,7 +4,7 @@ import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
 // `t` is a ticket everywhere in this file, so the translator is tr / trp.
 import { t as tr, tp as trp, lang, LOCALE } from '/i18n.js';
-import { WORKER_MODELS } from '/worker-models.js';
+import { WORKER_MODELS, OPUS_SOL } from '/worker-models.js';
 import { renderStatsTab } from '/stats.js';
 import { briefSection } from '/brief.js';
 import { artiUrl } from '/arti-url.js';
@@ -766,12 +766,16 @@ function workerChoice(harness, model) {
   if (harness === 'claude' && legacy[model]) return legacy[model];
   return WORKER_MODELS.find(choice => choice.harness === harness && choice.model === model)?.id;
 }
-function workerPicker(key, action, harness, model, projectDefault = false) {
+function workerPicker(key, action, harness, model, projectDefault = false, models = []) {
   const wrap = el('label', 'bl-sel'); wrap.append(el('span', null, 'Model'));
   const select = el('select');
   select.setAttribute('aria-label', projectDefault ? 'Ticket model and harness' : 'Project model and harness');
   if (projectDefault) {
     const opt = el('option', null, 'Project default'); opt.value = ''; select.append(opt);
+  } else {
+    for (const [id, label] of [['inherit', 'Inherit model list'], ['opus-sol', 'Opus 5.5 → Sol']]) {
+      const opt = el('option', null, label); opt.value = id; select.append(opt);
+    }
   }
   for (const group of ['Claude Code', 'Pi', 'Codex']) {
     const options = el('optgroup'); options.label = group;
@@ -780,9 +784,12 @@ function workerPicker(key, action, harness, model, projectDefault = false) {
     }
     select.append(options);
   }
-  const current = projectDefault && !harness && !model ? '' : workerChoice(harness, model);
+  const preset = models.length === OPUS_SOL.length && models.every((entry, i) =>
+    entry.harness === OPUS_SOL[i].harness && entry.model === OPUS_SOL[i].model);
+  const current = preset ? 'opus-sol' : models.length ? undefined
+    : projectDefault && !harness && !model ? '' : workerChoice(harness, model);
   if (current === undefined) {
-    const opt = el('option', null, `Current: ${harness || 'project'} / ${model || 'default'}`);
+    const opt = el('option', null, models.length ? models.map(entry => entry.model).join(' → ') : `Current: ${harness || 'project'} / ${model || 'default'}`);
     opt.value = '__current'; opt.disabled = true; select.prepend(opt);
     select.value = '__current';
   } else select.value = current;
@@ -851,7 +858,7 @@ function projectSetup(p) {
     }
     const lab = el('span', 'bl-cap', tr('Orchestration')); box.append(lab, seg);
     const harness = setting(p.key, 'harness', 'claude');
-    box.append(workerPicker(p.key, 'project-worker', harness, setting(p.key, 'model', harness === 'claude' ? 'opus' : '')));
+    box.append(workerPicker(p.key, 'project-worker', harness, setting(p.key, 'model', harness === 'claude' ? 'opus' : ''), false, setting(p.key, 'worker_models', [])));
     const ap = accountPicker(p);
     if (ap) box.append(ap);
   }
@@ -902,9 +909,12 @@ function daemonInline() {
 }
 function daemonQuota() {
   const d = bl.data.daemon;
-  if (!d?.quota?.until) return null;
+  const providers = Object.entries(d?.quota?.providers || {});
+  if (!d?.quota?.until && !providers.length) return null;
   const q = el('div', 'bl-quota');
-  q.append(el('b', null, tr('Usage limit hit.')), tr(' Nothing new starts until {until}; the tickets that hit it went back to todo without using an attempt.', { until: ctx.fmtDateTime(d.quota.until) }));
+  q.append(el('b', null, tr('Usage limit hit.')));
+  if (d.quota.until) q.append(tr(' Nothing new starts until {until}; the tickets that hit it went back to todo without using an attempt.', { until: ctx.fmtDateTime(d.quota.until) }));
+  for (const [name, until] of providers) q.append(` ${name} · ${ctx.fmtDateTime(until)}.`);
   if (d.quota.last?.ticket) q.append(tr(' Last: {key}.', { key: d.quota.last.ticket }));
   q.append(actBtn(tr('Retry now'), 'quota-clear', null, null, { title: tr('Clear the pause; the next claims try again') }));
   return q;

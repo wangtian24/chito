@@ -27,15 +27,16 @@ async function save(key, value) {
 
 // A setting's choices, plus its current value when that is not one of them, so the control never shows a value it doesn't hold.
 function seg(key, labels) {
-  const cur = String(data.effective[key]);
-  const values = [...data.options[key]];
+  const cur = String(data.effective?.[key] ?? '—');
+  const options = data.options?.[key];
+  const values = Array.isArray(options) ? [...options] : [];
   if (!values.includes(cur)) values.push(cur);
   const s = el('div', 'seg');
   s.setAttribute('role', 'radiogroup');
   for (const v of values) {
     const b = el('button', null, labels?.[v] ?? v);
     b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(v === cur));
-    b.disabled = busy;
+    b.disabled = busy || !values.some(value => value !== cur);
     b.addEventListener('click', () => { if (v !== cur) save(key, v); });
     s.append(b);
   }

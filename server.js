@@ -13,7 +13,7 @@ import { loadTranscript } from './lib/transcript.js';
 import { prStates } from './lib/github.js';
 import { artiList, joinDocs } from './lib/arti.js';
 import { BACKLOG_DB, backlogSummary, backlogTicket, ticketAlias, showcaseFile, sessionTickets, sessionMessages, searchTickets, answerFacts, openAnswers, inboxUnread, inboxAnswer, botOfSession, projectKeys } from './lib/backlog.js';
-import { workerModel } from './lib/worker-models.js';
+import { workerModel, OPUS_SOL } from './lib/worker-models.js';
 import { statsSummary } from './lib/stats.js';
 import { deploySummary, triggerDeploy, cancelDeploy, startDeploySchedule, runLog, setSchedulePaused } from './lib/deploy.js';
 import { startPrFeed, prFeedStatus } from './lib/pr-feed.js';
@@ -54,9 +54,17 @@ function blArgs(b) {
     case 'project-start': case 'project-pause': case 'project-resume': case 'project-plan': case 'project-archive':
       return k && ['project', action.slice(8), k];
     case 'project-executor': return k && ['daemon', 'session', 'auto'].includes(value) && ['project', 'set', k, `executor=${value}`];
+    case 'project-models': {
+      if (!k || !Array.isArray(value) || !value.length || value.length > 9 || new Set(value).size !== value.length) return null;
+      const models = value.map(workerModel);
+      return models.every(Boolean) && ['config', k, 'worker_models', JSON.stringify(models.map(({ harness, model }) => ({ harness, model })))];
+    }
     case 'project-worker': {
+      if (!k) return null;
+      if (value === 'inherit') return ['config', k, 'worker_models'];
+      if (value === 'opus-sol') return ['config', k, 'worker_models', JSON.stringify(OPUS_SOL)];
       const choice = workerModel(value);
-      return k && choice && ['config', k, 'harness', choice.harness, 'model', choice.model];
+      return choice && ['config', k, 'harness', choice.harness, 'model', choice.model, 'worker_models', '[]'];
     }
     case 'project-account': {   // auto | NAME (then the others when it is at its limit) | NAME! (that account only)
       const m = String(value ?? '').match(/^(auto|[A-Za-z0-9_-]{1,30})(!?)$/);
@@ -85,6 +93,7 @@ function blArgs(b) {
     case 'daemon-pause': case 'daemon-resume': return ['daemon', action.slice(7)];
     case 'quota-clear': return key == null ? ['quota', 'clear'] : k && ['config', k, 'quota_until', '""'];
     case 'ticket-reopen': case 'ticket-cancel': case 'ticket-approve': return k && [action.slice(7), k, '--reason', 'from chito'];
+    case 'ticket-go': return k && ['go', k, ...(value === 'now' ? ['--now'] : [])];
     case 'ticket-resolve': return k && ['resolve', k];
     case 'ticket-approved': return k && ['set', k, `meta.approved=${JSON.stringify({ at: new Date().toISOString(), by: 'human', via: 'chito', notes: typeof value === 'string' ? value.slice(0, 8000) : '' })}`];
     case 'ticket-comment': return k && typeof value === 'string' && value.trim() && value.length <= 8000 && ['comment', k, value.trim()];
@@ -134,6 +143,33 @@ function scheduleArgs(b) {
   }
   return { key, body: spec, args: ['schedule', 'set', key, `name=${name}`, `cron=${cron}`, `tz=${tz}`, 'body=-', `overlap=${overlap}`, `lane=${lane}`, `model=${model}`, `repo=${repo}`] };
 }
+async function workOrderControl({ action, key, value }) {
+  if (action === 'deploy-status') {
+    const { deploy } = await deploySummary();
+    if (!deploy) return 'Deployments are unavailable on this Chito instance.';
+    const active = deploy.run?.databaseId;
+    return `Live ${deploy.production?.slice(0, 9) || 'unknown'}, main ${deploy.head?.slice(0, 9) || 'unknown'}. ${deploy.waiting ?? '?'} commits waiting. ${active ? `Active run ${active}.` : 'No deploy running.'}`;
+  }
+  if (action === 'deploy-run' && (key === 'main' || key === 'previous' || /^prod\/[A-Za-z0-9._-]+$/.test(key))) {
+    return `Deploy started. Run ${(await triggerDeploy({ target: key, full: value === true })).id}.`;
+  }
+  if (action === 'deploy-cancel' && typeof key === 'string' && KEY_RE.test(key)) {
+    return JSON.stringify(await cancelDeploy(key));
+  }
+  if (action === 'deploy-schedule' && typeof value === 'boolean') return JSON.stringify(setSchedulePaused(value));
+  if (action === 'deploy-staging' && typeof value === 'boolean') return JSON.stringify(await setStaging(value));
+  if (action === 'schedule-save') {
+    const spec = scheduleArgs(value);
+    if (spec.error) throw new Error(spec.error);
+    return blRun(spec.args, spec.body);
+  }
+  const args = action === 'daemon-setting' ? daemonSettingArgs({ key, value }) : blArgs({ action, key, value });
+  if (!args) throw new Error('unknown control or invalid arguments');
+  const out = await blRun(args, undefined, 20000, 'chito-work-orders');
+  clearTeamsCache(); invalidateBots(); healthCache.at = 0;
+  return out || 'Done.';
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const STATIC = {
@@ -310,9 +346,9 @@ function liveSessions() {
 }
 
 // bl as chito (not as whatever session started chito), text on stdin.
-function blRun(args, input, timeout = 20000) {
+function blRun(args, input, timeout = 20000, actor = 'chito') {
   return new Promise((resolve, reject) => {
-    const child = execFile(BL, args, { env: { ...process.env, BL_AGENT: 'chito', CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout },
+    const child = execFile(BL, args, { env: { ...process.env, BL_AGENT: actor, CLAUDE_CODE_SESSION_ID: '', BL_TICKET: '' }, timeout },
       (err, stdout, stderr) => err ? reject(new Error((stderr || err.message).trim().replace(/^bl: /, ''))) : resolve(stdout.trim()));
     child.stdin.on('error', () => { });   // bl exited before reading: the callback reports it
     if (input != null) child.stdin.end(input);
@@ -861,6 +897,7 @@ server.once('listening', () => BOT_DEPS.chatQueue?.start());
 if (PORT === 8791 || process.env.CHITO_PREWARM === '1') server.once('listening', () => { warmBots(BOT_DEPS); backlogBody().catch(() => { }); });
 // Same for the Slack work-orders check (Settings → Work orders).
 if (PORT === 8791 || process.env.CHITO_WORK_ORDERS === '1') startWorkOrders({
+  control: workOrderControl,
   // Live interactive sessions for ?sessions / ?ask: newest first, not daemon workers or other headless runs.
   sessions: () => [...liveSessions()].map(([id, v]) => ({ id, v, meta: getMeta(id) }))
     .filter(x => x.meta && x.meta.entrypoint === 'cli')

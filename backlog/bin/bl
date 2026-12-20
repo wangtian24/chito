@@ -84,6 +84,7 @@ DEFAULTS = {
     # Worker tool-output lines (MC-COST-LAB-10/20): "small" appends SMALL_TOOL_OUTPUT_LINES to the worker instruction (every
     # harness that takes it, and goal-check resumes). Pilot per label: bl config label:small-output worker_tool_output small.
     "worker_tool_output": "default",  # default | small
+    "worker_models": [],       # ordered [{harness, model}]; empty uses the single-model settings
     "worker_cmd": (
         'claude -p "$(bl prompt $BL_TICKET)" --model "$BL_MODEL" '
         '--permission-mode bypassPermissions '
@@ -431,7 +432,7 @@ def ready(c, project=None, agent=None, only=None, mode=None, include_paused=Fals
     rows = [t for t in rows if not park_waiting(c, t) and (force or not handoff_hold(t))]
     held = clusters.lock_blocked(c, rows)
     rows = [t for t in rows if t["key"] not in held]
-    return rows if include_paused else [t for t in rows if not quota_until(c, t["project"])]
+    return rows if include_paused else [t for t in rows if not worker_hold(c, t, mode)]
 
 # ---------------------------------------------------------------- parking (a merge queue)
 # A worker whose PR is ready but may not merge yet (blockers unfinished, or main red) runs `bl park KEY --pr URL`.
@@ -473,7 +474,7 @@ def unpark(c, key):
     if m.pop("parked", None) is not None:
         c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(m), key))
 
-def model_for(c, t):
+def legacy_model_for(c, t):
     meta = json.loads(t["meta"])
     if meta.get("model"):
         return meta["model"]
@@ -483,10 +484,83 @@ def model_for(c, t):
         if row:
             return json.loads(row["value"]) or None
     # The built-in default belongs to Claude, not to Codex or Pi.
-    return DEFAULTS["model"] if harness_for(c, t) == "claude" else None
+    return DEFAULTS["model"] if legacy_harness_for(c, t) == "claude" else None
+
+def legacy_harness_for(c, t):
+    return json.loads(t["meta"]).get("harness") or setting(c, "harness", t["project"], json.loads(t["labels"]))
+
+def configured_models(c, t):
+    if json.loads(t["meta"]).get("harness"):
+        return []
+    return setting(c, "worker_models", t["project"], json.loads(t["labels"]))
+
+def model_candidates(c, t):
+    models = configured_models(c, t)
+    return [(entry["harness"], entry["model"]) for entry in models] if models else [
+        (legacy_harness_for(c, t), legacy_model_for(c, t))]
+
+def worker_models(c, t):
+    choices = model_candidates(c, t)
+    pinned = {json.loads(child["meta"]).get("harness") for child in clusters.open_children(c, t["key"])} - {None, ""}
+    if pinned:
+        choices = [choice for choice in choices if pinned == {choice[0]}]
+    return choices
+
+def worker_account(c, project, lane=None):
+    names = accounts.candidates(c, project)
+    if lane in ("express", "schedule"):
+        names += [account["name"] for account in accounts.configured(c)]
+    quotas = accounts.quotas(c)
+    return next((name for name in names if accounts.in_workforce(c, f"claude:{name}") and name not in quotas), None)
+
+def provider_hold(c, project, harness, model, lane=None, check_install=False):
+    if check_install:
+        cli = shutil.which(harness)
+        if not cli and not (harness == "pi" and (Path.home() / ".pi/agent/bin/pi").is_file()):
+            return f"{harness} is unavailable"
+    if harness == "claude":
+        if not worker_account(c, project, lane):
+            return "every Claude account is at its usage limit or is out of the workforce"
+        near = accounts.near_limit(c, project) if lane in ("daemon", "auto1", "adopt") else None
+        return f"usage near its limit ({near})" if near else None
+    if not accounts.in_workforce(c, harness):
+        return f"{harness} is off in Workforce"
+    snap = (setting(c, "provider_usage") or {}).get(harness, {})
+    if (snap.get("at") or "") >= later(-accounts.USAGE_FRESH_MINUTES) and (
+            snap.get("installed") is False or snap.get("loggedIn") is False):
+        return f"{harness} is unavailable"
+    model_usage = (snap.get("models") or {}).get(model) or {}
+    model_until = (model_usage.get("available_at") or "") if model_usage.get("available") is False else ""
+    until = max(accounts.provider_limited_until(c, harness) or "", setting(c, f"worker_limit_{harness}") or "", model_until)
+    return f"{harness} usage limit until {until}" if until > now() else None
+
+def worker_options(c, t, lane=None):
+    check_install = bool(configured_models(c, t))
+    return [(choice, provider_hold(c, t["project"], *choice, lane, check_install)) for choice in worker_models(c, t)]
+
+def worker_choice(c, t, lane=None):
+    return next((choice for choice, hold in worker_options(c, t, lane) if not hold), None)
+
+def worker_hold(c, t, lane=None):
+    if lane != "express":
+        until = explicit_quota(c, t["project"])
+        if until:
+            return f"usage limit until {until}"
+    holds = [hold for _, hold in worker_options(c, t, lane)]
+    if not holds:
+        return "cluster tickets need a shared worker harness"
+    return "; ".join(dict.fromkeys(holds)) if all(holds) else None
+
+def configured_worker(c, t):
+    meta = json.loads(t["meta"])
+    lane = "express" if meta.get("express_agent") else "schedule" if meta.get("sched_agent") else "daemon"
+    return worker_choice(c, t, lane) or model_candidates(c, t)[0]
+
+def model_for(c, t):
+    return configured_worker(c, t)[1]
 
 def harness_for(c, t):
-    return json.loads(t["meta"]).get("harness") or setting(c, "harness", t["project"], json.loads(t["labels"]))
+    return configured_worker(c, t)[0]
 
 SMALL_TOOL_OUTPUT_LINES = (
     "Keep tool output small; everything stays in context for the rest of the run. Find with grep -n and read by range "
@@ -578,10 +652,10 @@ def worker_profile_flags(c, t, config_dir=None):
                          "deniedMcpServers": [{"serverName": s} for s in LEAN_MCP_OFF]})
     return flags + (["--settings", json.dumps(settings)] if settings else [])
 
-def worker_command(c, t, model, prompt, config_dir=None):
+def worker_command(c, t, model, prompt, config_dir=None, harness=None):
     """Return an argv for built-in harnesses. A custom worker_cmd remains supported. config_dir: the Claude account's
     CLAUDE_CONFIG_DIR (None = ~/.claude), where the superpowers swap finds the installed plugin."""
-    harness = harness_for(c, t)
+    harness = harness or harness_for(c, t)
     instruction = worker_instruction(t, c)
     if harness == "claude":
         return ["claude", "-p", prompt, "--model", model or "opus", "--permission-mode", "bypassPermissions",
@@ -858,6 +932,20 @@ def release_ticket(c, t, reason, count_failure=False, actor=None, keep_staged=Fa
 
 QUOTA_RE = re.compile(r"(usage limit (?:reached|hit)|limit reached\||hit your [\w\- ]{0,30}?limit|out of (?:extra )?usage|rate_limit_error|overloaded_error|too many requests|\bstatus(?: code)?:? ?429\b|\b429 too many)", re.I)
 
+def explicit_quota(c, project=None):
+    until = max(setting(c, "quota_until") or "", setting(c, "quota_until", project) or "")
+    return until if until > now() else None
+
+def queue_quota(c):
+    # The daemon's Claude-only jobs still use quota_until(); the worker queue can use a different provider.
+    q = explicit_quota(c)
+    if q:
+        return q
+    alternate = c.execute("""SELECT 1 FROM settings
+        WHERE (key='worker_models' AND json_array_length(value)>0)
+           OR (key='harness' AND value!='"claude"') LIMIT 1""").fetchone()
+    return None if alternate else quota_until(c)
+
 def quota_until(c, project=None):
     q = setting(c, "quota_until") or ""
     if project:
@@ -912,7 +1000,7 @@ def reset_at(m, now_utc=None):
         t += timedelta(days=1)
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-def note_quota(c, key, text, actor, project=None, account=None):
+def note_quota(c, key, text, actor, project=None, account=None, harness=None):
     """Pause the affected project; a projectless event pauses all claims. A Claude run that knows its account
     marks only that account (accounts.py): later runs fall back to another account, and claims wait only when none is free."""
     _, reset = detect_quota(text)
@@ -921,6 +1009,12 @@ def note_quota(c, key, text, actor, project=None, account=None):
     if account:
         line = (next((l for l in reversed(text.splitlines()) if QUOTA_RE.search(l)), "") or (text.splitlines() or [""])[0])[:200]
         accounts.note(c, account, until, line, actor=actor, key=key, project=project)
+        return until
+    if harness and harness != "claude":
+        name = f"worker_limit_{harness}"
+        until = max(until, setting(c, name) or "")
+        c.execute("INSERT OR REPLACE INTO settings VALUES('global',?,?)", (name, json.dumps(until)))
+        event(c, "quota", key, project=project, body=f"{harness} usage limit until {until}", actor=actor, data={"until": until, "harness": harness})
         return until
     cur = quota_until(c, project) or ""
     if until > cur:
@@ -944,7 +1038,7 @@ def express_ready(c, agent=None):
 def claim_express(c, key, agent, lease=None):
     """Claim a `go --now` ticket into an express slot (inside claim's transaction). Skips daemon_max_parallel,
     global_max_parallel, the project cap, the daily limit and quota_until; needs only a free express slot, the daemon
-    on, and one Claude account with quota left (any account: an express run falls back even where the project doesn't)."""
+    on, and a worker with quota (any available Claude account can be used)."""
     emax = setting(c, "daemon_express_max") or 0
     if not emax:
         return None, "express lane off (daemon_express_max 0)"
@@ -955,9 +1049,9 @@ def claim_express(c, key, agent, lease=None):
     rows = [t for t in express_ready(c, agent) if not key or t["key"] == key]
     if not rows:
         return None, "nothing ready"
-    t = next((r for r in rows if harness_for(c, r) != "claude" or accounts.pick_any(c, r["project"])), None)
+    t = next((r for r in rows if not worker_hold(c, r, "express")), None)
     if not t:
-        return None, "every Claude account is at its usage limit"
+        return None, "no configured express worker is available"
     m = json.loads(t["meta"] or "{}"); m["express_agent"] = agent; m.pop("sched_agent", None)
     mins = lease or setting(c, "lease_minutes", t["project"], json.loads(t["labels"]))
     unpark(c, t["key"])
@@ -989,21 +1083,14 @@ def schedule_ready(c, agent=None):
     return [t for t in ready(c, None, agent, None, "daemon", include_paused=True) if schedule_lane_of(c, t) == "schedule"]
 
 def lane_quota_hold(c, t):
-    """Why a schedule-lane run must wait for quota, or None. Only a real usage limit holds it: the all-claims pause, its
-    project's own pause, or every Claude account at its limit (any account will do, like express)."""
-    q = max(setting(c, "quota_until") or "", setting(c, "quota_until", t["project"]) or "")
-    if q and q > now():
-        return f"usage limit until {q}"
-    h = harness_for(c, t)
-    if h == "claude":
-        return None if accounts.pick_any(c, t["project"]) else "every Claude account is at its usage limit"
-    q = quota_until(c, t["project"])
-    return f"{h} usage limit until {q}" if q else None
+    """Why a schedule run must wait for a worker, or None."""
+    return worker_hold(c, t, "schedule")
+
 
 def claim_schedule(c, key, agent, lease=None):
     """Claim a due schedule run into the schedule lane (inside claim's transaction). Skips daemon_max_parallel,
     global_max_parallel, the project cap and the daily limit; needs a free lane slot (daemon_schedule_max), the daemon
-    on, and quota on some Claude account. Without quota the run stays todo (no attempt used) and starts when it returns."""
+    on, and a worker with quota. Without quota the run stays todo and starts when it returns."""
     smax = setting(c, "daemon_schedule_max") or 0
     if not smax:
         return None, "schedule lane off (daemon_schedule_max 0)"
@@ -1036,13 +1123,8 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
             return claim_express(c, key, agent, lease)
         if mode == "schedule":  # CHITO-41: a due schedule run starts now, outside the slot caps and the daily cap
             return claim_schedule(c, key, agent, lease)
-        if not force and quota_until(c, project):
-            return None, f"paused for usage limit until {quota_until(c, project)}"
-        # interactive claims (mode session) are the human's call; the daemon and orchestrators hold
-        near = (None if force or mode == "session" or (project and setting(c, "harness", project) != "claude")
-                else accounts.near_limit(c, project))
-        if near:   # CHITO-34: a run started this close to the limit would most likely be cut off by it
-            return None, f"usage near its limit ({near}); no new claims until it drops or resets"
+        if not force and explicit_quota(c, project):
+            return None, f"paused for usage limit until {explicit_quota(c, project)}"
         if not force and mode == "daemon":
             if not setting(c, "daemon_enabled"):
                 return None, "daemon paused"
@@ -1061,7 +1143,12 @@ def claim(c, project=None, key=None, agent=None, lease=None, force=False, mode="
                 if pmax and c.execute(f"SELECT count(*) FROM tickets t WHERE t.state='in_progress' AND t.project=? AND NOT {SCHED_RUN}",
                              (project,)).fetchone()[0] >= pmax:
                     return None, f"project cap reached ({pmax} in progress in {project})"
-        rows = ready(c, project, agent, key, None if force else mode, include_paused=force, force=force)
+        rows = ready(c, project, agent, key, None if force else mode, include_paused=True, force=force)
+        if rows and not force:
+            holds = [(row, worker_hold(c, row, mode)) for row in rows]
+            rows = [row for row, hold in holds if not hold]
+            if not rows:
+                return None, holds[0][1]
         if not rows:
             if not force and project:
                 pr = c.execute("SELECT status, executor FROM projects WHERE key=?", (project,)).fetchone()
@@ -1633,6 +1720,11 @@ def cmd_config(a):
             else:
                 try: v = json.loads(value)
                 except Exception: v = value
+                if key == "worker_models" and (not isinstance(v, list) or any(
+                        not isinstance(entry, dict) or entry.get("harness") not in ("claude", "codex", "pi")
+                        or not isinstance(entry.get("model"), str) or not re.fullmatch(r"[A-Za-z0-9_./:-]{1,100}", entry["model"])
+                        or (entry["harness"] == "pi" and "/" not in entry["model"]) for entry in v)):
+                    die('worker_models must be an ordered JSON array of {harness, model} objects, or []')
                 c.execute("INSERT OR REPLACE INTO settings VALUES(?,?,?)", (scope, key, json.dumps(v)))
     print("ok")
 
@@ -2282,14 +2374,18 @@ def cmd_quota(a):
     c = connect()
     with tx(c):
         if a.action == "clear":
-            c.execute("DELETE FROM settings WHERE scope='global' AND key='quota_until'")
+            c.execute("DELETE FROM settings WHERE scope='global' AND key IN ('quota_until','worker_limit_codex','worker_limit_pi')")
             event(c, "quota", body="cleared")
         elif a.action == "set":
             until = later(a.minutes or setting(c, "quota_backoff_minutes"))
             c.execute("INSERT OR REPLACE INTO settings VALUES('global','quota_until',?)", (json.dumps(until),))
             event(c, "quota", body=f"paused by hand until {until}")
     q = quota_until(c)
-    print(f"paused for usage limit until {q}" if q else "no usage-limit pause")
+    holds = [f"{h} paused for usage limit until {until}" for h in ("codex", "pi")
+             if (until := setting(c, f"worker_limit_{h}") or "") > now()]
+    if q:
+        holds.insert(0, f"paused for usage limit until {q}")
+    print("\n".join(holds) if holds else "no usage-limit pause")
 
 def cmd_prompt(a):
     c = connect()
@@ -2426,7 +2522,7 @@ def cmd_status(a):
         for m in c.execute("SELECT * FROM milestones WHERE project=? AND status='showcased'", (p["key"],)).fetchall():
             lines.append(f"   needs you: review the showcase of {m['key']} {m['title']} (bl milestone accept|reopen {m['key']})")
     d = daemon_info(c)
-    q = quota_until(c)
+    q = d["quota_until"]
     head = (f"{'USAGE LIMIT: claims paused until ' + q + ' (bl quota clear) · ' if q else ''}"
             f"daemon: {'running' if d['alive'] else 'NOT running'}{'' if d['enabled'] else ' (paused)'} · "
             f"{d['workers']} working · {d['runs_today']} runs today · in flight {d['in_flight']}/{setting(c, 'global_max_parallel')}")
@@ -2447,7 +2543,7 @@ def daemon_info(c):
             alive = True
     today = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
     return {"alive": alive, "pid": r["pid"] if r else None, "heartbeat": r["heartbeat"] if r else None,
-            "enabled": bool(setting(c, "daemon_enabled")), "quota_until": quota_until(c),
+            "enabled": bool(setting(c, "daemon_enabled")), "quota_until": queue_quota(c),
             "workers": c.execute("SELECT count(*) FROM tickets WHERE state='in_progress' AND claimed_by LIKE 'daemon:%'").fetchone()[0],
             "in_flight": c.execute("SELECT count(*) FROM tickets WHERE state='in_progress'").fetchone()[0],
             "express": express_running(c), "express_max": setting(c, "daemon_express_max"),
@@ -2694,6 +2790,14 @@ def _resume_text(t, why):
 
 def spawn_worker(c, t, ag, actor, express=False):
     """Start worker_cmd for a claimed ticket. Returns (Popen, logfile) or None (ticket released)."""
+    meta = json.loads(t["meta"])
+    lane = "schedule" if meta.get("sched_agent") else "express" if express else "daemon" if ag.startswith("daemon:") else None
+    choice = worker_choice(c, t, lane)
+    if not choice:
+        with tx(c):
+            release_ticket(c, ticket(c, t["key"]), "no configured worker is available", count_failure=False, actor=actor)
+        return None
+    harness, model = choice
     try:
         cwd = worktree_for(c, t)
     except SystemExit:
@@ -2702,8 +2806,6 @@ def spawn_worker(c, t, ag, actor, express=False):
         return None
     LOGS.mkdir(parents=True, exist_ok=True)
     lf = open(LOGS / f"{t['key']}.{t['attempts']}.log", "w")
-    model = model_for(c, t)
-    harness = harness_for(c, t)
     try:
         env = worker_env()
         env.update({"BL_TICKET": t["key"], "BL_PROJECT": t["project"], "BL_AGENT": ag, "BL_DB": str(DB), "BL_MODEL": str(model or ""),
@@ -2713,17 +2815,16 @@ def spawn_worker(c, t, ag, actor, express=False):
             "SELECT value FROM settings WHERE scope=? AND key='worker_cmd'", (scope,)).fetchone())), None)
         if harness != "claude" and not accounts.in_workforce(c, harness):
             raise ValueError(f"{harness} is not in the workforce (chito → Providers, or bl provider workforce {harness} on)")
-        acct = (accounts.apply(c, t["project"], env, name=accounts.pick_any(c, t["project"]) if express else None)
-                if harness == "claude" else None)
+        acct = accounts.apply(c, t["project"], env, name=worker_account(c, t["project"], lane)) if harness == "claude" else None
         sid, why = (None, None) if custom or harness != "claude" else previous_session(c, t, cwd)
         earlier, new_sid = [], None
         if sid:
-            cmd = worker_command(c, t, model, resume_prompt(t, why, c), env.get("CLAUDE_CONFIG_DIR"))
+            cmd = worker_command(c, t, model, resume_prompt(t, why, c), env.get("CLAUDE_CONFIG_DIR"), harness)
             cmd[1:1] = ["--resume", sid, *accounts.resume_flags(c)]      # claude --resume <sid> -p <prompt> …
         else:
             earlier = [] if custom else earlier_work(c, t, cwd)
             cmd = json.loads(custom["value"]) if custom else worker_command(c, t, model, "\n".join([build_prompt(c, t), "", *earlier]).rstrip(),
-                                                                                        env.get("CLAUDE_CONFIG_DIR"))
+                                                                                        env.get("CLAUDE_CONFIG_DIR"), harness)
             if not custom and harness == "claude":
                 env["BL_PROMPT_IN_ARGV"] = t["key"]   # the session-start hook skips re-printing the same prompt
                 new_sid = str(uuid.uuid4())           # known up front, so even a run cut off before it ran bl can be resumed
@@ -2731,6 +2832,8 @@ def spawn_worker(c, t, ag, actor, express=False):
         pr = subprocess.Popen(cmd, shell=isinstance(cmd, str), cwd=cwd, env=env, stdout=lf,
                               stderr=subprocess.STDOUT, start_new_session=True)
         pr.bl_account = acct
+        pr.bl_harness = harness
+        pr.bl_model = model
     except (ValueError, OSError) as e:
         lf.write(f"bl: worker could not start: {e}\n"); lf.close()
         with tx(c):
@@ -2765,18 +2868,19 @@ def usage_tick(c):
 
 FAST_FAIL_SECONDS, FAST_FAIL_TICKETS = 10, 3
 PROBING = {"on": False}   # the daemon is probing after a pause: one instant failure re-pauses
-FAST_FAILS = []   # consecutive workers that exited non-zero within FAST_FAIL_SECONDS without reporting: ticket keys
+FAST_FAILS = {}   # provider/account -> consecutive tickets that exited quickly without reporting
 
-def fast_fail(key, rc, secs, slack=0):
+def fast_fail(key, rc, secs, slack=0, provider=None):
     """Track instant worker failures (CHITO-27). Returns a reason once FAST_FAIL_TICKETS distinct tickets in a row
     failed that way (a usage limit whose message QUOTA_RE doesn't know burns every ticket like this); else None."""
     if not rc or rc == -1 or secs > FAST_FAIL_SECONDS + slack:   # slack: the exit is only seen at the next poll   # 0 / unknown (adopted) / slow: a real attempt, not a wall
-        FAST_FAILS.clear()
+        FAST_FAILS.pop(provider, None)
         return None
-    FAST_FAILS.append(key)
-    n = len(set(FAST_FAILS))
+    streak = FAST_FAILS.setdefault(provider, set())
+    streak.add(key)
+    n = len(streak)
     if n >= (1 if PROBING["on"] else FAST_FAIL_TICKETS):
-        FAST_FAILS.clear()
+        FAST_FAILS.pop(provider, None)
         return ("the usage-limit probe worker exited non-zero at once without reporting" if PROBING["on"] else
                 f"{n} tickets in a row exited non-zero within {FAST_FAIL_SECONDS}s without reporting")
     return None
@@ -2787,18 +2891,19 @@ def collect_children(c, children, actor, project=None):
         t = ticket(c, k)
         if pr.poll() is not None:
             del children[k]; lf.close()
+            acct, harness = getattr(pr, "bl_account", None), getattr(pr, "bl_harness", None)
+            provider = f"claude:{acct}" if acct else harness
             if t["state"] == "in_progress" and t["claimed_by"] == ag:
                 tail = log_tail(lf.name)
                 hit, _ = detect_quota(tail)
-                fast = fast_fail(k, pr.returncode, time.monotonic() - t0, setting(c, "poll_seconds", t["project"]))
+                fast = fast_fail(k, pr.returncode, time.monotonic() - t0, setting(c, "poll_seconds", t["project"]), provider)
                 with tx(c):
-                    acct = getattr(pr, "bl_account", None)
                     if hit:
-                        until = note_quota(c, k, tail, actor, account=acct)
+                        until = note_quota(c, k, tail, actor, account=acct, harness=harness)
                         new = release_ticket(c, ticket(c, k), f"usage limit; retry after {until}", count_failure=False, actor=actor)
                     elif fast:   # an unrecognised limit message most likely: pause, then the daemon probes with one worker
                         # an unknown wall is account-wide: a global pause, after which the daemon probes with one worker
-                        until = note_quota(c, None, f"{fast} (last: {k})\n{tail}", actor, account=acct)
+                        until = note_quota(c, None, f"{fast} (last: {k})\n{tail}", actor, account=acct, harness=harness)
                         hit = True
                         new = release_ticket(c, ticket(c, k), f"usage limit suspected ({fast}); retry after {until}",
                                              count_failure=False, actor=actor)
@@ -2811,7 +2916,7 @@ def collect_children(c, children, actor, project=None):
                 notify(c, t["project"], f"{k}: usage limit hit, paused until {until}; ticket back to {new}" if hit
                        else f"{k} worker exited without reporting → {new}")
             else:
-                FAST_FAILS.clear()   # a worker that reported: whatever was failing fast is over
+                FAST_FAILS.pop(provider, None)
                 notify(c, t["project"], f"{k} → {t['state']}: {(t['result'] or '')[:200]}")
         elif time.monotonic() - t0 > 60 * clusters.timeout_minutes(c, t) and not heat.frozen(c, pr.pid):
             try: os.killpg(pr.pid, signal.SIGTERM)
@@ -3027,14 +3132,14 @@ def cmd_daemon(a):
     signal.signal(signal.SIGINT, stop); signal.signal(signal.SIGTERM, stop)
     seq = max([int(v[1].rsplit(":", 1)[1]) for v in children.values() if v[1].startswith(me + ":")] or [0])
     last_why = sched_why = express_why = None   # each loop logs its own reason once
-    paused_seen = quota_until(c)
+    paused_seen = queue_quota(c)
     probe = None          # after a usage-limit pause: {"key": ticket, "t0": monotonic} until one worker proves the limit reset
     try:
         while not stopping["flag"]:
             with tx(c):
                 reap(c)
                 finalize_projects(c)
-            q = quota_until(c)
+            q = queue_quota(c)
             if q and q != paused_seen:
                 paused_seen = q; probe = None
                 notify(c, None, f"usage limit: all claims paused until {q}; the daemon resumes on its own")
@@ -3060,7 +3165,7 @@ def cmd_daemon(a):
                 os.execv(sys.executable, [sys.executable, str(SELF), *sys.argv[1:]])
             if probe is not None:
                 k = probe["key"]
-                if k and (k not in children or time.monotonic() - probe["t0"] > 90) and not quota_until(c):
+                if k and (k not in children or time.monotonic() - probe["t0"] > 90) and not queue_quota(c):
                     t = ticket(c, k)
                     if k in children or t["state"] != "todo":
                         probe = None
@@ -3087,7 +3192,7 @@ def cmd_daemon(a):
                 got = spawn_worker(c, t, ag, me, express=True)
                 if got:
                     children[t["key"]] = (got[0], ag, time.monotonic(), got[1])
-                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in an express slot, model {model_for(c, t)}, log {got[1].name}")
+                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in an express slot, model {got[0].bl_model}, log {got[1].name}")
             # CHITO-41: due schedule runs start at once in the schedule lane, outside the slot caps and the daily cap;
             # without quota on any Claude account they stay todo and start when it returns. Right after a usage-limit
             # pause, one run at a time: the first one is the probe that shows the limit really reset.
@@ -3105,7 +3210,7 @@ def cmd_daemon(a):
                     children[t["key"]] = (got[0], ag, time.monotonic(), got[1])
                     if probe is not None and not probe["key"]:
                         probe.update(key=t["key"], t0=time.monotonic())
-                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in the schedule lane, model {model_for(c, t)}"
+                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) in the schedule lane, model {got[0].bl_model}"
                            + (" as the usage-limit probe" if probe is not None and probe["key"] == t["key"] else "") + f", log {got[1].name}")
             express_now = set(lane_running(c))   # express and schedule-lane runs
             # fill slots, round-robin across projects: the project with the fewest of our workers goes first
@@ -3139,9 +3244,9 @@ def cmd_daemon(a):
                     normal += 1
                     if probe is not None and not probe["key"]:
                         probe.update(key=t["key"], t0=time.monotonic())
-                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) model {model_for(c, t)}" +
+                    notify(c, t["project"], f"daemon started {t['key']} ({t['title']}) model {got[0].bl_model}" +
                            (" as the usage-limit probe" if probe is not None and probe["key"] == t["key"] else "") + f", log {got[1].name}")
-            auto_projects(c, children, orchs, me, lambda: probe is not None)
+            auto_projects(c, children, orchs, me, lambda: probe is not None and bool(probe["key"]))
             if probe is None:
                 brief_humans(c, briefs, me)
                 tldr_backfill(c, tldrs)
@@ -3232,8 +3337,8 @@ def spawning(c, workers=False):
 class Adopted:
     """A worker started by an earlier daemon process (before a reload, or a crash): polled by pid. bl_account is the
     Claude account it runs under (from its spawn event), so a usage limit it hits marks only that account, not its project."""
-    def __init__(self, pid, account=None):
-        self.pid, self.returncode, self.bl_account = pid, None, account
+    def __init__(self, pid, account=None, harness=None):
+        self.pid, self.returncode, self.bl_account, self.bl_harness = pid, None, account, harness
     def poll(self):
         if self.returncode is not None:
             return self.returncode
@@ -3272,7 +3377,7 @@ def adopt_workers(c, me):
         except (ValueError, TypeError):
             age = 0
         lf = open(d["log"], "a") if d.get("log") else open(os.devnull, "a")
-        children[t["key"]] = (Adopted(int(pid), d.get("account")), t["claimed_by"], time.monotonic() - age, lf)
+        children[t["key"]] = (Adopted(int(pid), d.get("account"), d.get("harness")), t["claimed_by"], time.monotonic() - age, lf)
     if children:
         with tx(c):
             event(c, "daemon", body=f"adopted {len(children)} running workers: {', '.join(children)}", actor=me)
@@ -3775,7 +3880,7 @@ def auto_projects(c, children, orchs, me, probe_active=None):
             continue
         ORCH_BACKOFF.pop(pk, None)
         notify(c, pk, f"{pk} orchestrator session finished" + (f" (usage limit, paused until {until})" if hit else ""))
-    if not spawning(c) or quota_until(c) or (probe_active and probe_active()):
+    if not spawning(c) or explicit_quota(c) or (probe_active and probe_active()):
         return
     adopt = setting(c, "orphan_policy") == "adopt"
     quiet_since = (datetime.now(timezone.utc) - timedelta(minutes=setting(c, "adopt_after_minutes"))).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3807,9 +3912,9 @@ def auto_projects(c, children, orchs, me, probe_active=None):
             env.update({"BL_AGENT": ag, "BL_OWNER": ag, "BL_ORCH_PROJECT": p["key"], "BL_DB": str(DB),
                         "BL_MODEL": str(setting(c, "orchestrator_model", p["key"])),
                         "PATH": f"{Path(__file__).resolve().parent}:{os.environ.get('PATH', '')}"})
-            claude_only = all(harness_for(c, t) == "claude" for t in rd)
+            claude_only = all(not configured_models(c, t) and harness_for(c, t) == "claude" for t in rd)
             if claude_only:
-                env["BL_ORCH_ACCOUNT"] = accounts.apply(c, p["key"], env)
+                env["BL_ORCH_ACCOUNT"] = accounts.apply(c, p["key"], env, name=worker_account(c, p["key"]))
                 prompt = orchestrator_prompt(c, p["key"], ag)
                 cmd = ["claude", "-p", prompt, "--model", env["BL_MODEL"], "--permission-mode", "bypassPermissions",
                        "--append-system-prompt", f"You are the backlog orchestrator for {p['key']}. Keep going until nothing is ready."]

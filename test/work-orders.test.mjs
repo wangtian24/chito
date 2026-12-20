@@ -588,3 +588,25 @@ test('retryAt: the reset time Claude gave, else backoff; QUOTA_RE knows the limi
   for (const m of ["You've hit your 5-hour limit", 'rate_limit_error', 'Invalid API key · Please run /login', 'overloaded_error', 'API Error: 429']) assert.ok(wo.QUOTA_RE.test(m), m);
   assert.ok(!wo.QUOTA_RE.test('triage gave no json block'));
 });
+
+test('only a configured Slack administrator can use a direct Chito control', async () => {
+  const slack = fakeSlack();
+  const other = 'U222AAAA';
+  wo.saveSettings({ enabled: true, channel: 'admin-work-orders', users: `${ME},${other}` });
+  const settings = wo.loadSettings();
+  fs.writeFileSync(process.env.CHITO_WO_SETTINGS, JSON.stringify({ ...settings, controlUsers: [ME] }));
+  const accepted = later(1), denied = later(2), spoofed = later(3);
+  slack.top = [
+    { ts: accepted, user: ME, text: '?chito project-worker CHITO opus-sol' },
+    { ts: denied, user: other, text: '?chito project-worker CHITO codex:sol' },
+    { ts: spoofed, user: ME, bot_id: 'B123', text: '?chito project-pause CHITO' },
+  ];
+  const calls = [];
+  await wo.tick({ slack, states: async () => ({}), control: async args => { calls.push(args); return 'ok'; },
+    triage: async () => assert.fail('direct controls do not use Claude') });
+  assert.deepEqual(calls, [{ action: 'project-worker', key: 'CHITO', value: 'opus-sol' }]);
+  assert.equal(slack.posts.find(p => p.thread === accepted).text, 'ok');
+  assert.match(slack.posts.find(p => p.thread === denied).text, /administrators/);
+  assert.equal(slack.posts.some(p => p.thread === spoofed), false);
+  await wo.tick({ slack, states: async () => ({}), control: async () => assert.fail('commands do not replay') });
+});

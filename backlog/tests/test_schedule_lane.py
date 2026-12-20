@@ -97,8 +97,8 @@ c = g['connect']()
 
     def test_all_accounts_limited_waits(self):
         self.bl("schedule", "run", "SU")
-        # every Claude account at its limit: pick_any finds none
-        out = self.py("g['accounts'].pick_any = lambda c, p=None: None\n" + CLAIM.format(p="None", k="None", ag="daemon:1:2", m="schedule"))
+        self.bl('config', 'global', 'account_quota', json.dumps({'main': '2099-01-01T00:00:00Z'}))
+        out = self.claim('None', 'None', 'daemon:1:2', 'schedule')
         self.assertIn("every Claude account is at its usage limit", out)
         self.assertEqual(self.attempts("SU-1"), "todo 0")
 
