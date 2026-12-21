@@ -1542,4 +1542,11 @@ export default {
   "Needs a look": "需要看看",
   "Show only projects that are dormant or stuck on a failure": "只显示停滞或卡在失败的项目",
   "No project needs a look: none is dormant or stuck on a failure.": "没有需要看看的项目：没有停滞或卡在失败的项目。",
+  "Acts on your messages directly (no tickets)": "直接执行你的消息（不建工单）",
+  "Read this channel and act on what you post there": "读取这个频道，并执行你在其中发的内容",
+  "The account its runs use (its Gmail and Calendar connectors)": "运行所用的账号（其 Gmail 和日历连接器）",
+  "For each run": "每次运行使用",
+  "waiting": "等待中",
+  "working": "进行中",
+  "answered": "已回答",
 };
