@@ -102,6 +102,7 @@ function render() {
     group(t('Filing'),
       row(t('Default project'), t('Used when no project fits better'), field(s.project, 'MC-GENERAL', v => save({ project: v })))),
   );
+  for (const p of data.profiles || []) box.append(profileGroup(p));
   // Messages whose triage failed with nothing filed (out of quota, Claude down): tried again until they get filed.
   if (data.queued?.length) {
     const list = el('ul', 'wo-recent');
@@ -156,6 +157,43 @@ function render() {
     box.append(group(t('Recent orders'), list));
   }
 }
+// Another channel (CHITO-54), e.g. #tian-gmail: its owner messages are carried out directly, on its own Claude account.
+const JOB_TEXT = () => ({ waiting: t('waiting'), running: t('working'), done: t('answered'), failed: t('failed') });
+function profileGroup(p) {
+  const ps = patch => save({ profile: p.id, ...patch });
+  const on = p.enabled && p.channel && data.hasToken;
+  const head = el('div', 'wo-card-head');
+  head.append(el('span', 'wo-dot ' + (p.lastError ? 'bad' : on ? 'on' : 'off')),
+    el('b', null, !p.channel ? t('No channel yet') : on ? t('Watching #{channel}', { channel: p.channel }) : t('Paused: #{channel}', { channel: p.channel })));
+  const bits = [p.mode === 'act' ? t('Acts on your messages directly (no tickets)') : p.mode];
+  if (p.lastAt) bits.push(t('Last check {when}', { when: ago(p.lastAt) }));
+  if (p.inProgress) bits.push(tp(p.inProgress, '{n} in progress', '{n} in progress', { n: p.inProgress }));
+  const card = el('div', 'wo-card'), main = el('div', 'wo-card-main');
+  main.append(head, el('div', 'wo-sub', bits.join(' · ')));
+  card.append(main);
+  if (p.lastError) card.append(el('div', 'wo-err wo-card-err', p.lastError));
+  const rows = [card,
+    row(t('Check Slack'), t('Read this channel and act on what you post there'), seg([[true, t('On')], [false, t('Off')]], p.enabled, '', v => ps({ enabled: v }))),
+    row(t('Channel'), t('The bot must be in it'), field(p.channel, 'tian-gmail', v => ps({ channel: v }))),
+    row(t('Only from'), t('Slack user IDs, comma separated; nobody else is answered'), field(p.users, 'U0123ABCD', v => ps({ users: v }))),
+    row(t('Claude account'), t('The account its runs use (its Gmail and Calendar connectors)'), field(p.account, 'personal', v => ps({ account: v }))),
+    row(t('Model'), t('For each run'), seg([['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], p.model, '', v => ps({ model: v }))),
+  ];
+  if (p.recent?.length) {
+    const list = el('ul', 'wo-recent');
+    for (const j of p.recent) {
+      const li = el('li');
+      li.append(el('span', 'wo-text', j.text));
+      const tk = el('span', 'wo-tickets');
+      const c = el('span', 'wo-chip st-' + ({ waiting: 'todo', running: 'in_progress' }[j.status] || j.status), JOB_TEXT()[j.status] || j.status);
+      if (j.error) c.title = j.error;
+      tk.append(c); li.append(tk); list.append(li);
+    }
+    rows.push(list);
+  }
+  return group(p.title ? `#${p.channel || p.id} · ${p.title}` : `#${p.channel || p.id}`, ...rows);
+}
+
 // While a check runs, refresh until it ends.
 function watch() {
   clearTimeout(poll);
