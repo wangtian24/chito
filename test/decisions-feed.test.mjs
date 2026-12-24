@@ -214,3 +214,81 @@ test('CHITO-43: an answer in hand or parked posts no question; handed back says 
   await run(st, slack, deps);
   assert.deepEqual(retried, [t.key]); assert.equal(calls.answer.length, 1);
 });
+
+// CHITO-55: a decision for a ticket from a work order also gets one pointer line in the order's thread.
+test('order pointers: once per raise, only for tickets from an order, backfilled once, never repeated', async () => {
+  const orders = {
+    '900.1': { ts: '900.1', channel: 'CORD', tickets: ['CHITO-60', 'CHITO-70'], clusters: { 'CHITO-70': { via: false, keys: ['CHITO-71'], kids: [{ key: 'CHITO-71' }] } } },
+  };
+  const ix = f.orderIndex(orders);
+  const tickets = [
+    // Open before this feature: backfilled.
+    { key: 'CHITO-60', project: 'CHITO', title: 'Decide: old one', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Old?', [{ q: 'Keep the old thing?', options: ['Yes', 'No'] }])) },
+    // Not from an order: nothing.
+    { key: 'MC-OPS-9', project: 'MC-OPS', title: 'Decide: scheduled', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Sched?', [{ q: 'Run it?', options: ['Yes', 'No'] }])) },
+  ];
+  const { deps } = world(tickets), slack = fakeSlack(), st = {};
+  // Before the feature: threads exist, no pointers.
+  await run(st, slack, deps, { decisionsBackfill: ['CHITO', 'MC-OPS'] }, 'CDEC');
+  assert.equal(slack.posts.filter(p => p.c === 'CORD').length, 0);
+  deps.orderOf = t => f.orderFor(ix, t);
+  // Restart with the feature: the backfill points CHITO-60 once, not MC-OPS-9.
+  let r = await run(st, slack, deps, {}, 'CDEC');
+  assert.equal(r.pointed, 1);
+  let ptr = slack.posts.filter(p => p.c === 'CORD');
+  assert.equal(ptr.length, 1);
+  assert.equal(ptr[0].thread, '900.1'); assert.equal(ptr[0].broadcast, false);
+  const th = st.decisions.tickets['CHITO-60'].ts;
+  assert.match(ptr[0].text, /CHITO-60\|CHITO-60>.*Keep the old thing\?/);
+  assert.ok(ptr[0].text.includes(`https://slack.example/archives/CDEC/p${th.replace('.', '')}`));
+  assert.match(ptr[0].text, /Reply there; a reply here is not the decision/);
+  // Nothing new: nothing again (the state is what a restart reads).
+  const st2 = JSON.parse(JSON.stringify(st));
+  assert.equal((await run(st2, slack, deps, {}, 'CDEC')).pointed, 0);
+
+  // New: a cluster child, a worker's follow-up (--after a filed ticket), a "Decide:" that blocks one; permalink down.
+  tickets.push(
+    { key: 'CHITO-71', project: 'CHITO', title: 'Decide: child', parent: 'CHITO-70', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Child?', [{ q: 'Child question', options: ['A', 'B'] }])) },
+    { key: 'CHITO-80', project: 'CHITO', title: 'Follow-up', blockers: [{ key: 'CHITO-60' }], state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Follow?', [{ q: 'Follow question', options: [] }])) },
+    { key: 'CHITO-81', project: 'CHITO', title: 'Decide: blocks', dependents: [{ key: 'CHITO-70' }], state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Blocks?', [{ q: 'Blocks question', options: [] }])) },
+    { key: 'CHITO-90', project: 'CHITO', title: 'Decide: by hand', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('Hand?', [{ q: 'Hand question', options: [] }])) },
+  );
+  slack.permalink = async () => { throw new Error('rate limited'); };
+  r = await run(st2, slack, deps, {}, 'CDEC');
+  assert.equal(r.posted, 4); assert.equal(r.pointed, 3);
+  ptr = slack.posts.filter(p => p.c === 'CORD').slice(1);
+  assert.deepEqual(ptr.map(p => p.text.match(/\|(CHITO-\d+)>/)[1]).sort(), ['CHITO-71', 'CHITO-80', 'CHITO-81']);
+  assert.ok(ptr.every(p => p.text.includes('<#CDEC>') && p.thread === '900.1'));
+
+  // Answered, then asked again: one more pointer for that raise only.
+  const t71 = tickets.find(t => t.key === 'CHITO-71');
+  slack.threads[st2.decisions.tickets['CHITO-71'].ts] = [{ ts: '700.1', user: ME, text: '1' }];
+  await run(st2, slack, deps, {}, 'CDEC');
+  const before = slack.posts.filter(p => p.c === 'CORD').length;
+  t71.meta = ho('awaiting', packet('Child again?', [{ q: 'Second question', options: ['A', 'B'] }]), { updated: new Date(Date.now() + 60e3).toISOString() });
+  r = await run(st2, slack, deps, {}, 'CDEC');
+  assert.equal(r.pointed, 1);
+  assert.match(slack.posts.filter(p => p.c === 'CORD').at(-1).text, /Second question/);
+  assert.equal((await run(st2, slack, deps, {}, 'CDEC')).pointed, 0);
+  assert.equal(slack.posts.filter(p => p.c === 'CORD').length, before + 1);
+});
+
+test('order pointers: an answered (in hand) ticket is not backfilled; a failed post is retried, then dropped', async () => {
+  const ix = f.orderIndex({ '900.1': { ts: '900.1', channel: 'CORD', tickets: ['CHITO-60', 'CHITO-61'] } });
+  const tickets = [
+    { key: 'CHITO-60', project: 'CHITO', title: 'Decide: a', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('A?', [{ q: 'A?', options: [] }])) },
+    { key: 'CHITO-61', project: 'CHITO', title: 'Decide: b', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('B?', [{ q: 'B?', options: [] }])) },
+  ];
+  const { deps } = world(tickets), slack = fakeSlack(), st = {};
+  await run(st, slack, deps, { decisionsBackfill: ['CHITO'] }, 'CDEC');
+  for (const e of Object.values(st.decisions.tickets)) delete e.raises;   // entries from before the feature
+  tickets[1].meta.handoff.phase = 'discussing';   // answered in chito before the feature went live
+  deps.orderOf = t => f.orderFor(ix, t);
+  const post = slack.post;
+  let fails = 5;
+  slack.post = async (c, ...a) => { if (c === 'CORD' && fails-- > 0) throw new Error('not_in_channel'); return post(c, ...a); };
+  for (let i = 0; i < 4; i++) await run(st, slack, deps, {}, 'CDEC');
+  assert.equal(slack.posts.filter(p => p.c === 'CORD').length, 0);   // 3 tries for CHITO-60, then given up; none for CHITO-61
+  assert.equal(st.decisions.tickets['CHITO-60'].pointed, 1);
+  assert.ok(!st.decisions.tickets['CHITO-61'].raises);
+});
