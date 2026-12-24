@@ -272,3 +272,23 @@ test('order pointers: once per raise, only for tickets from an order, backfilled
   assert.equal((await run(st2, slack, deps, {}, 'CDEC')).pointed, 0);
   assert.equal(slack.posts.filter(p => p.c === 'CORD').length, before + 1);
 });
+
+test('order pointers: an answered (in hand) ticket is not backfilled; a failed post is retried, then dropped', async () => {
+  const ix = f.orderIndex({ '900.1': { ts: '900.1', channel: 'CORD', tickets: ['CHITO-60', 'CHITO-61'] } });
+  const tickets = [
+    { key: 'CHITO-60', project: 'CHITO', title: 'Decide: a', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('A?', [{ q: 'A?', options: [] }])) },
+    { key: 'CHITO-61', project: 'CHITO', title: 'Decide: b', state: 'todo', assignee: 'human', meta: ho('awaiting', packet('B?', [{ q: 'B?', options: [] }])) },
+  ];
+  const { deps } = world(tickets), slack = fakeSlack(), st = {};
+  await run(st, slack, deps, { decisionsBackfill: ['CHITO'] }, 'CDEC');
+  for (const e of Object.values(st.decisions.tickets)) delete e.raises;   // entries from before the feature
+  tickets[1].meta.handoff.phase = 'discussing';   // answered in chito before the feature went live
+  deps.orderOf = t => f.orderFor(ix, t);
+  const post = slack.post;
+  let fails = 5;
+  slack.post = async (c, ...a) => { if (c === 'CORD' && fails-- > 0) throw new Error('not_in_channel'); return post(c, ...a); };
+  for (let i = 0; i < 4; i++) await run(st, slack, deps, {}, 'CDEC');
+  assert.equal(slack.posts.filter(p => p.c === 'CORD').length, 0);   // 3 tries for CHITO-60, then given up; none for CHITO-61
+  assert.equal(st.decisions.tickets['CHITO-60'].pointed, 1);
+  assert.ok(!st.decisions.tickets['CHITO-61'].raises);
+});
