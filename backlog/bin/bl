@@ -1511,6 +1511,20 @@ def merge_gate(t, message=None, force=False):
     return ("not merged: " + ", ".join(bad) + ". A ticket is done only once its PR is merged; merge it "
             "(or close the PR and say why in the result), or pass --force-merge") if bad else None
 
+def cmd_close_merged(a):
+    """An in-review ticket whose PRs have all merged is done, wherever the merge was made (GitHub, another session).
+    Goes through `bl done`, so every other gate still holds; a PR that gh cannot read counts as unmerged."""
+    c = connect()
+    for t in c.execute("SELECT key, result, meta FROM tickets WHERE state='in_review' AND parent IS NULL").fetchall():
+        text = " ".join([t["result"] or "", (json.loads(t["meta"]).get("staged") or {}).get("pr") or ""])
+        if not PR_URL.search(text) or unmerged_prs(text):
+            continue
+        r = subprocess.run([sys.executable, str(SELF), "done", t["key"]], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.startswith("done"):
+            with tx(c):
+                event(c, "comment", t["key"], body="closed on its own: every linked PR is merged")
+            print(t["key"])
+
 def review_policy(c, t):
     m = json.loads(t["meta"])
     return m.get("review") or setting(c, "review", t["project"], json.loads(t["labels"]))
@@ -2866,6 +2880,21 @@ def usage_tick(c):
     except OSError:
         USAGE_JOB["pr"] = None
 
+MERGED_JOB = {"t": 0.0, "pr": None}
+MERGED_EVERY = 300   # seconds between sweeps for in-review tickets whose PRs merged elsewhere
+
+def merged_tick():
+    """Run `bl close-merged` in a child process, so slow gh calls never hold up the daemon."""
+    pr = MERGED_JOB["pr"]
+    if (pr and pr.poll() is None) or time.monotonic() - MERGED_JOB["t"] < MERGED_EVERY:
+        return
+    MERGED_JOB["t"] = time.monotonic()
+    try:
+        MERGED_JOB["pr"] = subprocess.Popen([sys.executable, str(SELF), "close-merged"], stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        MERGED_JOB["pr"] = None
+
 FAST_FAIL_SECONDS, FAST_FAIL_TICKETS = 10, 3
 PROBING = {"on": False}   # the daemon is probing after a pause: one instant failure re-pauses
 FAST_FAILS = {}   # provider/account -> consecutive tickets that exited quickly without reporting
@@ -3151,6 +3180,7 @@ def cmd_daemon(a):
             PROBING["on"] = probe is not None
             collect_children(c, children, me)
             usage_tick(c)
+            merged_tick()
             if not DRAIN["draining"] and source_changed():
                 DRAIN["draining"] = True
                 with tx(c):
@@ -4595,6 +4625,7 @@ def main():
     p.add_argument("--state", choices=["done", "canceled"], default="done"); p.add_argument("--force", action="store_true")
     p.add_argument("--force-merge", dest="force_merge", action="store_true", help="mark done even though a linked PR is not merged")
     p = P("brief-prompt", cmd_brief_prompt); p.add_argument("key")
+    P("close-merged", cmd_close_merged, help="mark in-review tickets done when every linked PR is merged (the daemon runs this)")
     p = P("tldr", cmd_tldr); p.add_argument("key"); p.add_argument("text", nargs="?", help="the TL;DR, - for stdin, '' to clear; none prints it")
     p.add_argument("--by")
     p = P("handoff", cmd_handoff); p.add_argument("key"); p.add_argument("--packet", help="packet JSON file, or - for stdin")

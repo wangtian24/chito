@@ -1527,13 +1527,25 @@ function handlingTag(t) {
 }
 // ---- needs you: what is asked and where to answer ----
 const PHASE = { preparing: tr('Preparing your handoff'), awaiting: tr('Ready for you'), discussing: tr('In discussion'), parked: tr('Parked') };
+// What an in-review ticket asks of you, from the live state of its PRs. '' when GitHub's state is not known.
+function reviewAsk(t) {
+  const by = { OPEN: [], CLOSED: [], MERGED: [] };
+  for (const p of t.prs || []) {
+    const st = ((ctx.getPr ? ctx.getPr(p.url) : null)?.state || '').toUpperCase();
+    by[st === 'DRAFT' ? 'OPEN' : st]?.push(`#${p.number}`);
+  }
+  if (by.OPEN.length) return tr('Approve + merge PR {prs}', { prs: by.OPEN.join(', ') });
+  if (by.CLOSED.length) return tr('PR {prs} closed, not merged', { prs: by.CLOSED.join(', ') });
+  if (by.MERGED.length) return tr('PR {prs} merged, closes on its own', { prs: by.MERGED.join(', ') });
+  return '';
+}
 function needReason(t) {
   const ph = t.meta?.handoff?.phase;
   if (handling(t)) return answerText(t);
   if (backOf(t)) return backText(t);
   if (t.assignee === 'human' && PHASE[ph]) return PHASE[ph];
   if (t.state === 'failed') return tr('Failed, decide: retry, fix the spec or cancel');
-  if (t.state === 'in_review') return tr('Review the PR, then approve');
+  if (t.state === 'in_review') return reviewAsk(t) || tr('Review the PR, then approve');
   return tr('Your decision');
 }
 function answerSession(t) {
@@ -1642,7 +1654,8 @@ function needRow(t) {
   const row = el('div', 'bl-needs-row');
   if (openKey() === t.key) row.classList.add('sel');
   const title = linkTo(el('a', 'bl-needs-title'), openPath(t));
-  title.append(el('span', 'num', t.key), el('span', null, t.title), ...[clusterTag(t)].filter(Boolean));
+  const ask = t.state === 'in_review' ? reviewAsk(t) : '';
+  title.append(el('span', 'num', t.key), el('span', null, ask ? `${ask}: ${t.title}` : t.title), ...[clusterTag(t)].filter(Boolean));
   // Just how long it has waited; what it is (ready, in discussion, failed, review) is on hover.
   const sent = handling(t) ? t.meta.handoff.answered_at || t.meta.handoff.updated : null;
   const back = sent ? null : backText(t);
