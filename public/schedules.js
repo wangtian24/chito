@@ -415,7 +415,7 @@ function runTable(runs, pick, s) {
 const PRESETS = [
   ['0 8 * * *', t('Daily')], ['0 8,20 * * *', t('Twice a day')], ['0 9 * * 1-5', t('Weekdays')], ['0 9 * * 1', t('Weekly')], ['0 * * * *', t('Hourly')],
 ];
-const MODELS = [['', t('Default (Opus)')], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5']];
+const MODELS = [['', t('Default (Opus)')], ['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5']];
 const OVERLAPS = [['skip', t('Skip while the last run is going')], ['queue', t('Queue runs')]];
 // CHITO-41: schedule runs start at once in their own lane (outside the daemon's slots and daily cap); normal waits for a slot
 const LANES = [['schedule', t('Start on time')], ['normal', t('Wait for a daemon slot')]];
