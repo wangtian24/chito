@@ -773,7 +773,7 @@ function workerPicker(key, action, harness, model, projectDefault = false, model
   if (projectDefault) {
     const opt = el('option', null, 'Project default'); opt.value = ''; select.append(opt);
   } else {
-    for (const [id, label] of [['inherit', 'Inherit model list'], ['opus-sol', 'Opus 5.5 → Sol']]) {
+    for (const [id, label] of [['inherit', 'Inherit model list'], ['opus-sol', 'Opus 5.6 → Sol']]) {
       const opt = el('option', null, label); opt.value = id; select.append(opt);
     }
   }

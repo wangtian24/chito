@@ -20,3 +20,8 @@ test('rows without the 1h split (old usage, other sources) stay at 5m price', ()
   assert.equal(m['claude-opus-5-5'].cacheWrite1h, 1e6);
   assert.ok(Math.abs(costOf(m).cost - (p.cacheWrite + p.cacheWrite1h)) < 1e-9);
 });
+
+test('5.6 models are priced like 5.5 (CHITO-56: the CLI bills them the same), not by the bare claude-opus-5 prefix', () => {
+  assert.deepEqual(priceFor('claude-opus-5-6'), priceFor('claude-opus-5-5'));
+  assert.deepEqual(priceFor('claude-sonnet-5-6'), priceFor('claude-sonnet-5-5'));
+});
