@@ -1518,15 +1518,25 @@ def review_policy(c, t):
 def cmd_done(a):
     c = connect()
     t = ticket(c, a.key)
+    files, caps, none = getattr(a, "pic", None), getattr(a, "caption", None), (getattr(a, "no_pics", None) or "").strip()
+    if files and none:
+        die("--pic and --no-pics don't go together")
     if t["parent"]:
+        pics = read_pics(t["parent"], files, caps)
         with tx(c):
-            print(clusters.done_child(c, a, ticket(c, a.key)))
+            msg = clusters.done_child(c, a, ticket(c, a.key))
+            if pics:   # the cluster reports on its root, so its pictures are there
+                add_pics(c, t["parent"], pics)
+            print(msg)
             finalize_projects(c)
         return
     why = blockers_unfinished_reason(c, a.key.upper())
     if why and not a.force:
         die(f"{a.key.upper()}: {why} (or pass --force)")
     clusters.done_gate(c, t)   # before the PR lookups; checked again inside the transaction
+    if t["state"] != "in_review":
+        own_check(t, a)   # (before the pictures are copied)
+    pics = read_pics(t["key"], files, caps)
     gate = merge_gate(t, " ".join([a.message or "", *clusters.results(c, t["key"])]), getattr(a, "force_merge", False))   # outside the write lock
     with tx(c):
         t = ticket(c, a.key)
@@ -1547,6 +1557,8 @@ def cmd_done(a):
                   (new, a.message, now(), new, now(), t["key"]))
         if tl or a.message:   # a new result replaces the old TL;DR (the daemon writes one if none was given)
             set_tldr(c, t["key"], tl, "worker")
+        if pics or none:
+            add_pics(c, t["key"], pics, none)
         note = f" (needs you: {gate})" if gate else ""
         if not gate and new == "in_review" and review_policy(c, t) == "ask":
             note = " (no review policy for this repo: needs a human to approve, or set one with `bl config project:"\
@@ -1554,7 +1566,8 @@ def cmd_done(a):
         event(c, "state", t["key"], body=f"{t['state']} → {new}{note}" + (f": {a.message}" if a.message else ""))
         bots.inbox.ticket_finished(c, t["key"], new)   # a wrap-up row for the owning team's head
         finalize_projects(c)
-    print(new + note)
+        remind = pics_reminder(ticket(c, t["key"]))
+    print(new + note + remind)
 
 def cmd_fail(a):
     c = connect()
@@ -2011,6 +2024,9 @@ def build_prompt(c, t, compact=False):
           "- The -m text is what downstream tickets will see. Write it for the next agent.",
           "- Also pass --tldr \"...\" to bl done and bl fail: what the human sees on the board if this lands on them (a review, "
           "a failure). " + TLDR_RULE,
+          *([] if meta.get("schedule") or meta.get("showcase_for") else
+            ["- Screenshots: " + PICS_RULE + " The human sees them in Slack on a phone, so a localhost link is no substitute."
+             + (" This is a cluster: attach them on its root, this ticket." if clusters.progress(c, t["key"]) else "")]),
           "- Review policy self = test it yourself and merge per the repo's rules; pr = open the PR and stop; "
           "ask = open the PR and stop, a human decides.",
           "- Never deploy, spend money or push to main unless the spec says so."]
@@ -2177,8 +2193,9 @@ def set_tldr(c, key, text, source):
         meta.pop("tldr", None)
     c.execute("UPDATE tickets SET meta=? WHERE key=?", (json.dumps(meta), key))
 
-def stash_pics(key, pics):
-    """Handoff pictures: files are copied under the showcase dir so the board can serve them; URLs pass through."""
+def stash_pics(key, pics, sub="handoff"):
+    """Pictures of a handoff (or, sub="done", a finished ticket): files are copied under the showcase dir so the board can
+    serve them; URLs pass through."""
     out = []
     if isinstance(pics, (str, dict)):
         pics = [pics]
@@ -2197,12 +2214,72 @@ def stash_pics(key, pics):
         try:
             rel = src.resolve().relative_to(SHOWCASE_DIR.resolve())
         except ValueError:
-            dest = SHOWCASE_DIR / "handoff" / key / f"{i + 1}-{src.name}"
+            # (finished tickets can get more later, so their names never repeat)
+            pre = f"{int(time.time() * 1000)}-" if sub == "done" else ""
+            dest = SHOWCASE_DIR / sub / key / f"{pre}{i + 1}-{src.name}"
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
             rel = dest.relative_to(SHOWCASE_DIR)
         out.append({"file": str(rel), "caption": x.get("caption", "")})
     return out
+
+# Screenshots of a finished ticket (CHITO-57): meta.pics = [{file, caption}], shown in chito's ticket view and posted by
+# chito in the Slack thread of the order the ticket came from (lib/work-orders-pics.js).
+PIC_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+MAX_PICS = 10
+PICS_RULE = ("If this ticket adds or changes something a person can see, attach 1 to 4 screenshots to bl done: "
+             "`--pic /abs/shot.png --caption \"what it shows, where it was taken\"` (repeat the pair for each). A local or staging "
+             "build is fine; when something changed, show before and after. Nothing visible: `--no-pics \"why, in a few words\"`.")
+
+def read_pics(key, files, captions):
+    """--pic/--caption pairs, checked and copied (before the write lock)."""
+    files, captions = files or [], captions or []
+    if len(captions) != len(files) or not all(x.strip() for x in captions):
+        die("every --pic needs its own --caption: what it shows and where it was taken")
+    if len(files) > MAX_PICS:
+        die(f"at most {MAX_PICS} pictures (1 to 4 is best)")
+    for f in files:
+        if Path(f).suffix.lower() not in PIC_TYPES:
+            die(f"{f}: a picture must be one of {', '.join(PIC_TYPES)}")
+        if not Path(f).expanduser().is_file():
+            die(f"picture not found (or not a file): {f}")
+    return stash_pics(key, [{"file": str(Path(f).expanduser().resolve()), "caption": x.strip()} for f, x in zip(files, captions)], "done")
+
+def add_pics(c, key, new, none=None, clear=False):
+    meta = json.loads(ticket(c, key)["meta"])
+    have = [] if clear else meta.get("pics") or []
+    if len(have) + len(new) > MAX_PICS:
+        die(f"{key} would have {len(have) + len(new)} pictures; at most {MAX_PICS} (bl pics {key} --clear starts over)")
+    meta["pics"] = have + new
+    if none and not meta["pics"]:
+        meta["no_pics"] = none
+    elif new or clear:
+        meta.pop("no_pics", None)
+    if not meta["pics"]:
+        del meta["pics"]
+    c.execute("UPDATE tickets SET meta=?, updated=? WHERE key=?", (json.dumps(meta), now(), key))
+
+def pics_reminder(t):
+    """One line after bl done when neither pictures nor --no-pics were given. Never blocks."""
+    m = json.loads(t["meta"])
+    if t["parent"] or m.get("pics") or m.get("no_pics") or m.get("schedule") or m.get("showcase_for"):
+        return ""
+    return (f"\nReminder: no screenshots. If this changed anything visible, add them now: bl pics {t['key']} --pic /abs/shot.png "
+            f"--caption \"what it shows, where\" (they still reach the Slack thread). Nothing visible: ignore this.")
+
+def cmd_pics(a):
+    """Show, add or clear a ticket's screenshots, also after it is done. On a cluster child they go on the root."""
+    c = connect()
+    t = ticket(c, a.key)
+    key = t["parent"] or t["key"]
+    if not (a.pic or a.caption or a.clear):
+        ps = json.loads(ticket(c, key)["meta"]).get("pics") or []
+        out(a, ps, "\n".join(f"{x.get('file') or x.get('url')}  {x.get('caption', '')}" for x in ps) or "(no pictures)"); return
+    new = read_pics(key, a.pic, a.caption)
+    with tx(c):
+        add_pics(c, key, new, clear=a.clear)
+        event(c, "pics", key, body=f"{len(new)} picture{'' if len(new) == 1 else 's'} attached" if new else "pictures cleared")
+    print("ok")
 
 def handoff_of(t):
     return json.loads(t["meta"]).get("handoff") or {}
@@ -4603,7 +4680,12 @@ def main():
     p.add_argument("-m", "--message", help="with --phase parked: why it stays open")
     p = P("done", cmd_done); p.add_argument("key"); p.add_argument("-m", "--message"); p.add_argument("--tldr", help="for the human, if it lands on them (review): " + TLDR_RULE); p.add_argument("--force", action="store_true")
     p.add_argument("--final", action="store_true", help="skip review: go straight to done")
+    p.add_argument("--pic", action="append", help="a screenshot of what changed (repeat; 1 to 4)")
+    p.add_argument("--caption", action="append", help="what that --pic shows and where it was taken (one per --pic, same order)")
+    p.add_argument("--no-pics", dest="no_pics", metavar="WHY", help="nothing visible changed: why, in a few words")
     p.add_argument("--force-merge", dest="force_merge", action="store_true", help="mark done even though a linked PR is not merged")
+    p = P("pics", cmd_pics, help="show, add or clear a ticket's screenshots, also after it is done"); p.add_argument("key")
+    p.add_argument("--pic", action="append"); p.add_argument("--caption", action="append"); p.add_argument("--clear", action="store_true")
     p = P("fail", cmd_fail); p.add_argument("key"); p.add_argument("-m", "--message"); p.add_argument("--tldr", help="for the human: " + TLDR_RULE); p.add_argument("--force", action="store_true")
     p = P("park", cmd_park, help="PR ready but can't merge yet (blockers or red main): free the slot; resume when it can")
     p.add_argument("key"); p.add_argument("--pr"); p.add_argument("--until", choices=["blockers", "main", "both"])
