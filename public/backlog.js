@@ -3179,6 +3179,9 @@ function drawDrawer(box, t) {
     rb.append(el('h4', 'bl-d-h', failed ? tr('Last failure') : tr('Result')), md(t.result));
     box.append(rb);
   }
+  // Screenshots the worker attached (bl done --pic, CHITO-57).
+  const shots = pics(t.meta?.pics, 'bl-ho-pics');
+  if (shots) box.append(el('h4', 'bl-d-h', tr('Screenshots')), shots);
   if (t.meta?.schedule) {   // a scheduled run: its report lives on the Schedules tab
     const sp = `/schedules/${encodeURIComponent(t.meta.schedule)}?run=${encodeURIComponent(t.key)}`;
     const a = el('a', 'bl-d-sched', t.meta.output ? tr('See its output on Schedules') : tr('One run of a schedule: see it on Schedules'));

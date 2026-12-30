@@ -189,7 +189,12 @@ session through `bl msg` and posts its answer back. Screenshots and other files 
 `~/.backlog/work-orders-files/<order ts>/` and handed to the triage, which Reads them and writes what they show (and
 their paths) into the ticket. The bot token comes from `CHITO_SLACK_TOKEN` (or the key named in
 `~/.config/chito/work-orders.json` inside `~/.extra_secrets`) and never reaches the browser; it needs
-`channels:history`, `chat:write`, `reactions:write` and `files:read`.
+`channels:history`, `chat:write`, `reactions:write`, `files:read` and, for screenshots, `files:write`.
+
+**Screenshots.** Workers attach pictures of what changed when they finish (`bl done KEY --pic FILE --caption "…"`, or
+`bl pics KEY …` later). After the ticket's text update chito uploads them into the thread, captions included. Without
+`files:write` (or when an upload fails) they go on an arti page, `screenshots-<key>`, and the thread gets its link; once
+the scope is there they show inline by themselves (lib/work-orders-pics.js). They are on the ticket in chito too.
 
 **Talking to a bot from Slack.** A post (or thread reply) that starts with a bot's name or team key goes to that bot
 instead of the triage: `to growth: …`, `growth: …`, `@growth …`, `cos: …` (any case; a team without a head goes to

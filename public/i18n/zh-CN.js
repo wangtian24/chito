@@ -65,6 +65,7 @@ export default {
   "Input": "输入",
   "Error": "错误",
   "Result": "结果",
+  "Screenshots": "截图",
   "(empty)": "（空）",
   "Copy link to this message": "复制这条消息的链接",
   "message link": "消息链接",
