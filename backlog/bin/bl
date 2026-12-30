@@ -1567,7 +1567,9 @@ def cmd_done(a):
         bots.inbox.ticket_finished(c, t["key"], new)   # a wrap-up row for the owning team's head
         finalize_projects(c)
         remind = pics_reminder(ticket(c, t["key"]))
-    print(new + note + remind)
+    print(new + note)
+    if remind:   # on stderr: stdout stays just the new state for whoever reads it
+        print(remind, file=sys.stderr)
 
 def cmd_fail(a):
     c = connect()
@@ -2212,6 +2214,8 @@ def stash_pics(key, pics, sub="handoff"):
         if not src.is_file():
             die(f"picture not found (or not a file): {f}")
         try:
+            if sub == "done":   # always its own copy: the source may be overwritten by the next capture
+                raise ValueError
             rel = src.resolve().relative_to(SHOWCASE_DIR.resolve())
         except ValueError:
             # (finished tickets can get more later, so their names never repeat)
@@ -2264,7 +2268,7 @@ def pics_reminder(t):
     m = json.loads(t["meta"])
     if t["parent"] or m.get("pics") or m.get("no_pics") or m.get("schedule") or m.get("showcase_for"):
         return ""
-    return (f"\nReminder: no screenshots. If this changed anything visible, add them now: bl pics {t['key']} --pic /abs/shot.png "
+    return (f"Reminder: no screenshots. If this changed anything visible, add them now: bl pics {t['key']} --pic /abs/shot.png "
             f"--caption \"what it shows, where\" (they still reach the Slack thread). Nothing visible: ignore this.")
 
 def cmd_pics(a):

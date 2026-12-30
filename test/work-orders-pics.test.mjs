@@ -32,7 +32,8 @@ async function order(ticket, { upload, publish } = {}) {
     upload: async (channel, thread, text, pics) => { await upload?.(); s.uploads.push({ channel, thread, text, pics }); },
   };
   const deps = { slack, states: async () => ({ 'P-1': { ...ticket } }), triage: async () => ({ tickets: [{ key: 'P-1' }], notes: [], links: [], summary: '' }),
-    pics: { resolve: f => path.join(dir, f), publish: async p => { await publish?.(); s.pages.push(p); } } };
+    pics: { link: (slug, x) => `<https://arti.test/s/${slug}?v=full|${x}>`,
+      resolve: f => (fs.existsSync(path.join(dir, f)) ? path.join(dir, f) : null), publish: async p => { await publish?.(); s.pages.push(p); } } };
   await wo.tick(deps);
   const ts = nextTs();
   s.top.push({ ts, user: ME, text: 'do it' });
@@ -77,7 +78,7 @@ test('a failed upload falls back to an arti page; inline again once the upload w
   await o.tick(); await o.tick();
   assert.equal(o.s.posts.length, 2);   // the text once, the link once
   assert.match(o.s.posts[0].text, /^\*All done\*/);
-  assert.match(o.s.posts[1].text, /1\. Before[^]*2\. After/);
+  assert.match(o.s.posts[1].text, /1\. Before[^]*2\. After[^]*<https:\/\/arti\.test\/s\/screenshots-p-1\?v=full\|Open the 2 screenshots>/);
   assert.equal(o.s.pages[0].slug, 'screenshots-p-1');
   assert.equal(o.s.pages[0].html.split('data:image/png;base64,iVBORw==').length, 3);
   assert.match(o.s.pages[0].html, /Before &lt;old&gt;/);
@@ -95,6 +96,17 @@ test('Slack and arti both down: tried again, then the thread says where they are
   assert.equal(o.s.posts.length, 1); assert.equal(o.rec().tries, 3);
   await o.tick(); await o.tick();
   assert.equal(o.s.posts.length, 2); assert.match(o.s.posts[1].text, /couldn't show it here.*PR #3/);
+});
+
+test('a picture that cannot be read is not counted as sent: it goes out once it can, or the thread says so', async () => {
+  const t = T(), o = await order(t);
+  Object.assign(t, { state: 'done', pics: [A, { file: 'late.png', caption: 'Late' }, { file: 'gone.png', caption: 'Gone' }] });
+  await o.tick();
+  assert.deepEqual(o.s.uploads[0].pics.map(p => p.file), ['a.png']); assert.deepEqual(o.rec().sent, ['a.png']);
+  fs.writeFileSync(path.join(dir, 'late.png'), PNG);
+  for (let i = 0; i < 4; i++) await o.tick();
+  assert.deepEqual(o.s.uploads.map(u => u.pics.map(p => p.file)), [['a.png'], ['late.png']]);
+  assert.equal(o.s.posts.length, 2); assert.match(o.s.posts[1].text, /Gone\n.*couldn't show it here/);
 });
 
 test('pictures wait for a text update that could not be posted', async () => {
